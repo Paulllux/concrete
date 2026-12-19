@@ -1,0 +1,136 @@
+#pragma once
+#include "nurbs.h"
+#include <functional>
+#include <memory>
+#include <string>
+#include <vector>
+
+// Afronden met een rollende bol op een B-rep met analytische dragers en B-splines.
+//
+//   ["rond", {"lichaam": [bewerkingen ...]}],
+//   ["afrond", {"soort": "randen", "lijst": [[laag, hoog], ...]}, straal], ...
+//   ["afrond", {"soort": "punten", "lijst": [[x, y, z], ...]}, straal]   ribbe door elk punt
+//   ["afschuin", keuze, afstand]                                         afschuining op gelijke afstand
+// Met "stralen": [r, ...] naast "lijst" krijgt elke ribbe haar eigen straal. Waar drie afrondingen
+// met verschillende straal samenkomen, gaat elk over een lengte 4 |R - r| vloeiend (C7) naar de
+// grootste straal R van de hoek, die met een bol R sluit (setback-hoekstuk).
+//
+// Het lichaam komt uit de exacte kern. Zijn eigen STEP-uitvoer wordt als romp ingelezen:
+// vlakken met een drager (vlak, cilinder, kegel, bol, torus of B-spline) en randen als
+// rationale krommen (lijn, cirkel, ellips exact). Elke afronding kiest ribben op hun
+// omhullende doos en volgt raaklijnketens. Per ribbe rolt een bol met de gegeven straal
+// langs beide vlakken: zijn middelpunt ligt op de snijlijn van de twee offsetdragers
+// (de ruggengraat), de raakpunten op de dragers zijn de contactkrommen.
+//
+// Het rolbalvlak is de omhullende van de bollen langs de ruggengraat. Is die een lijn, dan
+// is het vlak een cilinder; een cirkel geeft een torus, een punt een bol. Anders volgt een
+// rationale B-spline: kwadratisch dwars (exacte cirkelbogen tussen de contactpunten) en
+// kubisch langs de ruggengraat, verfijnd tot de gemeten fout binnen de grens valt.
+//
+// Hoekpunten: een raaklijnketen loopt door; drie afrondingen in één hoek krijgen een
+// bolhoek; een afronding die op een niet gekozen vlak uitloopt, eindigt op zijn snede
+// met dat vlak. Andere hoekpunten weigert de kern met de reden.
+namespace wkern::parameters { struct W; }
+namespace wkern::rolbal {
+using vrij11::P;
+using vrij11::Lap;
+using vrij11::Rij;
+using nurbs::Kromme;
+
+struct Drager {
+    enum Soort { vlak, cilinder, kegel, bol, torus, spline };
+    Soort soort=vlak;
+    P o,z{0,0,1},x{1,0,0};
+    double r=0;    // straal; kegel: straal in het vlak door o; torus: buisstraal
+    double R=0;    // torus: straal van de middencirkel
+    double hoek=0; // kegel: halve tophoek
+    double v0=0;   // torus: de buishoek v loopt binnen (v0 - pi, v0 + pi] (de naad weg van het vlak)
+    Lap lap;       // B-spline
+    // Rooster van lappunten waar de voetpuntzoektocht begint: eenmaal per lap berekend, gedeeld door
+    // kopieën en opnieuw gemaakt als de lap verandert.
+    struct Rooster { Lap lap; std::vector<P> p; };
+    mutable std::shared_ptr<const Rooster> rooster;
+    // Voetpunt op de onbegrensde drager en de natuurlijke eenheidsnormaal daar.
+    // De hint kiest de richting waar de projectie onbepaald is (op de as).
+    P voet(P q,P& n,P hint) const;
+};
+struct Rand { int a,b; Kromme k; };
+struct Vlak {
+    Drager d;
+    bool zin=true; // uitwendige normaal = natuurlijke normaal van de drager
+    std::vector<std::vector<int>> lussen; // ribben vanaf 1, negatief = tegen de kromme in
+};
+struct Romp {
+    std::vector<P> punten;
+    std::vector<Rand> randen;
+    std::vector<Vlak> vlakken;
+    double afwijking=0; // grootste gemeten fout van benaderde rolbalvlakken en snijlijnen in mm
+    bool delen=false;   // losse delen toegestaan (een offset die het lichaam splitst)
+    double maat() const;
+};
+// Een vlak als lussen van krommen; de afronding bouwt hiermee de nieuwe romp.
+struct Stuk {
+    Drager d;
+    bool zin=true;
+    std::vector<nurbs::Lus> lussen;
+};
+Romp lees_step(const std::string& pad,bool meerdere=false); // meerdere: ook meer dan één schil
+std::vector<Romp> delen(const Romp&);                     // samenhangende delen
+Romp naai(const std::vector<Stuk>&);
+std::vector<Stuk> stukken(const Romp&);
+std::vector<Stuk> stukken(const Romp&,bool kleef); // kleef: eindpolen op de gedeelde hoekpunten
+// Een ribbe gekozen op haar omhullende doos (laag, hoog) of, met punt, als de ribbe door laag.
+// straal > 0: eigen straal voor deze ribbe (en haar raaklijnketen), anders die van de bewerking.
+struct Keuze { P laag,hoog; bool punt=false; double straal=0; };
+Romp afronden(const Romp&,const std::vector<Keuze>&,double straal);
+// Afronden met een verloop: [punt, straal] per hoekpunt van de gekozen ribben (en per knik binnen een ribbe,
+// die daar gesplitst wordt); langs een rechte ribbe lineair, met doorsneden loodrecht op de ribbe.
+Romp afronden(const Romp&,const std::vector<Keuze>&,const std::vector<std::pair<P,double>>& verloop);
+// Afschuinen op gelijke afstand van de ribbe: de koorde van de rollende bol (vlak, kegel of geregeld
+// B-splinevlak). Alle gekozen ribben met dezelfde hoek tussen hun vlakken; hoekpunten: raaklijnketen
+// of loodrecht eindvlak.
+Romp afschuinen(const Romp&,const std::vector<Keuze>&,double afstand);
+// Kamer frezen in een vlak vlak:
+//   ["kamer", {"o": punt, "u": richting, "v": richting, "schets": [knoop, ...], "diepte": d}]
+// knoop: [x, y] (lijn naar de volgende), [x, y, r] (boog naar de volgende, r > 0 linksom om u x v,
+// kleiner dan een halve cirkel), [x, y, r, "groot"] (idem, groter dan een halve cirkel).
+// u x v is de uitwendige normaal van het gastvlak; de kamer gaat er over d tegenin.
+struct Kamer {
+    struct Knoop { double x=0,y=0,r=0; bool groot=false; };
+    P o,u,v;
+    std::vector<Knoop> schets;
+    double diepte=0;
+};
+Romp kamer(const Romp&,const Kamer&);
+// Extrusie van een vlakke schets (lijnen, bogen of een ellips) met lossing als gesloten schil,
+// gereedschap voor ["plus" | "min" | "snij", ["extrusie", {...}]] na het lichaam (zie rolbal_extrusie.cpp).
+// Na het lichaam ook ["plus" | "min" | "snij", {"lichaam": [bewerkingen ...]}] en ["lappen", {...}]:
+// de algemene booleaanse bewerking op de nurbs-schil (lappen::booleaans), daarna weer een romp.
+// etiketten: wanden van lijnen als vlak en van bogen zonder lossing als cilinder in STEP (het lichaam
+// van de route; als gereedschap nog zonder, zodat bestaande uitkomsten gelijk blijven).
+nurbs::Lichaam extrusie(const parameters::W&,bool etiketten=false);
+nurbs::Lichaam lichaam(const Romp&);
+nurbs::Lichaam bouw_route(const parameters::W& ops);
+
+// Hulp voor alle delen: cirkelboog om de eenheidsnormaal n van a naar b (tegen de klok in),
+// in gelijke rationale kwartstukken zoals nurbs::draai. Bij a == b een volle cirkel.
+Kromme boog(P c,P n,P a,P b);
+Kromme deelkromme(const Kromme&,double t0,double t1);
+double dichtst(const Kromme&,P q); // parameter van het dichtstbijzijnde punt
+
+// Kubische C2-interpolatie op gelijke knopen over [0,1] van een vectorfunctie, met het aantal
+// vakken verdubbeld tot de gemeten fout tussen de knopen binnen tol valt (of nmax bereikt is).
+struct Pasvorm { Rij knopen; std::vector<std::vector<double>> polen; double fout=0; int g=3; };
+Pasvorm pas_kubisch(const std::function<std::vector<double>(double)>& f,
+                    const std::function<double(const std::vector<double>&,const std::vector<double>&)>& afstand,
+                    double tol,int n=8,int nmax=4096);
+// Idem van graad p in de Grevillepunten (p oneven); weinig vakken, glad tot de (p-1)-de afgeleide.
+Pasvorm pas_graad(const std::function<std::vector<double>(double)>& f,
+                  const std::function<double(const std::vector<double>&,const std::vector<double>&)>& afstand,
+                  double tol,int p,int n=2,int nmax=512);
+// Idem per stuk tussen breukpunten in [0,1] (0 en 1 inbegrepen), aan elkaar gezet met C0-naden:
+// voor een functie die alleen stuksgewijs glad is (een gids die buiten zijn ribbe verlengd is).
+Pasvorm pas_stukken(const std::function<std::vector<double>(double)>& f,
+                    const std::function<double(const std::vector<double>&,const std::vector<double>&)>& afstand,
+                    double tol,int p,const std::vector<double>& breuken);
+}

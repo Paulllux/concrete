@@ -1,0 +1,26 @@
+Concrete
+
+De randintegralen in deze kern zijn mede geïnspireerd door de beschrijving
+van vectoroppervlakte, Green en Gauss–Bonnet in LeanKernel/Measure.lean
+van leancad. Voor STEP waren de behandeling van oriëntatie, eenheden en
+B-splineketens in LeanKernel/Step.lean een inspiratiebron.
+
+leancad, Copyright (c) 2026 Rouan van der Ende.
+Licentie van dat project naar keuze MIT of Apache-2.0 (MIT OR Apache-2.0).
+De C++-implementatie is eigen werk. Er is geen broncode overgenomen.
+
+De deterministische wiskundebibliotheek src/wis.cpp (wkern::wis) volgt voor sin, cos, tan,
+asin, acos, atan, atan2, exp, log, log1p, log2, pow, asinh en atanh de algoritmen en
+veeltermcoëfficiënten van fdlibm 5.3 van Sun Microsystems (de basis van Java StrictMath),
+met de herziene kernel_cos en log2 uit FreeBSD msun. De code is herschreven in C++ en op
+enkele plaatsen nauwkeuriger gemaakt; de argumentreductie, hypot, cbrt en exp2 zijn eigen
+werk. De notice van Sun staat bovenaan src/wis.cpp:
+
+  Copyright (C) 1993 by Sun Microsystems, Inc. All rights reserved.
+  Developed at SunPro, a Sun Microsystems, Inc. business.
+  Permission to use, copy, modify, and distribute this software is freely granted,
+  provided that this notice is preserved.
+
+  Copyright (C) 2004 by Sun Microsystems, Inc. All rights reserved.
+  Permission to use, copy, modify, and distribute this software is freely granted,
+  provided that this notice is preserved.

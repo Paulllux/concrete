@@ -1,0 +1,6 @@
+bouw/
+build/
+obj/
+*.stl
+*.step
+__pycache__/
