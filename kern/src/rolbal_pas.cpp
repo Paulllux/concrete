@@ -190,14 +190,14 @@ Pasvorm pas_graad(const std::function<std::vector<double>(double)>& f,
 namespace wkern::rolbal {
 Pasvorm pas_stukken(const std::function<std::vector<double>(double)>& f,
                     const std::function<double(const std::vector<double>&,const std::vector<double>&)>& afstand,
-                    double tol,int p,const std::vector<double>& breuken) {
+                    double tol,int p,const std::vector<double>& breuken,double smal) {
     eis(breuken.size()>=2 && breuken.front()==0 && breuken.back()==1,"afronden: breukpunten van de pasvorm");
     Pasvorm uit;
     uit.g=p;
     for (std::size_t i=0;i+1<breuken.size();++i) {
         const double a=breuken[i],b=breuken[i+1];
         eis(b>a,"afronden: lege deelpasvorm");
-        auto d=pas_graad([&](double v) { return f(v<=0?a:v>=1?b:a+(b-a)*v); },afstand,tol,p);
+        auto d=pas_graad([&](double v) { return f(v<=0?a:v>=1?b:a+(b-a)*v); },afstand,tol,p,b-a<smal?1:2);
         uit.fout=std::max(uit.fout,d.fout);
         if (i==0) {
             for (int j=0;j<=p;++j) uit.knopen.push_back(a);

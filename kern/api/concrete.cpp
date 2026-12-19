@@ -8,6 +8,7 @@
 //     (lappen::booleaans) en afronden/afschuinen met de rollende bol (rolbal::afronden/afschuinen);
 //   - veeg langs een pad (veeg10: veeg::bouw).
 // Overgangen tussen de voorstellingen lopen via de eigen STEP-uitvoer, zoals de route "rond" doet.
+#include "../src/proces.h"
 #include "concrete_intern.h"
 #include "../src/invoertoets.h"
 #include "../src/lappen.h"
@@ -67,7 +68,7 @@ template<class F> auto vang(const std::string& wat,F f) -> decltype(f()) {
 std::filesystem::path tijdelijk(const char* soort) {
     static std::atomic<unsigned> teller{0};
     return std::filesystem::temp_directory_path()/
-        ("concrete_"+std::to_string(reinterpret_cast<std::uintptr_t>(&teller))+"_"+std::to_string(++teller)+soort);
+        ("concrete_"+std::to_string(proces_id())+"_"+std::to_string(++teller)+soort);
 }
 // Schrijf met f naar een tijdelijk STEP-bestand en lees het als romp terug (zoals route "rond").
 template<class F> wkern::rolbal::Romp via_step(F schrijf,bool meerdere) {

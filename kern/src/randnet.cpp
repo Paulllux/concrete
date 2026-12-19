@@ -5,6 +5,7 @@
 #include <numeric>
 #include <unordered_map>
 #include <unordered_set>
+#include <stdexcept>
 #include "wis.h"
 
 namespace wkern::detail {
@@ -178,16 +179,72 @@ void invoegen(Net& kaart,Net& net,const Projectie& projectie,P q,bool top) {
 // Lawson-wissels op uitsluitend de inwendige diagonalen van één kaart.
 // Twee overstaande hoeken met negatieve som van cotangenten zijn samen
 // groter dan π. Bij bijna gelijke diagonalen behouden we de eerdere keuze.
+// Gerichte kant -> driehoek, als open adressering (lineair zoeken): dezelfde bewerkingen als een
+// unordered_map (zetten, zoeken, wissen, tellen, doorlopen), zonder een toewijzing per kant.
+class Kantkaart {
+    std::vector<Sleutel> sleutel;
+    std::vector<Id> waarde;
+    std::vector<unsigned char> staat;           // 0 leeg, 1 bezet, 2 gewist
+    std::size_t bezet=0,gebruikt=0,masker=0;
+    static std::size_t meng(Sleutel k) {
+        k^=k>>33; k*=0xff51afd7ed558ccdULL; k^=k>>33; k*=0xc4ceb9fe1a85ec53ULL; k^=k>>33;
+        return std::size_t(k);
+    }
+    void maat(std::size_t n) {
+        std::size_t c=16;
+        while (c<2*n) c*=2;
+        std::vector<Sleutel> s(c);
+        std::vector<Id> w(c);
+        std::vector<unsigned char> t(c);
+        std::swap(s,sleutel); std::swap(w,waarde); std::swap(t,staat);
+        masker=c-1; bezet=gebruikt=0;
+        for (std::size_t i=0;i<t.size();++i) if (t[i]==1) zet(s[i],w[i]);
+    }
+public:
+    static constexpr std::size_t geen_plek=std::size_t(-1);
+    void reserve(std::size_t n) { maat(n); }
+    std::size_t zoek(Sleutel k) const {
+        if (staat.empty()) return geen_plek;
+        for (std::size_t i=meng(k)&masker;;i=(i+1)&masker) {
+            if (staat[i]==0) return geen_plek;
+            if (staat[i]==1 && sleutel[i]==k) return i;
+        }
+    }
+    void zet(Sleutel k,Id w) {
+        if (2*(gebruikt+1)>staat.size()) maat(std::max<std::size_t>(bezet+1,staat.size()/2));
+        std::size_t vrij=geen_plek,i=meng(k)&masker;
+        for (;;i=(i+1)&masker) {
+            if (staat[i]==1 && sleutel[i]==k) { waarde[i]=w; return; }
+            if (staat[i]==2 && vrij==geen_plek) vrij=i;
+            if (staat[i]==0) break;
+        }
+        if (vrij==geen_plek) { vrij=i; ++gebruikt; }
+        sleutel[vrij]=k; waarde[vrij]=w; staat[vrij]=1; ++bezet;
+    }
+    bool count(Sleutel k) const { return zoek(k)!=geen_plek; }
+    Id op(std::size_t i) const { return waarde[i]; }
+    Id at(Sleutel k) const {
+        const auto i=zoek(k);
+        if (i==geen_plek) throw std::out_of_range("Kantkaart::at");
+        return waarde[i];
+    }
+    void wis_plek(std::size_t i) { staat[i]=2; --bezet; }
+    void wis(Sleutel k) { const auto i=zoek(k); if (i!=geen_plek) wis_plek(i); }
+    template<class F> void elk(const F& f) const {
+        for (std::size_t i=0;i<staat.size();++i) if (staat[i]==1) f(sleutel[i]);
+    }
+};
+
 class Diagonalen {
     Net& kaart;
-    std::unordered_map<Sleutel,Id> buur;
+    Kantkaart buur;
     std::vector<Kant> werk;
 
     void registreer(Id j) {
         auto t=kaart.driehoeken[j];
         for (int i=0;i<3;++i) {
             Id a=t[i], b=t[(i+1)%3];
-            buur[paar(a,b)]=j;
+            buur.zet(paar(a,b),j);
             if (buur.count(paar(b,a))) werk.push_back({a,b});
         }
     }
@@ -207,9 +264,9 @@ public:
         while (!werk.empty() && rest--) {
             auto [a,b]=werk.back();
             werk.pop_back();
-            auto h=buur.find(paar(a,b)),r=buur.find(paar(b,a));
-            if (h==buur.end() || r==buur.end()) continue;
-            const Id j=h->second,k=r->second;
+            const auto h=buur.zoek(paar(a,b)),r=buur.zoek(paar(b,a));
+            if (h==Kantkaart::geen_plek || r==Kantkaart::geen_plek) continue;
+            const Id j=buur.op(h),k=buur.op(r);
             const Id c=derde(j,a,b),d=derde(k,b,a);
             if (zijde(p[c],p[d],p[b])<=0 || zijde(p[d],p[c],p[a])<=0) continue;
             const auto ca=minpunt(p[a],p[c]),cb=minpunt(p[b],p[c]);
@@ -218,7 +275,7 @@ public:
             const double m=dot(da,db)*zijde(p[c],p[a],p[b]);
             if (l+m>=-1e-12*(std::abs(l)+std::abs(m))) continue;
             if (buur.count(paar(c,d)) || buur.count(paar(d,c))) continue;
-            buur.erase(h); buur.erase(r);
+            buur.wis_plek(h); buur.wis_plek(r);
             kaart.driehoeken[j]={c,d,b};
             kaart.driehoeken[k]={d,c,a};
             registreer(j); registreer(k);
@@ -229,11 +286,11 @@ public:
     // voorkomen. Splits dat koord dan op de eigen drager.
     void onderscheid(Net& net,const Projectie& projectie,Id grens,std::unordered_set<Sleutel>& bezet) {
         std::vector<Kant> dubbel;
-        for (const auto& paarvlak:buur) {
-            Id a=Id(paarvlak.first>>32), b=Id(paarvlak.first);
+        buur.elk([&](Sleutel s) {
+            Id a=Id(s>>32), b=Id(s);
             if (a<b && b<grens && buur.count(paar(b,a)) && !bezet.insert(lijn(a,b)).second)
                 dubbel.push_back({a,b});
-        }
+        });
         std::stable_sort(dubbel.begin(),dubbel.end());
         for (auto [a,b]:dubbel) {
             const Id k=Id(net.monsters.size());
@@ -244,7 +301,7 @@ public:
                 const Id j=buur.at(paar(a,b)),c=derde(j,a,b);
                 kaart.driehoeken[j]={a,k,c};
                 kaart.driehoeken.push_back({k,b,c});
-                buur.erase(paar(a,b));
+                buur.wis(paar(a,b));
                 registreer(j); registreer(Id(kaart.driehoeken.size()-1));
                 std::swap(a,b);
             }
@@ -368,10 +425,69 @@ void schrap_retour(std::vector<Kant>& kanten) {
 
 void scheid_waaiers(Net& net) { waaiers(net); }
 
+// Zoals invoegen(..., false) voor elk punt: de eerste driehoek (in volgorde) die het punt bevat krijgt
+// het punt, op een kant of hoek niets. De driehoeken worden niet allemaal doorlopen maar via vakken op
+// hun omhullende gezocht; dunne of verkeerd gerichte driehoeken worden altijd getoetst. Zelfde keuze,
+// zelfde net.
 void verfijn_kaart(Net& kaart,const std::vector<Monster6>& punten) {
-    const Projectie vlak({Vorm::box,{},{0,0,1}});
-    Net los;
-    for (auto p:punten) invoegen(kaart,los,vlak,p,false);
+    auto& d=kaart.driehoeken;
+    auto& p=kaart.monsters;
+    if (punten.size()<16 || d.size()<64) {
+        const Projectie vlak({Vorm::box,{},{0,0,1}});
+        Net los;
+        for (auto q:punten) invoegen(kaart,los,vlak,q,false);
+        Diagonalen(kaart).verbeter();
+        return;
+    }
+    double lo[2]={1e300,1e300},hi[2]={-1e300,-1e300};
+    for (const auto& t:d) for (Id i:t) for (int k:{0,1}) { lo[k]=std::min(lo[k],p[i][k]); hi[k]=std::max(hi[k],p[i][k]); }
+    const double bx=std::max(hi[0]-lo[0],1e-300),by=std::max(hi[1]-lo[1],1e-300);
+    const double n=std::sqrt(double(d.size()));
+    const int nx=std::clamp(int(std::ceil(n*std::sqrt(bx/by))),1,1024),ny=std::clamp(int(std::ceil(n*std::sqrt(by/bx))),1,1024);
+    const double wx=bx/nx,wy=by/ny,marge=1e-9*std::max(bx,by);
+    auto vak=[&](double x,double w,double o,int m) { return std::clamp(int(std::floor((x-o)/w)),0,m-1); };
+    std::vector<std::vector<Id>> vakken(std::size_t(nx)*ny);
+    std::vector<Id> altijd;
+    auto neem=[&](Id j) {
+        const auto [a,b,c]=d[j];
+        double l2=0;
+        for (auto [x,y]:{std::pair{a,b},std::pair{b,c},std::pair{c,a}}) {
+            const double ex=p[y][0]-p[x][0],ey=p[y][1]-p[x][1];
+            l2=std::max(l2,ex*ex+ey*ey);
+        }
+        if (!(zijde(p[a],p[b],p[c])>1e-9*l2)) { altijd.push_back(j); return; }
+        const int i0=vak(std::min({p[a][0],p[b][0],p[c][0]})-marge,wx,lo[0],nx);
+        const int i1=vak(std::max({p[a][0],p[b][0],p[c][0]})+marge,wx,lo[0],nx);
+        const int j0=vak(std::min({p[a][1],p[b][1],p[c][1]})-marge,wy,lo[1],ny);
+        const int j1=vak(std::max({p[a][1],p[b][1],p[c][1]})+marge,wy,lo[1],ny);
+        for (int i=i0;i<=i1;++i) for (int k=j0;k<=j1;++k) vakken[std::size_t(i)*ny+k].push_back(j);
+    };
+    for (Id j=0;j<d.size();++j) neem(j);
+    for (auto q:punten) {
+        Id beste=geen;
+        double s=0,t=0,u=0;
+        auto toets=[&](Id j) {
+            if (j>=beste) return;
+            const auto [a,b,c]=d[j];
+            const double s1=zijde(p[a],p[b],q),t1=zijde(p[b],p[c],q),u1=zijde(p[c],p[a],q);
+            if (s1<0 || t1<0 || u1<0) return;
+            beste=j; s=s1; t=t1; u=u1;
+        };
+        if (q[0]>=lo[0]-marge && q[0]<=hi[0]+marge && q[1]>=lo[1]-marge && q[1]<=hi[1]+marge)
+            for (Id j:vakken[std::size_t(vak(q[0],wx,lo[0],nx))*ny+vak(q[1],wy,lo[1],ny)]) toets(j);
+        for (Id j:altijd) toets(j);
+        if (beste==geen) continue;
+        if (std::min({s,t,u})<=(s+t+u)*1e-9) continue;
+        const auto [a,b,c]=d[beste];
+        const Id k=Id(p.size());
+        d[beste]={a,b,k};
+        d.push_back({b,c,k});
+        d.push_back({c,a,k});
+        p.push_back(q);
+        neem(beste);                 // kleiner dan voorheen: de oude vakken blijven een ruime keuze
+        neem(Id(d.size()-2));
+        neem(Id(d.size()-1));
+    }
     Diagonalen(kaart).verbeter();
 }
 

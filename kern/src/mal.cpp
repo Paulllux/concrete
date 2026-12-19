@@ -52,8 +52,19 @@ bool Doos::bevat(const Punt3& p) const {
     return true;
 }
 
+static std::uint64_t sleutel(const Drager& d) {
+    std::uint64_t h = std::uint64_t(d.as)*0x9E3779B97F4A7C15ull;
+    for (Maat x : {d.peil,d.cirkel.x,d.cirkel.z,d.cirkel.r,d.normaal[0],d.normaal[1],d.normaal[2]})
+        h = (h^std::uint64_t(x))*0x100000001B3ull+(h>>29);
+    return h;
+}
+
 static Voorwaarde voeg(Model& m, Drager d, int s, const Doos& b) {
-    for (Id i = 0; i < m.dragers.size(); ++i) {
+    // Dezelfde eerste gelijke drager als een lineaire zoektocht, via de zoektabel.
+    for (; m.geteld < m.dragers.size(); ++m.geteld)
+        m.gezien[sleutel(m.dragers[m.geteld].d)].push_back(Id(m.geteld));
+    auto it = m.gezien.find(sleutel(d));
+    if (it != m.gezien.end()) for (Id i : it->second) {
         auto& v = m.dragers[i];
         if (v.d.as != d.as || v.d.peil != d.peil || v.d.normaal != d.normaal ||
             !(v.d.cirkel == d.cirkel)) continue;
@@ -249,7 +260,7 @@ void latten(Model& m, const Bewerking& op) {
 }
 
 void Model::voeg_toe(const Bewerking& op) {
-    if (op.soort == Soort::basis) { delen.clear(); dragers.clear(); }
+    if (op.soort == Soort::basis) { delen.clear(); dragers.clear(); gezien.clear(); geteld = 0; }
     const auto& p = op.hoek;
     for (int k = 0; k < 3; ++k) {
         bereik(p[k]); bereik(op.maten[k]); bereik(p[k]+op.maten[k]);

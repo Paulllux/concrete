@@ -1,6 +1,7 @@
 #pragma once
 // Mal: model van een bewerkingsreeks (delen, steunen, voorwaarden), grens, namen en keuzes.
 #include "rond.h"
+#include <unordered_map>
 
 namespace wkern::mal {
 using Punt3 = std::array<Wortel,3>;
@@ -23,6 +24,9 @@ struct Deel {
 struct Model {
     std::vector<Steun> dragers;
     std::vector<Deel> delen;
+    // Zoektabel van de dragers voor voeg(): drager -> eerste index (aangevuld tot dragers.size()).
+    std::unordered_map<std::uint64_t,std::vector<Id>> gezien;
+    std::size_t geteld = 0;
     Voorwaarde vlak(Punt n, Punt p, int teken, Doos bereik);
     Voorwaarde rond(int as, Punt p, Maat r, int teken, Doos bereik);
     void doos(Doos b, bool vult);

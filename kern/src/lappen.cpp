@@ -205,15 +205,18 @@ void bernstein(int g,double t,double* b,double* d) {
     double c[16];
     c[0]=1;
     for (int i=1;i<=g;++i) c[i]=c[i-1]*(g-i+1)/i;
+    double pt[16],ps[16];                 // dezelfde machten, één keer per exponent
+    for (int i=0;i<=g;++i) { pt[i]=wis::pow(t,i); ps[i]=wis::pow(1-t,i); }
     for (int i=0;i<=g;++i) {
-        b[i]=c[i]*wis::pow(t,i)*wis::pow(1-t,g-i);
-        d[i]=c[i]*((i?i*wis::pow(t,i-1)*wis::pow(1-t,g-i):0)-(g-i?(g-i)*wis::pow(t,i)*wis::pow(1-t,g-i-1):0));
+        b[i]=c[i]*pt[i]*ps[g-i];
+        d[i]=c[i]*((i?i*pt[i-1]*ps[g-i]:0)-(g-i?(g-i)*pt[i]*ps[g-i-1]:0));
     }
 }
 struct Opp {
     bool vlak=false;
     Lap l;
     P c,x,y;
+    mutable std::vector<P> rooster;  // de 13 x 13 beginpunten van startpunt(), één keer berekend
     bool bezier() const { return l.ku.size()==std::size_t(2*(l.gu+1)) && l.kv.size()==std::size_t(2*(l.gv+1)); }
     Jet operator()(double u,double v) const {
         if (vlak) return {c+x*u+y*v,x,y};
@@ -234,9 +237,11 @@ struct Opp {
 
 void startpunt(const Opp& o,P p,double& u,double& v) {
     if (o.vlak) { u=dot(p-o.c,o.x); v=dot(p-o.c,o.y); return; }
+    if (o.rooster.empty())
+        for (int i=0;i<=12;++i) for (int j=0;j<=12;++j) o.rooster.push_back(o(i/12.,j/12.).p);
     double best=1e300;
     for (int i=0;i<=12;++i) for (int j=0;j<=12;++j) {
-        const double d=norm(o(i/12.,j/12.).p-p);
+        const double d=norm(o.rooster[std::size_t(i*13+j)]-p);
         if (d<best) { best=d; u=i/12.; v=j/12.; }
     }
 }
@@ -296,6 +301,62 @@ bool in_veelhoek(const std::vector<std::vector<Q2>>& poly,Q2 q,double tol) {
     return binnen;
 }
 
+// Per lus van een veelhoek: de omhullende en de randen per strook in v (vakken op de hoogte), om
+// in_veelhoek alleen de randen te laten toetsen die iets kunnen bijdragen (zelfde uitkomst).
+struct Veelhoekindex {
+    struct Lus { double x0,x1,y0,y1,h=1; std::vector<std::vector<std::uint32_t>> vak; };
+    std::vector<Lus> lussen;
+    explicit Veelhoekindex(const std::vector<std::vector<Q2>>& poly) {
+        for (auto& l:poly) {
+            Lus u{1e300,-1e300,1e300,-1e300};
+            for (auto& q:l) { u.x0=std::min(u.x0,q[0]); u.x1=std::max(u.x1,q[0]); u.y0=std::min(u.y0,q[1]); u.y1=std::max(u.y1,q[1]); }
+            const std::size_t n=l.size(),m=std::max<std::size_t>(1,std::min<std::size_t>(4096,n/4));
+            u.h=(u.y1-u.y0)/double(m);
+            u.vak.assign(m,{});
+            for (std::size_t i=0;i<n;++i) {
+                const Q2 a=l[i],b=l[(i+1)%n];
+                for (std::size_t k=strook(u,std::min(a[1],b[1]));k<=strook(u,std::max(a[1],b[1]));++k)
+                    u.vak[k].push_back(std::uint32_t(i));
+            }
+            lussen.push_back(std::move(u));
+        }
+    }
+    static std::size_t strook(const Lus& u,double y) {
+        if (!(u.h>0)) return 0;
+        const double k=std::floor((y-u.y0)/u.h);
+        return std::size_t(std::clamp(k,0.,double(u.vak.size()-1)));
+    }
+};
+// Zoals in_veelhoek, met de index: een lus waar q (met tol en een marge voor afronding) buiten de omhullende
+// ligt, draagt niets bij (geen rand binnen tol, en geen of een even aantal kruisingen); in een lus alleen
+// de randen uit de stroken binnen tol van q (andere kruisen de lijn v = q niet en liggen verder dan tol).
+bool in_veelhoek(const std::vector<std::vector<Q2>>& poly,const Veelhoekindex& ix,Q2 q,double tol) {
+    bool binnen=false;
+    for (std::size_t li=0;li<poly.size();++li) {
+        auto& l=poly[li];
+        auto& u=ix.lussen[li];
+        const double marge=std::max(tol,0.)+1e-12*(1+std::abs(u.x0)+std::abs(u.x1)+std::abs(u.y0)+std::abs(u.y1));
+        if (q[0]<u.x0-marge || q[0]>u.x1+marge || q[1]<u.y0-marge || q[1]>u.y1+marge) continue;
+        const std::size_t k0=Veelhoekindex::strook(u,q[1]-marge),k1=Veelhoekindex::strook(u,q[1]+marge);
+        const std::size_t n=l.size();
+        std::vector<std::uint32_t> kandidaten;
+        for (std::size_t k=k0;k<=k1;++k) kandidaten.insert(kandidaten.end(),u.vak[k].begin(),u.vak[k].end());
+        if (k1>k0) {
+            std::stable_sort(kandidaten.begin(),kandidaten.end());
+            kandidaten.erase(std::unique(kandidaten.begin(),kandidaten.end()),kandidaten.end());
+        }
+        for (std::uint32_t i:kandidaten) {
+            const Q2 a=l[i],b=l[(i+1)%n];
+            const double ex=b[0]-a[0],ey=b[1]-a[1],L=ex*ex+ey*ey;
+            const double t=L>0?std::clamp(((q[0]-a[0])*ex+(q[1]-a[1])*ey)/L,0.,1.):0.;
+            const double dx=a[0]+t*ex-q[0],dy=a[1]+t*ey-q[1];
+            if (tol>0 && dx*dx+dy*dy<=tol*tol) return true;
+            if ((a[1]>q[1])!=(b[1]>q[1]) && q[0]<a[0]+(q[1]-a[1])*ex/ey) binnen=!binnen;
+        }
+    }
+    return binnen;
+}
+
 struct Vl {
     int s=0;
     Id i=0;
@@ -310,7 +371,9 @@ struct Vl {
     bool binnen(double u,double v,double tol) const {
         if (!o.vlak && (u<-tol || u>1+tol || v<-tol || v>1+tol)) return false;
         if (!o.vlak && volledig) return true;
-        return in_veelhoek(poly(),q(u,v),tol*maat);
+        const auto& p=poly();
+        if (!index_) index_=std::make_shared<const Veelhoekindex>(p);
+        return in_veelhoek(p,*index_,q(u,v),tol*maat);
     }
     // De randen in de parameterkaart en de dozen van de stukken van de drager: pas gemaakt als ze
     // nodig zijn (een vlak ver van het andere lichaam krijgt ze nooit).
@@ -321,6 +384,7 @@ private:
     mutable std::vector<std::vector<Q2>> poly_;
     mutable bool poly_klaar_=false;
     mutable std::shared_ptr<const doosboom::Boom> boom_;
+    mutable std::shared_ptr<const Veelhoekindex> index_;
 };
 
 std::vector<Q2> volg(const Vl& f,const Kromme& k,int n,bool terug) {
@@ -932,12 +996,30 @@ Lichaam booleaans(const Lichaam& A,const Lichaam& B,char soort) {
     // Samenvallende vlakke vlakken met tegengestelde normaal: het ene ligt in het andere. Met dezelfde
     // normaal bij de vereniging: partner (zie verder).
     std::vector<long> partner(vl.size(),-1);
+    std::set<std::pair<std::size_t,std::size_t>> naast_elkaar;  // vlak en vlakke lap naast elkaar in één vlak
     for (std::size_t i=0;i<nA;++i) for (std::size_t j:kandidaten[i]) {
         auto& a=vl[i];
         auto& b=vl[j];
-        if (!a.o.vlak || !b.o.vlak || !overlap(a,b,1e-9*schaal)) continue;
-        const P na=kruis(a.o.x,a.o.y),nb=kruis(b.o.x,b.o.y);
-        if (std::abs(std::abs(dot(na,nb))-1)>1e-12 || std::abs(dot(nb,a.o.c-b.o.c))>1e-9*schaal) continue;
+        if (!overlap(a,b,1e-9*schaal)) continue;
+        // Een vlak vlak, of een lap van graad 1 x 1 met vier polen in één vlak (de zijde van een
+        // extrusie langs een rechte): normaal naar buiten en een punt.
+        auto plat=[&](const Vl& f,P& n,P& c) {
+            if (f.o.vlak) { n=kruis(f.o.x,f.o.y); c=f.o.c; return true; }
+            const Lap& l=f.o.l;
+            if (l.gu!=1 || l.gv!=1 || l.p.size()!=2 || l.p[0].size()!=2) return false;
+            const P w=kruis(l.p[1][0]-l.p[0][0],l.p[0][1]-l.p[0][0]);
+            const double lw=norm(w);
+            if (!(lw>1e-12*schaal*schaal)) return false;
+            n=w/lw; c=l.p[0][0];
+            if (std::abs(dot(n,l.p[1][1]-c))>1e-12*schaal) return false;
+            if (f.om) n=n*-1.;
+            return true;
+        };
+        // Twee lappen: geen vlak dat de gaten kan dragen.
+        if (!a.o.vlak && !b.o.vlak) continue;
+        P na,nb,ca,cb;
+        if (!plat(a,na,ca) || !plat(b,nb,cb)) continue;
+        if (std::abs(std::abs(dot(na,nb))-1)>1e-12 || std::abs(dot(nb,ca-cb))>1e-9*schaal) continue;
         auto in=[&](const Vl& x,const Vl& y) {
             for (auto& l:y.poly()) for (Q2 q:l) {
                 const P p=y.o(q[0],q[1]).p;
@@ -958,11 +1040,14 @@ Lichaam booleaans(const Lichaam& A,const Lichaam& B,char soort) {
         };
         const bool b_in_a=in(a,b),a_in_b=!b_in_a && in(b,a);
         // Naast elkaar in hetzelfde vlak: geen wisselwerking.
-        if (!b_in_a && !a_in_b && los(a,b) && los(b,a)) continue;
+        if (!b_in_a && !a_in_b && los(a,b) && los(b,a)) {
+            if (!a.o.vlak || !b.o.vlak) naast_elkaar.insert({i,j});
+            continue;
+        }
         // Bij het verschil wordt b omgekeerd: het ene vlak ligt dan in het andere als hun normalen
         // gelijk zijn (de mond van een kamer in het vlak waar ze begint).
         const bool tegen=dot(na,nb)<0;
-        if (soort=='+' && !tegen) {
+        if (soort=='+' && !tegen && a.o.vlak && b.o.vlak) {
             if (partner[i]>=0 || partner[j]>=0) throw NietOndersteund("vlak met meer dan één samenvallend vlak");
             partner[i]=long(j); partner[j]=long(i);
             continue;
@@ -975,6 +1060,9 @@ Lichaam booleaans(const Lichaam& A,const Lichaam& B,char soort) {
             for (int& id:l) id=-id;
             return l;
         };
+        // De lussen van het binnenste vlak worden gaten in het buitenste: dat moet een vlak vlak zijn.
+        if (b_in_a && !a.o.vlak) throw NietOndersteund("samenvallend vlak in een vlakke lap");
+        if (a_in_b && !b.o.vlak) throw NietOndersteund("samenvallend vlak in een vlakke lap");
         if (b_in_a) { weg[j]=1; for (auto& l:b.lussen) extra[i].push_back({1,omgekeerd(l)}); }
         else if (a_in_b) { weg[i]=1; for (auto& l:a.lussen) extra[j].push_back({0,omgekeerd(l)}); }
         else throw NietOndersteund("deels samenvallende vlakke vlakken");
@@ -1092,6 +1180,7 @@ Lichaam booleaans(const Lichaam& A,const Lichaam& B,char soort) {
     for (std::size_t i=0;i<nA;++i) for (std::size_t j:kandidaten[i]) {
         if (weg[i] || weg[j] || !overlap(vl[i],vl[j],1e-9*schaal)) continue;
         if (!extra[i].empty() || !extra[j].empty()) continue;
+        if (naast_elkaar.count({i,j})) continue;
         if (!raakt_alleen.empty() && raakt_alleen.count({i,j})) continue;
         if (vl[i].o.vlak && vl[j].o.vlak) {
             const P na=kruis(vl[i].o.x,vl[i].o.y),nb=kruis(vl[j].o.x,vl[j].o.y);

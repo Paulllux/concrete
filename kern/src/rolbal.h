@@ -48,8 +48,18 @@ struct Drager {
     Lap lap;       // B-spline
     // Rooster van lappunten waar de voetpuntzoektocht begint: eenmaal per lap berekend, gedeeld door
     // kopieën en opnieuw gemaakt als de lap verandert.
-    struct Rooster { Lap lap; std::vector<P> p; };
+    // p: 17 x 17 lappunten; boom en as: een k-d-boom erover voor het dichtste punt.
+    // Daarbij het laatste voetpunt (q, voetpunt, normaal): de afronding vraagt het voor hetzelfde
+    // middelpunt meermaals (rol, rij, raak). Het hoort bij het rooster, dus bij precies deze lap.
+    struct Rooster {
+        Lap lap; std::vector<P> p; std::vector<int> boom; std::vector<unsigned char> as;
+        mutable bool heeft=false;
+        mutable P vq,vs,vn;
+    };
     mutable std::shared_ptr<const Rooster> rooster;
+    // Het rooster dat al tegen deze lap is vergeleken (een kopie erft het mee: zelfde lap). Wie de lap
+    // vervangt, zet rooster en getoetst terug (alleen bij het maken van een drager).
+    mutable const Rooster* getoetst=nullptr;
     // Voetpunt op de onbegrensde drager en de natuurlijke eenheidsnormaal daar.
     // De hint kiest de richting waar de projectie onbepaald is (op de as).
     P voet(P q,P& n,P hint) const;
@@ -110,12 +120,24 @@ Romp kamer(const Romp&,const Kamer&);
 // van de route; als gereedschap nog zonder, zodat bestaande uitkomsten gelijk blijven).
 nurbs::Lichaam extrusie(const parameters::W&,bool etiketten=false);
 nurbs::Lichaam lichaam(const Romp&);
+// Een gebied van een vlak verdikken langs zijn normaal (rolbal_verdik.cpp): het gereedschap (bovenvlak = offset
+// van het gebied, zijwand = regelvlak langs de normaal) en in soort de bewerking ('+' verdikken, '-' verdiepen).
+//   ["verdik", {"gebieden": [{"vlak": punt, "o": punt, "as": richting, "straal": r}, ...], "afstand": d}]
+nurbs::Lichaam verdikking(const Romp&,const parameters::W&,char& soort);
 nurbs::Lichaam bouw_route(const parameters::W& ops);
+// Convex omhulsel van twee cirkels: ["rond", {"omhulsel": [cirkel, cirkel]}] (omhulsel.cpp).
+Romp omhulsel(const parameters::W& cirkels);
+// Omwenteling van een vlakke schets om een as over een hoek: ["omwenteling", {...}] (draaistuk.cpp).
+// Een torus met negatieve grote straal is het binnenste van een spiltorus (een citroen).
+Romp omwenteling(const parameters::W& w);
+// Vereniging van twee lichamen die elkaar alleen in samenvallende vlakke vlakken raken (plak.cpp).
+Romp plak(const Romp& lichaam,const Romp& gereedschap);
 
 // Hulp voor alle delen: cirkelboog om de eenheidsnormaal n van a naar b (tegen de klok in),
 // in gelijke rationale kwartstukken zoals nurbs::draai. Bij a == b een volle cirkel.
 Kromme boog(P c,P n,P a,P b);
 Kromme deelkromme(const Kromme&,double t0,double t1);
+Kromme verleng_begin(const Kromme&,P q); // langs haar eerste vak verlengd tot het punt het dichtst bij q
 double dichtst(const Kromme&,P q); // parameter van het dichtstbijzijnde punt
 
 // Kubische C2-interpolatie op gelijke knopen over [0,1] van een vectorfunctie, met het aantal
@@ -130,7 +152,8 @@ Pasvorm pas_graad(const std::function<std::vector<double>(double)>& f,
                   double tol,int p,int n=2,int nmax=512);
 // Idem per stuk tussen breukpunten in [0,1] (0 en 1 inbegrepen), aan elkaar gezet met C0-naden:
 // voor een functie die alleen stuksgewijs glad is (een gids die buiten zijn ribbe verlengd is).
+// Een stuk smaller dan smal begint met één vak (zijn knopen blijven dan een knoopafstand uit elkaar).
 Pasvorm pas_stukken(const std::function<std::vector<double>(double)>& f,
                     const std::function<double(const std::vector<double>&,const std::vector<double>&)>& afstand,
-                    double tol,int p,const std::vector<double>& breuken);
+                    double tol,int p,const std::vector<double>& breuken,double smal=0);
 }

@@ -1,3 +1,4 @@
+#include "proces.h"
 #include "rolbal.h"
 #include "noffset.h"
 #include "lappen.h"
@@ -50,7 +51,7 @@ P punt(const parameters::W& w) {
 std::filesystem::path tijdelijk() {
     static std::atomic<int> teller{0};
     return std::filesystem::temp_directory_path()/
-        ("wkern_rond_"+std::to_string(reinterpret_cast<std::uintptr_t>(&teller))+"_"+std::to_string(++teller)+".step");
+        ("wkern_rond_"+std::to_string(proces_id())+"_"+std::to_string(++teller)+".step");
 }
 // Een lichaam (exacte B-rep of nurbs-schil) via zijn eigen STEP als romp.
 template<class L> Romp als_romp(const L& b,bool meerdere=false) {
@@ -96,6 +97,7 @@ std::vector<nurbs::Lichaam> gereedschap(const parameters::W& w) {
     }
     eis(w.soort=='[' && w.a.size()==2 && w.a[0].soort=='"',"rondrecept: onbekend gereedschap");
     if (w.a[0].s=="extrusie") return {extrusie(w.a[1])};
+    if (w.a[0].s=="omwenteling") return {lichaam(omwenteling(w.a[1]))};
     if (w.a[0].s=="lappen") return {lappen::naai(w.a[1])};
     throw NietOndersteund("rondrecept: onbekend gereedschap "+w.a[0].s);
 }
@@ -114,6 +116,7 @@ nurbs::Lichaam bouw_route(const parameters::W& ops) {
     Romp romp;
     if (const auto* lp=ops.a[0].a[1].veld("lappen")) romp=als_romp(lappen::naai(*lp));
     else if (const auto* ex=ops.a[0].a[1].veld("extrusie")) romp=als_romp(extrusie(*ex,true));
+    else if (const auto* oh=ops.a[0].a[1].veld("omhulsel")) romp=omhulsel(*oh);
     else {
         const auto* l=ops.a[0].a[1].veld("lichaam");
         eis(l && l->soort=='[',"rondrecept zonder lichaam");
@@ -140,6 +143,14 @@ nurbs::Lichaam bouw_route(const parameters::W& ops) {
             klok("via STEP");
             continue;
         }
+        // Vereniging met een lichaam dat alleen in samenvallende vlakke vlakken raakt (plak.cpp).
+        if (op.size()==2 && op[0].s=="plak") {
+            const auto& w=op[1];
+            Romp g=w.soort=='[' && w.a.size()==2 && w.a[0].s=="omwenteling"?omwenteling(w.a[1])
+                                                                            :als_romp(lappen::samen(gereedschap(w)));
+            romp=plak(romp,g);
+            continue;
+        }
         if (op.size()==2 && op[0].s=="kamer") {
             Kamer k;
             auto veld=[&](const char* naam)->const parameters::W& {
@@ -160,6 +171,17 @@ nurbs::Lichaam bouw_route(const parameters::W& ops) {
                 k.schets.push_back(kn);
             }
             romp=kamer(romp,k);
+            continue;
+        }
+        // Een gebied van een vlak verdikken langs zijn normaal (rolbal.h, verdikking).
+        if (op.size()==2 && op[0].s=="verdik") {
+            char soort='+';
+            auto t=verdikking(romp,op[1],soort);
+            klok("verdikking");
+            auto c=lappen::booleaans(lichaam(romp),t,soort);
+            romp=als_romp(c);
+            romp.afwijking=std::max(romp.afwijking,t.afwijking);
+            klok("verdikt");
             continue;
         }
         // Offset, schil en lossing van een 2,5D-romp (noffset.h).
@@ -201,6 +223,7 @@ nurbs::Lichaam bouw_route(const parameters::W& ops) {
             continue;
         }
         romp=op[0].s=="afschuin"?afschuinen(romp,k,getal(op[2])):afronden(romp,k,getal(op[2]));
+        klok("afronding");
     }
     auto g=lichaam(romp);
     g.delen=romp.delen;

@@ -218,15 +218,54 @@ struct Model {
             vlakken.push_back(a);
         }
     }
+    // toets_speling voor elk paar ronde dragers. Bij veel ronde dragers (een patroon van boringen) alleen
+    // de paren die bijna raken kunnen: een bol telt met zijn middelpunt, een cilinder met het punt van zijn
+    // as het dichtst bij de oorsprong. Een speling binnen de grens vraagt een afstand tot r_a + r_b plus de
+    // grens; in een rooster met cellen van 2 r_max (ruim) liggen zulke paren in naburige cellen.
+    void toets_spelingen() const {
+        std::vector<Id> rond;
+        for (Id i=0;i<vlakken.size();++i)
+            if (vlakken[i].soort==S::bol || vlakken[i].soort==S::cilinder) rond.push_back(i);
+        if (rond.size()<64) {
+            for (Id i:rond) for (Id j=0;j<i;++j) toets_speling(vlakken[i],vlakken[j]);
+            return;
+        }
+        std::vector<V> q(rond.size());
+        double rmax=0,M=1;
+        for (std::size_t t=0;t<rond.size();++t) {
+            const auto& a=vlakken[rond[t]];
+            q[t]=a.soort==S::bol?a.p:a.p-a.z*in(a.z,a.p);
+            rmax=std::max(rmax,a.r);
+            M=std::max({M,norm(a.p),a.r});
+        }
+        const double h=2*rmax+1e-6+1e-9*M;
+        auto cel=[&](V x) {
+            return std::array<std::int64_t,3>{std::int64_t(std::floor(x[0]/h)),std::int64_t(std::floor(x[1]/h)),
+                                              std::int64_t(std::floor(x[2]/h))};
+        };
+        struct Sleutel {
+            std::size_t operator()(const std::array<std::int64_t,3>& c) const {
+                return std::size_t(c[0]*73856093)^std::size_t(c[1]*19349663)^std::size_t(c[2]*83492791);
+            }
+        };
+        std::unordered_map<std::array<std::int64_t,3>,std::vector<Id>,Sleutel> rooster;
+        for (std::size_t t=0;t<rond.size();++t) {
+            const auto c=cel(q[t]);
+            for (int dx=-1;dx<=1;++dx) for (int dy=-1;dy<=1;++dy) for (int dz=-1;dz<=1;++dz) {
+                auto it=rooster.find({c[0]+dx,c[1]+dy,c[2]+dz});
+                if (it!=rooster.end()) for (Id j:it->second) toets_speling(vlakken[rond[t]],vlakken[j]);
+            }
+            rooster[c].push_back(rond[t]);
+        }
+    }
     explicit Model(const BRep& grens):b(grens),w(wereld(*b.vrij)) {
         auto& g=*b.vrij;
         if (g.polytoop) blok(*g.polytoop);
         else if (g.snijgrens) snij(*g.snijgrens);
         else gewoon(g);
+        toets_spelingen();
         for (Id i=0;i<vlakken.size();++i) {
             auto& a=vlakken[i];
-            if (a.soort==S::bol || a.soort==S::cilinder)
-                for (Id j=0;j<i;++j) toets_speling(a,vlakken[j]);
             a.x=dwars(a.z);
             V som{};
             for (auto l:b.vlakken[i].lussen) doorloop(l,[&](Id h) {

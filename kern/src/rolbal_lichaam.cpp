@@ -4,6 +4,7 @@
 #include <map>
 #include <memory>
 #include <cstdio>
+#include <cstring>
 #include "wis.h"
 
 // Romp naar nurbs::Lichaam: vlakke vlakken direct, gekromde vlakken als exacte rationale lap
@@ -76,6 +77,55 @@ Kromme deelkromme(const Kromme& k0,double t0,double t1) {
     double lo=r.k[r.g],hi=r.k[r.k.size()-1-r.g];
     for (double& t:r.k) t=(t-lo)/(hi-lo);
     for (int i=0;i<=r.g;++i) { r.k[i]=0; r.k[r.k.size()-1-i]=1; }
+    return r;
+}
+
+// De kromme aan haar begin verlengd langs de veelterm (of het rationale stuk) van haar eerste vak, tot
+// het punt het dichtst bij q: dezelfde kromme op een langer gebied (de polen van het eerste vak zijn de
+// bloesem van dat vak in de nieuwe knopen), weer op [0, 1]. Een pool verschuiven zou haar buigen.
+Kromme verleng_begin(const Kromme& k,P q) {
+    const int g=k.g;
+    eis(int(k.p.size())>g && k.k.size()==k.p.size()+std::size_t(g)+1,"afronden: kromme zonder vak om te verlengen");
+    struct H { P p; double w; };
+    auto polen=[&](double a) {
+        std::vector<H> uit;
+        for (int i=0;i<=g;++i) {
+            std::vector<H> d;
+            for (int j=0;j<=g;++j) d.push_back({k.p[std::size_t(j)]*k.w[std::size_t(j)],k.w[std::size_t(j)]});
+            for (int r=1;r<=g;++r) {
+                const double u=r<=g-i?a:k.k[std::size_t(g+r-(g-i))];
+                for (int j=g;j>=r;--j) {
+                    const double lo=k.k[std::size_t(j)],hi=k.k[std::size_t(j+g-r+1)];
+                    const double al=(u-lo)/(hi-lo);
+                    d[std::size_t(j)]={d[std::size_t(j-1)].p*(1-al)+d[std::size_t(j)].p*al,d[std::size_t(j-1)].w*(1-al)+d[std::size_t(j)].w*al};
+                }
+            }
+            uit.push_back(d[std::size_t(g)]);
+        }
+        return uit;
+    };
+    auto punt=[&](double a) { auto h=polen(a).front(); return h.p/h.w; };
+    const double vak=k.k[std::size_t(g)+1]-k.k[std::size_t(g)];
+    auto [p0,d0]=k.raak(0);
+    eis(norm(d0)>0 && vak>0,"afronden: kromme zonder raaklijn om te verlengen");
+    double a=dot(q-p0,d0)/dot(d0,d0);
+    for (int i=0;i<40;++i) {
+        const double h=1e-6*vak;
+        const P x=punt(a),d=(punt(a+h)-punt(a-h))/(2*h),dd=(punt(a+h)-x*2+punt(a-h))/(h*h);
+        const double noemer=dot(d,d)+dot(x-q,dd);
+        if (!(std::abs(noemer)>0)) break;
+        const double st=-dot(x-q,d)/noemer;
+        a+=st;
+        if (std::abs(st)<1e-14*vak) break;
+    }
+    eis(a<0 && a>-2*vak,"afronden: verlenging van een ribbe buiten haar eerste vak");
+    Kromme r=k;
+    auto h=polen(a);
+    for (int i=0;i<=g;++i) { r.p[std::size_t(i)]=h[std::size_t(i)].p/h[std::size_t(i)].w; r.w[std::size_t(i)]=h[std::size_t(i)].w; }
+    for (int i=0;i<=g;++i) r.k[std::size_t(i)]=a;
+    const double lo=a,hi=r.k.back();
+    for (double& t:r.k) t=(t-lo)/(hi-lo);
+    for (int i=0;i<=g;++i) { r.k[std::size_t(i)]=0; r.k[r.k.size()-1-std::size_t(i)]=1; }
     return r;
 }
 
@@ -170,6 +220,58 @@ template<class E> bool voet_newton(const E& eval,P q,double& bu,double& bv,doubl
     eval(bu,bv,s,su,sv);
     return loodrecht(q-s,su,sv);
 }
+namespace {
+// Het dichtste roosterpunt (dichtste_roosterpunt), bij gelijke afstand het eerste (zoals een doorloop in volgorde), via een k-d-boom:
+// een tak valt alleen af als zijn afstand tot het splitsvlak al groter is dan de beste afstand (de berekende
+// afstand tot een punt is nooit kleiner dan het berekende verschil in één coördinaat).
+double coord(P p,int a) { return a==0?p.x:a==1?p.y:p.z; }
+void bouw_boom(Drager::Rooster& r,int lo,int hi) {
+    if (hi-lo<=1) return;
+    P mn=r.p[std::size_t(r.boom[lo])],mx=mn;
+    for (int i=lo;i<hi;++i) {
+        const P q=r.p[std::size_t(r.boom[i])];
+        mn={std::min(mn.x,q.x),std::min(mn.y,q.y),std::min(mn.z,q.z)};
+        mx={std::max(mx.x,q.x),std::max(mx.y,q.y),std::max(mx.z,q.z)};
+    }
+    const P d=mx-mn;
+    const int a=d.x>=d.y && d.x>=d.z ? 0 : d.y>=d.z ? 1 : 2;
+    const int mid=(lo+hi)/2;
+    std::nth_element(r.boom.begin()+lo,r.boom.begin()+mid,r.boom.begin()+hi,[&](int x,int y) {
+        const double cx=coord(r.p[std::size_t(x)],a),cy=coord(r.p[std::size_t(y)],a);
+        return cx<cy || (cx==cy && x<y);
+    });
+    r.as[std::size_t(mid)]=static_cast<unsigned char>(a);
+    bouw_boom(r,lo,mid);
+    bouw_boom(r,mid+1,hi);
+}
+void bouw_boom(Drager::Rooster& r) {
+    r.boom.resize(r.p.size());
+    for (std::size_t i=0;i<r.p.size();++i) r.boom[i]=int(i);
+    r.as.assign(r.p.size(),0);
+    bouw_boom(r,0,int(r.p.size()));
+}
+void zoek_dichtst(const Drager::Rooster& r,int lo,int hi,P q,double& best,int& bi) {
+    if (hi<=lo) return;
+    const int mid=(lo+hi)/2,k=r.boom[std::size_t(mid)];
+    const double d=norm(r.p[std::size_t(k)]-q);
+    if (d<best || (d==best && k<bi)) { best=d; bi=k; }
+    if (hi-lo==1) return;
+    const int a=r.as[std::size_t(mid)];
+    const double v=coord(q,a)-coord(r.p[std::size_t(k)],a);
+    if (v<0) { zoek_dichtst(r,lo,mid,q,best,bi); if (!(-v>best)) zoek_dichtst(r,mid+1,hi,q,best,bi); }
+    else { zoek_dichtst(r,mid+1,hi,q,best,bi); if (!(v>best)) zoek_dichtst(r,lo,mid,q,best,bi); }
+}
+int dichtste_roosterpunt(const Drager::Rooster& r,P q) {
+    double best=1e300;
+    int bi=0;
+    zoek_dichtst(r,0,int(r.p.size()),q,best,bi);
+    return bi;
+}
+}
+
+namespace {
+bool zelfde_q(P a,P b) { return std::memcmp(&a,&b,sizeof a)==0; }
+}
 P Drager::voet(P q,P& n,P hint) const {
     P d=q-o;
     auto radiaal=[&](P v,double& h) {
@@ -217,8 +319,11 @@ P Drager::voet(P q,P& n,P hint) const {
         const bool bezier=lap.ku.size()==std::size_t(2*(lap.gu+1)) && lap.kv.size()==std::size_t(2*(lap.gv+1));
         auto zelfde_rooster=[&] {
             if (!rooster) return false;
+            if (getoetst==rooster.get()) return true;
             const Lap& a=rooster->lap;
-            return a.gu==lap.gu && a.gv==lap.gv && a.ku==lap.ku && a.kv==lap.kv && a.p==lap.p && a.w==lap.w;
+            const bool zelfde=a.gu==lap.gu && a.gv==lap.gv && a.ku==lap.ku && a.kv==lap.kv && a.p==lap.p && a.w==lap.w;
+            if (zelfde) getoetst=rooster.get();
+            return zelfde;
         };
         if (bezier) {
             auto bern=[](int g,double t,double* b,double* d) {
@@ -254,13 +359,14 @@ P Drager::voet(P q,P& n,P hint) const {
                     evalueer(i/16.,j/16.,s,su,sv);
                     nieuw->p.push_back(s);
                 }
+                bouw_boom(*nieuw);
                 rooster=nieuw;
+                getoetst=rooster.get();
             }
-            double bu=.5,bv=.5,best=1e300;
-            for (int i=0;i<=16;++i) for (int j=0;j<=16;++j) {
-                double d=norm(rooster->p[std::size_t(i)*17+j]-q);
-                if (d<best) { best=d; bu=i/16.; bv=j/16.; }
-            }
+            const Rooster& ro=*rooster;
+            if (ro.heeft && zelfde_q(ro.vq,q)) { n=ro.vn; return ro.vs; }
+            const int k=dichtste_roosterpunt(*rooster,q);
+            double bu=(k/17)/16.,bv=(k%17)/16.;
             P s,su,sv;
             bool rust=false;
             for (int i=0;i<60;++i) {
@@ -283,20 +389,21 @@ P Drager::voet(P q,P& n,P hint) const {
             }
             evalueer(bu,bv,s,su,sv);
             n=een(kruis(su,sv));
+            ro.heeft=true; ro.vq=q; ro.vs=s; ro.vn=n;
             return s;
         }
         if (!zelfde_rooster()) {
             auto nieuw=std::make_shared<Rooster>();
             nieuw->lap=lap;
             for (int i=0;i<=16;++i) for (int j=0;j<=16;++j) nieuw->p.push_back(lap(i/16.,j/16.).p);
+            bouw_boom(*nieuw);
             rooster=nieuw;
+            getoetst=rooster.get();
         }
-        double bu=.5,bv=.5,best=1e300;
-        P doel=norm(hint-q)>0?q:q;
-        for (int i=0;i<=16;++i) for (int j=0;j<=16;++j) {
-            double s=norm(rooster->p[std::size_t(i)*17+j]-doel);
-            if (s<best) { best=s; bu=i/16.; bv=j/16.; }
-        }
+        const Rooster& ro=*rooster;
+        if (ro.heeft && zelfde_q(ro.vq,q)) { n=ro.vn; return ro.vs; }
+        const int k=dichtste_roosterpunt(*rooster,q);
+        double bu=(k/17)/16.,bv=(k%17)/16.;
         bool rust=false;
         for (int i=0;i<60;++i) {
             auto jt=lap(bu,bv);
@@ -338,11 +445,13 @@ P Drager::voet(P q,P& n,P hint) const {
             if (klaar && ver>1e-12) {
                 auto jt=nurbs::voortgezette_lap(lap,au,av);
                 n=een(kruis(jt.du,jt.dv));
+                ro.heeft=true; ro.vq=q; ro.vs=jt.p; ro.vn=n;
                 return jt.p;
             }
         }
         auto jt=lap(bu,bv);
         n=een(kruis(jt.du,jt.dv));
+        ro.heeft=true; ro.vq=q; ro.vs=jt.p; ro.vn=n;
         return jt.p;
     }
     }
@@ -451,7 +560,7 @@ bool pool(const Drager& d,P p) {
     double h=dot(e,d.z),rho=norm(e-d.z*h);
     if (d.soort==Drager::bol) return rho<1e-9*d.r;
     if (d.soort==Drager::kegel) return rho<1e-9*(1+std::abs(d.r));
-    if (d.soort==Drager::torus) return rho<1e-9*(1+d.R); // top van een spiltorus (r > R)
+    if (d.soort==Drager::torus) return rho<1e-9*(1+std::abs(d.R)); // top van een spiltorus (r > |R|), ook een citroen (R < 0)
     return false;
 }
 std::vector<UV> uitrol(const Drager& d,const nurbs::Lus& l,double ref,int n=24) {
@@ -1285,7 +1394,8 @@ nurbs::Lichaam lichaam(const Romp& romp) {
             for (std::size_t i=0;i<s.lussen.size();++i) if (i!=buiten) gaten.push_back(s.lussen[i]);
             g.trim(lap,s.lussen[buiten],gaten,om);
         }
-        if (d.soort!=Drager::spline) {
+        // Een citroen (torus met R < 0) heeft geen torusdrager in STEP: de exacte rationale lap.
+        if (d.soort!=Drager::spline && !(d.soort==Drager::torus && d.R<0)) {
             auto a=std::make_shared<nurbs::Analytisch>();
             a->soort=d.soort==Drager::cilinder?1:d.soort==Drager::kegel?2:d.soort==Drager::bol?3:4;
             a->o=d.o; a->z=d.z; a->x=d.x;

@@ -69,6 +69,7 @@ struct Kaart {
     const Veld& v;
     P x,y;
     double tol=1e-7; // grootste afstand van een randpunt tot de lap bij uv()
+    mutable std::vector<P> rooster; // de 7 x 7 beginpunten van uv() op de lap, één keer berekend
     Kaart(const Veld&,P anker);
     P uv(P p) const;
     Jet oppervlak(double u,double v) const;

@@ -3,6 +3,7 @@
 #include <array>
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 #include <functional>
 #include <limits>
 #include <map>
@@ -319,7 +320,26 @@ struct Gids {
     // Parameter van de gladde gids bij t (t = 0 en 1 in de eindpunten van de ribbe).
     double glad_u(double t) const { return (t+e0)/(1+e0+e1); }
     bool in_glad(double t) const { return !glad.p.empty() && t>=-e0 && t<=1+e1; }
+    // Het laatste punt en de laatste raaklijn: een afronding vraagt ze voor dezelfde t telkens opnieuw
+    // (mid, rij, raak), en bij de koordegids kost elk punt een snede van beide dragers. Na de bouw
+    // verandert de gids niet meer; de sleutel is het bitpatroon van t.
+    mutable bool punt_bekend=false,raak_bekend=false;
+    mutable double punt_t=0,raak_t=0;
+    mutable P punt_w,raak_w;
+    static bool zelfde_t(double a,double b) { return std::memcmp(&a,&b,sizeof a)==0; }
     P punt(double t) const {
+        if (punt_bekend && zelfde_t(punt_t,t)) return punt_w;
+        const P q=punt_reken(t);
+        punt_bekend=true; punt_t=t; punt_w=q;
+        return q;
+    }
+    P raak(double t) const {
+        if (raak_bekend && zelfde_t(raak_t,t)) return raak_w;
+        const P q=raak_reken(t);
+        raak_bekend=true; raak_t=t; raak_w=q;
+        return q;
+    }
+    P punt_reken(double t) const {
         if (koorde_gids && t>=-e0 && t<=1+e1) {
             if (t==0) return k(0);
             if (t==1) return k(1);
@@ -334,7 +354,7 @@ struct Gids {
         P x=k(z)+v[z]*(t-z);
         return snede?snede(x,T[z]):x;
     }
-    P raak(double t) const {
+    P raak_reken(double t) const {
         int z=t<0?0:1;
         if (koorde_gids && t>=-e0 && t<=1+e1) {
             P n=kruis_n(punt(t));
@@ -475,6 +495,9 @@ struct Afronding {
     }
     const Vlak* A=nullptr;
     const Vlak* B=nullptr;
+    // Verdwijnend vlak: de vlakken van de ribbe zelf, als de bol op het volgende vlak rolt (anders leeg).
+    const Vlak* A0=nullptr;
+    const Vlak* B0=nullptr;
     std::shared_ptr<Gids> g;
     std::vector<std::pair<double,P>> warm; // oplopend in t
     double T[2]={0,1};                    // ruggengraat in hoekpunt a (0) en b (1)
@@ -488,6 +511,15 @@ struct Afronding {
 
     P start(double t) const {
         P p=g->punt(t);
+        if (A0 || B0) {
+            // Vanaf de bol tegen de vlakken van de ribbe zelf (zijn contact valt buiten het opgegeten vlak).
+            const Vlak& a0=A0?*A0:*A;
+            const Vlak& b0=B0?*B0:*B;
+            P nA=uitwendig(a0,p,p).n,nB=uitwendig(b0,p,p).n;
+            const P c0=p+(nA+nB)*(sigma*straal(t)/(1+dot(nA,nB)));
+            P c=c0;
+            return rol(a0,b0,straal(t),sigma,p,g->raak(t),c,schaal)?c:c0;
+        }
         P nA=uitwendig(*A,p,p).n,nB=uitwendig(*B,p,p).n;
         return p+(nA+nB)*(sigma*straal(t)/(1+dot(nA,nB)));
     }
@@ -505,7 +537,15 @@ struct Afronding {
     }
     P mid(double t) const {
         P c;
-        if (!mid(t,c)) throw NietOndersteund("afronden: geen bol die beide vlakken raakt");
+        if (!mid(t,c)) {
+            if (omgeving_gezet("WKERN_ROND_SPOOR")) {
+                P e=g->punt(t),x=start(t);
+                auto fa=uitwendig(*A,x,e),fb=uitwendig(*B,x,e);
+                std::fprintf(stderr,"geen bol: rand %d t %.9g gids (%g,%g,%g) start (%g,%g,%g) voet L (%g,%g,%g) R (%g,%g,%g)\n",rand,t,e.x,e.y,e.z,x.x,x.y,x.z,
+                             fa.q.x,fa.q.y,fa.q.z,fb.q.x,fb.q.y,fb.q.z);
+            }
+            throw NietOndersteund("afronden: geen bol die beide vlakken raakt");
+        }
         return c;
     }
     void rij(double t,P& c,P& qL,P& qR) const {
@@ -843,6 +883,17 @@ Romp splits(Romp r,const std::vector<P>& punten) {
     return r;
 }
 
+// Plan voor een keten langs een verdwijnend vlak, na het splitsen van haar ribben: per stuk (een punt
+// erop) het vlak M dat verdwijnt en het volgende vlak F waarop de bol rolt, en de middelpunten van de
+// bollen waar de keten van het ene volgende vlak op het andere overgaat.
+struct Plan {
+    struct Deel { P punt; int M=-1,F=-1; };
+    std::vector<Deel> delen;
+    std::vector<P> bollen;
+    bool deels=false;   // M verdwijnt maar over een deel van de ribbe (F == M: het stuk rolt gewoon op M)
+};
+
+
 // Keuze op een omhullende doos waar geen enkele ribbe die doos heeft: de ribbe ligt in de romp in
 // stukken (een cirkel die bij het schrijven of door een boolean gesplitst is). Dan de ketens van
 // ribben binnen de doos die in hun gedeelde hoekpunten raakend op elkaar aansluiten en samen
@@ -888,7 +939,7 @@ int gesplitst(const Romp& r,const std::vector<std::vector<int>>& bij,const Keuze
     return n;
 }
 
-Romp bewerk(const Romp& r0,const std::vector<Keuze>& keuzes,double maat_in,bool afschuin,bool eerste=true,
+Romp bewerk(const Romp& r0,const std::vector<Keuze>& keuzes,double maat_in,bool afschuin,bool eerste=true,const Plan* plan=nullptr,
             const std::vector<std::pair<P,double>>* verloop=nullptr) {
     eis(maat_in>0,afschuin?"afschuinen: afstand moet positief zijn":"afronden: straal moet positief zijn");
     double straal=maat_in;
@@ -959,12 +1010,20 @@ Romp bewerk(const Romp& r0,const std::vector<Keuze>& keuzes,double maat_in,bool 
             P t=raak(i,v,z);
             for (int j:bij[v]) if (!gekozen[j] && j!=i && !glad(j)) for (int y=0;y<2;++y) {
                 if ((y?r.randen[j].b:r.randen[j].a)!=v) continue;
-                if (!(dot(raak(j,v,y),t)<-1+1e-9)) continue;
+                if (!(dot(raak(j,v,y),t)<-1+1e-9)) {
+                    if (spoor && dot(raak(j,v,y),t)<-.99)
+                        std::fprintf(stderr,"keten %d -> %d niet: raaklijnen 1 + cos %g in (%g,%g,%g)\n",i,j,1+dot(raak(j,v,y),t),
+                                     r.punten[v].x,r.punten[v].y,r.punten[v].z);
+                    continue;
+                }
                 // Alleen een echte voortzetting: in v dezelfde twee vlaknormalen (de afronding
                 // loopt glad door), niet een ribbe die toevallig in het verlengde ligt.
                 P p=r.punten[v];
                 P a1=normaal(links[i],p),b1=normaal(rechts[i],p),a2=normaal(links[j],p),b2=normaal(rechts[j],p);
-                bool zelfde=(norm(a1-a2)<1e-7 && norm(b1-b2)<1e-7) || (norm(a1-b2)<1e-7 && norm(b1-a2)<1e-7);
+                // Gelijk op 1e-7, of op 1e-5 van de hoek tussen beide vlakken (een raakpunt tussen twee
+                // benaderde dragers: een scherpe ribbe verdraagt meer verschil dan een bijna gladde).
+                const double grens=std::max(1e-7,1e-5*norm(a1-b1));
+                bool zelfde=(norm(a1-a2)<grens && norm(b1-b2)<grens) || (norm(a1-b2)<grens && norm(b1-a2)<grens);
                 // En dezelfde soort ribbe: een holle ribbe loopt niet door in een bolle (de verstekrand
                 // van twee bolle afrondingen onder een holle hoek heeft dezelfde normalen).
                 const P di=t*(z==0?1.:-1.),dj=raak(j,v,y)*(y==0?1.:-1.);
@@ -1027,7 +1086,7 @@ Romp bewerk(const Romp& r0,const std::vector<Keuze>& keuzes,double maat_in,bool 
                 P q=e.k(t);
                 k2.push_back({q,q,true,0.});
             }
-            return bewerk(splits(r,binnen),k2,maat_in,false,false,verloop);
+            return bewerk(splits(r,binnen),k2,maat_in,false,false,plan,verloop);
         }
         for (int i=0;i<nr;++i) if (gekozen[i]) {
             const auto& e=r.randen[i];
@@ -1072,6 +1131,302 @@ Romp bewerk(const Romp& r0,const std::vector<Keuze>& keuzes,double maat_in,bool 
         rol_van[i]=a;
     }
 
+    // Verdwijnend vlak. Valt het contact van de bol op een zijvlak M voorbij de overkant van M, over een
+    // gladde naad naar het volgende vlak F, dan rolt de bol op F verder: de afronding ligt tussen het
+    // andere zijvlak en F, de ribbe blijft de gids (haar dwarsvlakken), en M verdwijnt. Dat geldt alleen
+    // als heel M zo opgegeten wordt (al zijn ribben gekozen of een gladde naad naar zo'n F); anders
+    // blijft alles zoals het was. Waar het contact op F een naad tussen twee volgende vlakken kruist,
+    // wordt de ribbe eerst gesplitst: elk stuk rolt op één vlak.
+    struct Over { int zijde=0,M=-1,F=-1; };
+    std::map<int,Over> over;
+    std::set<int> weg,deels_M;
+    if (!afschuin) {
+        // Een gladde naad, ook tussen benaderde dragers (twee afrondingen die in elkaar overgaan).
+        auto zacht=[&](int j) {
+            const P p=r.randen[j].k(.5);
+            return norm(kruis(normaal(links[j],p),normaal(rechts[j],p)))<1e-6;
+        };
+        // Afstand van q tot de rand van vlak f, positief binnen het vlak; m = de dichtste ribbe.
+        auto zijde=[&](int f,P q,int& m)->double {
+            double best=1e300,uit=0;
+            m=-1;
+            for (auto& l:r.vlakken[f].lussen) for (int id:l) {
+                const int j=std::abs(id)-1;
+                const auto& k=r.randen[j].k;
+                const double t=dichtst(k,q);
+                const P x=k(t);
+                const double d=norm(x-q);
+                if (!(d<best)) continue;
+                best=d; m=j;
+                P T=koorde(k,t);
+                if (id<0) T=T*-1.;
+                uit=dot(q-x,kruis(normaal(f,x),T))/std::max(1e-300,norm(T));
+            }
+            return uit;
+        };
+        auto vind=[&](const Afronding& a,int s,Over& uit)->bool {
+            const double t=.5;
+            P c=a.start(t);
+            const P e=a.g->punt(t),T=a.g->raak(t);
+            if (!rol(*a.A,*a.B,a.r,a.sigma,e,T,c,a.schaal)) return false;
+            const int M=s?a.R:a.L,S=s?a.L:a.R;
+            int m=-1;
+            if (!(zijde(M,uitwendig(r.vlakken[M],c,e).q,m)<-1e-6*a.schaal)) return false;
+            if (m<0 || m==a.rand || gekozen[m] || !zacht(m)) return false;
+            int F=links[m]==M?rechts[m]:links[m];
+            for (int it=0;it<8;++it) {
+                if (F==M || F==S) return false;
+                P c2=c;
+                if (!rol(r.vlakken[S],r.vlakken[F],a.r,a.sigma,e,T,c2,a.schaal)) return false;
+                int m2=-1;
+                if (zijde(F,uitwendig(r.vlakken[F],c2,e).q,m2)>=-1e-7*a.schaal) { uit.zijde=s; uit.M=M; uit.F=F; return true; }
+                if (m2<0 || gekozen[m2] || !zacht(m2)) return false;
+                F=links[m2]==F?rechts[m2]:links[m2];
+            }
+            return false;
+        };
+        if (plan) {
+            for (auto& [i,a]:rol_van) for (auto& d:plan->delen) {
+                const auto& k=r.randen[i].k;
+                if (norm(k(dichtst(k,d.punt))-d.punt)>1e-7*a.schaal || (a.L!=d.M && a.R!=d.M)) continue;
+                if (d.F!=d.M) over[i]={a.L==d.M?0:1,d.M,d.F};
+                break;
+            }
+        } else for (auto& [i,a]:rol_van) for (int s=0;s<2;++s) {
+            Over o;
+            if (vind(a,s,o)) { over[i]=o; break; }
+        }
+        std::set<int> Ms;
+        for (auto& [i,o]:over) Ms.insert(o.M);
+        if (eerste && !plan && !over.empty()) {
+            // Langs de keten wisselt het volgende vlak waar de bol een naad tussen twee volgende vlakken
+            // bereikt: het punt van die naad waar de bol die daar raakt ook het zijvlak van de ribbe raakt
+            // (binnen dat zijvlak). Dat hoeft niet in een dwarsvlak binnen de ribbe te liggen (naast een
+            // hoekpunt van de keten ligt het soms net in de verlenging van de gids). Daarom krijgt een
+            // ribbe met n wissels n + 1 stukken, elk met zijn volgende vlak, en eindigt elk stuk in het
+            // dwarsvlak van de wisselbol en niet in het splitspunt.
+            Plan nieuw;
+            std::vector<P> knip;
+            std::vector<Keuze> k2;
+            bool goed=true;
+            std::map<int,std::set<int>> naden_van;
+            for (int M:Ms) {
+                std::set<int> eigen;
+                for (auto& l:r.vlakken[M].lussen) for (int id:l) eigen.insert(std::abs(id)-1);
+                auto& naden=naden_van[M];
+                for (int m:eigen) if (!gekozen[m]) for (int v:{r.randen[m].a,r.randen[m].b})
+                    for (int j:bij[v]) if (!eigen.count(j) && !gekozen[j] && zacht(j)) naden.insert(j);
+            }
+            for (auto& [i,a]:rol_van) {
+                const auto& ek=r.randen[i].k;
+                int M=-1;
+                for (int m:Ms) if (a.L==m || a.R==m) M=m;
+                if (over.count(i)) M=over[i].M;
+                if (M<0) { const P q=ek(.5); k2.push_back({q,q,true,a.r}); continue; }
+                const int Si=a.L==M?a.R:a.L;
+                const Vlak& S=r.vlakken[Si];
+                struct Kruis { double t; P c; int j; };
+                std::vector<Kruis> kr;
+                for (int j:naden_van[M]) {
+                    const auto& nk=r.randen[j].k;
+                    auto midden=[&](double s) { const P x=nk(s); return x+normaal(links[j],x)*(a.sigma*a.r); };
+                    auto g=[&](double s) { return afstand_tot(S,midden(s))-a.sigma*a.r; };
+                    const int N=64;
+                    double sp=0,gp=g(0);
+                    for (int n=1;n<=N;++n) {
+                        const double sq=double(n)/N,gq=g(sq);
+                        if (std::isfinite(gp) && std::isfinite(gq) && (gp<0)!=(gq<0)) {
+                            double lo=sp,hi=sq,flo=gp;
+                            for (int it=0;it<200 && hi-lo>1e-16;++it) {
+                                const double mm=(lo+hi)/2,fm=g(mm);
+                                if ((fm<0)==(flo<0)) { lo=mm; flo=fm; } else hi=mm;
+                            }
+                            const P cs=midden((lo+hi)/2);
+                            double t;
+                            auto f=[&](double x) { return dot(a.g->raak(x),cs-a.g->punt(x)); };
+                            bool ok=false;
+                            try { ok=wortel(f,dichtst(ek,cs),1e-6,t,1e-13*a.schaal) && t>-.5 && t<1.5; } catch (const NietOndersteund&) {}
+                            if (ok) {
+                                const P p=a.g->punt(t);
+                                int m=-1;
+                                const double binnen=zijde(Si,uitwendig(S,cs,p).q,m);
+                                const bool hoek=norm(p-ek(0))<=1e-6*a.schaal || norm(p-ek(1))<=1e-6*a.schaal;
+                                if (spoor) std::fprintf(stderr,"verdwijnend vlak %d: rand %d naad %d t %g punt (%g,%g,%g) binnen %g hoek %d\n",M,i,j,t,p.x,p.y,p.z,binnen,int(hoek));
+                                if (norm(p-cs)<4*a.r && binnen>=-1e-7*a.schaal && !hoek) kr.push_back({t,cs,j});
+                            }
+                        }
+                        sp=sq; gp=gq;
+                    }
+                }
+                std::stable_sort(kr.begin(),kr.end(),[](const Kruis& x,const Kruis& y) { return x.t<y.t; });
+                const int n=int(kr.size());
+                if (n==0) {
+                    const P q=ek(.5);
+                    k2.push_back({q,q,true,a.r});
+                    if (over.count(i)) nieuw.delen.push_back({q,M,over[i].F});
+                    continue;
+                }
+                // Het volgende vlak voor en na elke wissel: aan welke kant van de naad het contact net
+                // voorbij de wissel ligt.
+                std::vector<int> voorF(n),naF(n);
+                for (int k=0;k<n;++k) {
+                    const int j=kr[k].j,Pv=links[j],Qv=rechts[j];
+                    const double t=kr[k].t+1e-3;
+                    P c=kr[k].c;
+                    const P e=a.g->punt(t);
+                    if (!rol(S,r.vlakken[Pv],a.r,a.sigma,e,a.g->raak(t),c,a.schaal)) { goed=false; break; }
+                    const P q=uitwendig(r.vlakken[Pv],c,e).q;
+                    const auto& nk=r.randen[j].k;
+                    const double sj=dichtst(nk,q);
+                    const P x=nk(sj);
+                    const bool na=dot(q-x,kruis(normaal(Pv,x),koorde(nk,sj)))>0;
+                    naF[k]=na?Pv:Qv; voorF[k]=na?Qv:Pv;
+                    if (k>0 && naF[k-1]!=voorF[k]) goed=false;
+                }
+                if (!goed) break;
+                std::vector<double> sn(n);
+                // Het splitspunt bij de wissel, maar elk stuk minstens een halve straal lang (of een deel
+                // van een korte ribbe): de bol van een stuk bestaat alleen dicht bij zijn eigen bereik.
+                const double kort=.5*a.r/std::max(1e-300,a.g->gem);
+                for (int k=0;k<n;++k)
+                    sn[k]=std::clamp(kr[k].t,std::min({.75*(k+1)/(n+1),.25*(k+1),(k+1)*kort}),1-std::min({.75*(n-k)/(n+1),.25*(n-k),(n-k)*kort}));
+                for (int k=0;k<=n;++k) {
+                    const double t0=k?sn[k-1]:0,t1=k<n?sn[k]:1;
+                    const P q=a.g->punt((t0+t1)/2);
+                    k2.push_back({q,q,true,a.r});
+                    nieuw.delen.push_back({q,M,k<n?voorF[k]:naF[n-1]});
+                }
+                for (int k=0;k<n;++k) { knip.push_back(a.g->punt(sn[k])); nieuw.bollen.push_back(kr[k].c); }
+            }
+            if (goed && !knip.empty()) return bewerk(splits(r,knip),k2,maat_in,afschuin,false,&nieuw);
+        }
+        // Deels verdwijnend vlak. Het contact op een zijvlak M kruist over een stuk van de ribbe de overkant
+        // van M (een gladde naad naar F): daar is M smaller dan de afronding vraagt. De ribbe wordt gesplitst
+        // waar de bol die de naad raakt ook het andere zijvlak raakt; ertussen rolt de bol op F, erbuiten op
+        // M, en de naad eindigt in beide wisselpunten op de contactkromme.
+        auto deels_plan=[&]()->std::optional<Romp> {
+            Plan nieuw;
+            nieuw.deels=true;
+            std::vector<P> knip;
+            std::vector<Keuze> k2;
+            bool goed=true;
+            for (auto& [i,a]:rol_van) {
+                const auto& ek=r.randen[i].k;
+                struct Kruis { double t; P c; int j,M; };
+                std::vector<Kruis> kr;
+                for (int s=0;s<2 && goed;++s) {
+                    const int M=s?a.R:a.L,Si=s?a.L:a.R;
+                    const Vlak& S=r.vlakken[Si];
+                    for (auto& l:r.vlakken[M].lussen) for (int id:l) {
+                        const int j=std::abs(id)-1;
+                        if (j==i || gekozen[j] || !zacht(j)) continue;
+                        const int F=links[j]==M?rechts[j]:links[j];
+                        if (F==M || F==Si) continue;
+                        // Een naad in een hoekpunt van de ribbe hoort bij de keten (raaklijnketen, naadwissel).
+                        const auto &ei=r.randen[i],&ej=r.randen[j];
+                        if (ej.a==ei.a || ej.a==ei.b || ej.b==ei.a || ej.b==ei.b) continue;
+                        const auto& nk=r.randen[j].k;
+                        auto midden=[&](double x) { const P q=nk(x); return q+normaal(M,q)*(a.sigma*a.r); };
+                        // Alleen waar de naad binnen bereik van de bol langs de ribbe ligt.
+                        auto g=[&](double x) {
+                            const P q=nk(x);
+                            if (norm(ek(dichtst(ek,q))-q)>4*a.r) return geen;
+                            return afstand_tot(S,midden(x))-a.sigma*a.r;
+                        };
+                        const int N=64;
+                        double sp=0,gp=g(0);
+                        for (int n=1;n<=N;++n) {
+                            const double sq=double(n)/N,gq=g(sq);
+                            if (std::isfinite(gp) && std::isfinite(gq) && (gp<0)!=(gq<0)) {
+                                double lo=sp,hi=sq,flo=gp;
+                                for (int it=0;it<200 && hi-lo>1e-16;++it) {
+                                    const double mm=(lo+hi)/2,fm=g(mm);
+                                    if (!std::isfinite(fm)) break;
+                                    if ((fm<0)==(flo<0)) { lo=mm; flo=fm; } else hi=mm;
+                                }
+                                const P cs=midden((lo+hi)/2);
+                                double t;
+                                auto f=[&](double x) { return dot(a.g->raak(x),cs-a.g->punt(x)); };
+                                bool ok=false;
+                                try { ok=wortel(f,dichtst(ek,cs),1e-6,t,1e-13*a.schaal) && t>1e-6 && t<1-1e-6; } catch (const NietOndersteund&) {}
+                                if (ok) {
+                                    const P p=a.g->punt(t);
+                                    int m=-1;
+                                    const double binnen=zijde(Si,uitwendig(S,cs,p).q,m);
+                                    if (spoor) std::fprintf(stderr,"deels verdwijnend vlak %d: rand %d naad %d t %g punt (%g,%g,%g) binnen %g\n",M,i,j,t,p.x,p.y,p.z,binnen);
+                                    if (norm(p-cs)<4*a.r && binnen>=-1e-7*a.schaal) kr.push_back({t,cs,j,M});
+                                }
+                            }
+                            sp=sq; gp=gq;
+                        }
+                    }
+                }
+                std::stable_sort(kr.begin(),kr.end(),[](const Kruis& x,const Kruis& y) { return x.t<y.t; });
+                const int n=int(kr.size());
+                if (n==0) { const P q=ek(.5); k2.push_back({q,q,true,a.r}); continue; }
+                // Eén zijvlak per ribbe; de ribbe begint en eindigt op M zelf.
+                const int M=kr[0].M,Si=a.L==M?a.R:a.L;
+                const Vlak& S=r.vlakken[Si];
+                std::vector<int> voorF(n),naF(n);
+                for (int k=0;k<n && goed;++k) {
+                    if (kr[k].M!=M) { goed=false; break; }
+                    const int j=kr[k].j,Pv=links[j],Qv=rechts[j];
+                    const double t=kr[k].t+1e-3;
+                    P c=kr[k].c;
+                    const P e=a.g->punt(t);
+                    if (!rol(S,r.vlakken[Pv],a.r,a.sigma,e,a.g->raak(t),c,a.schaal)) { goed=false; break; }
+                    const P q=uitwendig(r.vlakken[Pv],c,e).q;
+                    const auto& nk=r.randen[j].k;
+                    const double sj=dichtst(nk,q);
+                    const P x=nk(sj);
+                    const bool na=dot(q-x,kruis(normaal(Pv,x),koorde(nk,sj)))>0;
+                    naF[k]=na?Pv:Qv; voorF[k]=na?Qv:Pv;
+                    if (k>0 && naF[k-1]!=voorF[k]) goed=false;
+                }
+                if (goed && (voorF[0]!=M || naF[n-1]!=M)) goed=false;
+                if (!goed) break;
+                std::vector<double> sn(n);
+                const double kort=.5*a.r/std::max(1e-300,a.g->gem);
+                for (int k=0;k<n;++k)
+                    sn[k]=std::clamp(kr[k].t,std::min({.75*(k+1)/(n+1),.25*(k+1),(k+1)*kort}),1-std::min({.75*(n-k)/(n+1),.25*(n-k),(n-k)*kort}));
+                for (int k=0;k<=n;++k) {
+                    const double t0=k?sn[k-1]:0,t1=k<n?sn[k]:1;
+                    const P q=a.g->punt((t0+t1)/2);
+                    k2.push_back({q,q,true,a.r});
+                    nieuw.delen.push_back({q,M,k<n?voorF[k]:naF[n-1]});
+                }
+                for (int k=0;k<n;++k) { knip.push_back(a.g->punt(sn[k])); nieuw.bollen.push_back(kr[k].c); }
+            }
+            if (goed && !knip.empty()) return bewerk(splits(r,knip),k2,maat_in,afschuin,false,&nieuw);
+            return std::nullopt;
+        };
+        if (eerste && !plan && over.empty())
+            if (auto uit=deels_plan()) return *uit;
+        // Heel M moet verdwijnen.
+        const bool deels=plan && plan->deels;
+        std::map<int,std::set<int>> volgende;
+        for (auto& [i,o]:over) volgende[o.M].insert(o.F);
+        bool heel=true;
+        for (int M:Ms) for (auto& l:r.vlakken[M].lussen) for (int id:l) {
+            const int j=std::abs(id)-1;
+            const int ander=links[j]==M?rechts[j]:links[j];
+            const bool goed=gekozen[j]?(over.count(j) && over[j].M==M):(zacht(j) && volgende[M].count(ander));
+            if (!goed && spoor) std::fprintf(stderr,"verdwijnend vlak %d: ribbe %d (gekozen %d, naar vlak %d) houdt het vlak in stand\n",M,j,int(gekozen[j]),ander);
+            heel=heel && goed;
+        }
+        // Het midden van een ribbe ligt voorbij de naad maar het vlak blijft elders staan: ook deels.
+        if (!heel && !deels && eerste && !plan && !over.empty())
+            if (auto uit=deels_plan()) return *uit;
+        if (!heel && !deels) over.clear();
+        for (auto& [i,o]:over) {
+            auto& a=rol_van[i];
+            a.A0=a.A; a.B0=a.B;
+            if (o.zijde==0) { a.L=o.F; a.A=&r.vlakken[o.F]; } else { a.R=o.F; a.B=&r.vlakken[o.F]; }
+            if (deels) deels_M.insert(o.M); else weg.insert(o.M);
+            if (spoor) std::fprintf(stderr,"verdwijnend vlak %d: rand %d rolt op vlak %d (soort %d)\n",o.M,i,o.F,int(r.vlakken[o.F].d.soort));
+        }
+    }
+
     // Hoekpunten: 1 raaklijnketen, 2 bolhoek, 3 loodrecht eindvlak, 4 verstek, 5 schuin eindvlak,
     // 7 knijpende hoek.
     struct Hoek { int soort=0; P c; std::vector<int> gekozen,vrij; int A=-1,B=-1,C=-1,G=-1; double R=0; };
@@ -1094,7 +1449,8 @@ Romp bewerk(const Romp& r0,const std::vector<Keuze>& keuzes,double maat_in,bool 
     // Raakt de hoekbol B zelf (B is daar een cilinder of torus met de straal van de bol om een as door
     // het middelpunt, zoals de holle overgang van een profiel met dezelfde straal), dan is het knijpvlak
     // een stuk van die bol en eindigen beide buren op hun doorsnede door het middelpunt.
-    struct Knijp { int A=-1,B=-1,p=-1,q=-1,vp=-1,vq=-1; double r=0,sigma=1; bool bol=false; P c,T,nA,P0,Q0; Kromme b; };
+    struct Knijp { int A=-1,B=-1,p=-1,q=-1,vp=-1,vq=-1; double r=0,sigma=1; bool bol=false; P c,T,nA,P0,Q0; Kromme b;
+                   bool drie=false; int naad[2]={-1,-1}; P voetP,voetQ,XP,XQ; };
     std::map<int,Knijp> knijp_van;
     if (!afschuin) {
         auto past=[&](const Afronding& a) {
@@ -1268,6 +1624,30 @@ Romp bewerk(const Romp& r0,const std::vector<Keuze>& keuzes,double maat_in,bool 
         hoeken[v]=h;
     }
 
+    // Een schuin eindvlak op een vlakke B-splinelap (een regelvlak tussen twee evenwijdige lijnen, het
+    // sluitvlak van een lappenlichaam): de snede met de afronding kan voorbij de rand van de lap lopen,
+    // en een lap houdt daar op. Zo'n lap is een vlak; reken verder met het vlak als drager.
+    {
+        Romp r2;
+        bool vlakker=false;
+        for (auto& [v,h]:hoeken) if (h.soort==5 && h.G>=0) {
+            const Drager& d=(vlakker?r2:r).vlakken[h.G].d;
+            if (d.soort!=Drager::spline) continue;
+            auto j=d.lap(.5,.5);
+            P n=kruis(j.du,j.dv);
+            if (!(norm(n)>0)) continue;
+            n=een(n);
+            bool plat=true;
+            for (auto& rij:d.lap.p) for (P p:rij) plat=plat && std::abs(dot(p-j.p,n))<=1e-12*std::max(1.,maat);
+            if (!plat) continue;
+            if (!vlakker) { r2=r; vlakker=true; }
+            Drager e;
+            e.soort=Drager::vlak; e.o=j.p; e.z=n; e.x=een(j.du);
+            r2.vlakken[h.G].d=e;
+            if (spoor) std::fprintf(stderr,"eindvlak %d: vlakke lap als vlak\n",h.G);
+        }
+        if (vlakker) return bewerk(r2,keuzes,maat_in,afschuin,eerste,plan,verloop);
+    }
     // Overgangszones: een afronding die in een bolhoek met grotere straal eindigt, gaat over een
     // lengte 4 |R - r| voor het dwarsvlak van het hoekmiddelpunt vloeiend naar die straal (de
     // helling van de straal blijft onder 0,8).
@@ -1313,10 +1693,11 @@ Romp bewerk(const Romp& r0,const std::vector<Keuze>& keuzes,double maat_in,bool 
                 P q=e.k(t);
                 k2.push_back({q,q,true,afschuin?0.:a.r});
             }
-            return bewerk(splits(r,knip),k2,maat_in,afschuin,false,verloop);
+            return bewerk(splits(r,knip),k2,maat_in,afschuin,false,nullptr,verloop);
         }
     }
 
+    std::set<std::pair<int,int>> eind_open;
     // Ruggengraat: warme monsters en de grenzen in de hoekpunten.
     for (auto& [i,a]:rol_van) {
         auto& e=r.randen[i];
@@ -1333,12 +1714,15 @@ Romp bewerk(const Romp& r0,const std::vector<Keuze>& keuzes,double maat_in,bool 
                     std::fprintf(stderr,"ruggengraat rand %d t %g: geen bol, p (%g,%g,%g) c (%g,%g,%g) fA %g fB %g warm %zu\n",i,t,p.x,p.y,p.z,c.x,c.y,c.z,
                                  dot(c-x.q,x.n)-a.sigma*a.straal(t),dot(c-y.q,y.n)-a.sigma*a.straal(t),a.warm.size());
                 }
-                eis(!a.warm.empty(),"afronden: geen bol die beide vlakken raakt");
+                // Geen bol in dit monster (een stuk langs een verdwijnend vlak reikt voorbij zijn volgende
+                // vlak): het monster valt weg; wie de bol daar toch nodig heeft, weigert zelf (mid).
+                if (a.warm.empty()) continue;
                 c=a.warm.back().second;
-                eis(rol(*a.A,*a.B,a.straal(t),a.sigma,p,T,c,a.schaal),"afronden: geen bol die beide vlakken raakt");
+                if (!rol(*a.A,*a.B,a.straal(t),a.sigma,p,T,c,a.schaal)) continue;
             }
             a.warm.push_back({t,c});
         }
+        eis(!a.warm.empty(),"afronden: geen bol die beide vlakken raakt");
         for (int z=0;z<2;++z) {
             int v=z==0?e.a:e.b;
             auto& h=hoeken[v];
@@ -1391,7 +1775,14 @@ Romp bewerk(const Romp& r0,const std::vector<Keuze>& keuzes,double maat_in,bool 
                                  c.x,c.y,c.z,h.c.x,h.c.y,h.c.z,norm(c-h.c));
                 eis(norm(c-h.c)<1e-8*a.schaal,"afronden: hoekbol niet op de ruggengraat");
             }
-            P c=h.soort==2?h.c:a.mid(a.T[z]);
+            P c=h.c;
+            // Geen bol in het eind van een stuk langs een verdwijnend vlak: het stuk eindigt eerder, in de
+            // wisselbol (zie verder); blijft het eind open, dan weigert de afronding.
+            if (h.soort!=2 && !a.mid(a.T[z],c)) {
+                if (!plan) a.mid(a.T[z]);
+                eind_open.insert({i,z});
+                continue;
+            }
             P p=a.g->punt(a.T[z]);
             a.tz[z][0]=a.tz[z][1]=a.T[z];
             a.pz[z][0]=uitwendig(*a.A,c,p).q;
@@ -1400,6 +1791,7 @@ Romp bewerk(const Romp& r0,const std::vector<Keuze>& keuzes,double maat_in,bool 
                 // Op het gedeelde vlak tot het knijppunt, op het zijvlak tot het hoekpunt.
                 auto& K=knijp_van[h.G];
                 const int sA=a.L==K.A?0:1;
+                (i==K.p?K.voetP:K.voetQ)=a.pz[z][1-sA];
                 if (!K.bol) {
                     const P cv=a.mid(t_hoek),pv=a.g->punt(t_hoek);
                     a.tz[z][1-sA]=t_hoek;
@@ -1410,6 +1802,67 @@ Romp bewerk(const Romp& r0,const std::vector<Keuze>& keuzes,double maat_in,bool 
             }
         }
         if (e.a==e.b) { a.pz[1][0]=a.pz[0][0]; a.pz[1][1]=a.pz[0][1]; }
+    }
+
+    // Knijpende hoek naast leunende wanden: staat de naad tussen het zijvlak van een buur en B niet in het
+    // dwarsvlak door het hoekpunt, dan ligt het contactpunt van de buur in het hoekpunt (P0, Q0) naast de
+    // naad, en de vlakke doorsnede van een buur die geen cilinder is, is geen kegelsnede. Dan eindigen beide
+    // buren in het dwarsvlak door het hoekmiddelpunt (hun eindboog, een cirkel door T) en loopt het
+    // knijpvlak in drie stukken rond: over het zijvlak van p tot de naad, over B van naad tot naad en over
+    // het zijvlak van q. Op de zijvlakken is zijn contactkromme die van de buur, voorbij het hoekmiddelpunt.
+    for (auto& [i,K]:knijp_van) if (!K.bol) {
+        const double sch=std::max(1.,maat);
+        // Ook als een buur geen cilinder is (zijn ruggengraat is geen rechte): zijn vlakke doorsnede is dan
+        // geen kegelsnede, zijn eindboog wel een cirkel.
+        bool scheef=false,naden=true;
+        for (int z=0;z<2;++z) {
+            const int j=z?K.q:K.p,v=z?K.vq:K.vp;
+            const auto& a=rol_van[j];
+            const int S=a.L==K.A?a.R:a.L;
+            if (a.warm.size()>=2) {
+                const P c0=a.warm.front().second,l=een(a.warm.back().second-c0);
+                for (auto& [t,c]:a.warm) if (norm(kruis(c-c0,l))>1e-9*sch) scheef=true;
+            }
+            for (int e2:bij[v]) if (!gekozen[e2] && e2!=i && std::set<int>{links[e2],rechts[e2]}==std::set<int>{S,K.B}) K.naad[z]=e2;
+            if (K.naad[z]<0) { naden=false; continue; }
+            const auto& k=r.randen[K.naad[z]].k;
+            const P x=z?K.Q0:K.P0;
+            if (norm(k(dichtst(k,x))-x)>1e-9*sch) scheef=true;
+        }
+        if (!scheef || !naden) continue;
+        K.drie=true;
+        for (int z=0;z<2;++z) {
+            const int j=z?K.q:K.p,v=z?K.vq:K.vp,ze=einde(j,v);
+            auto& a=rol_van[j];
+            const int sA=a.L==K.A?0:1;
+            const Vlak& fS=r.vlakken[sA==0?a.R:a.L];
+            a.tz[ze][1-sA]=a.T[ze];
+            a.pz[ze][1-sA]=z?K.voetQ:K.voetP;
+            (z?K.Q0:K.P0)=a.pz[ze][1-sA];
+            // Waar de naad het offsetvlak van A snijdt: daar raakt de bol van de buur het zijvlak in de naad.
+            const auto& k=r.randen[K.naad[z]].k;
+            const double t0=r.randen[K.naad[z]].a==v?0.:1.;
+            auto f=[&](double t) {
+                const P x=k(t);
+                const auto n=uitwendig(fS,x,x);
+                return afstand_tot(r.vlakken[K.A],x+n.n*(K.sigma*K.r))-K.sigma*K.r;
+            };
+            const int M=400;
+            double lo=t0,flo=f(lo),hi=geen;
+            for (int m=1;m<=M;++m) {
+                const double t=t0+(1-2*t0)*m/M,ft=f(t);
+                if (std::isfinite(flo) && std::isfinite(ft) && (flo<0)!=(ft<0)) { hi=t; break; }
+                lo=t; flo=ft;
+            }
+            if (!std::isfinite(hi)) throw NietOndersteund("afronden: knijpende hoek: de naad bereikt de bol van de buur niet");
+            for (int m=0;m<100;++m) {
+                const double t=(lo+hi)/2,ft=f(t);
+                if ((ft<0)==(flo<0)) { lo=t; flo=ft; } else hi=t;
+            }
+            (z?K.XQ:K.XP)=k((lo+hi)/2);
+        }
+        if (spoor) std::fprintf(stderr,"knijp rand %d in drie stukken: P0 (%g,%g,%g) XP (%g,%g,%g) XQ (%g,%g,%g) Q0 (%g,%g,%g)\n",i,
+                                K.P0.x,K.P0.y,K.P0.z,K.XP.x,K.XP.y,K.XP.z,K.XQ.x,K.XQ.y,K.XQ.z,K.Q0.x,K.Q0.y,K.Q0.z);
     }
 
     // Raaklijnketen: twee afrondingen sluiten aan waar hun ruggengraten elkaar raken. Bij een
@@ -1423,6 +1876,38 @@ Romp bewerk(const Romp& r0,const std::vector<Keuze>& keuzes,double maat_in,bool 
         auto& b=rol_van[h.gekozen[1]];
         if (a.variabel() || b.variabel() || a.rand==b.rand) continue;
         const int za=einde(a.rand,v),zb=einde(b.rand,v);
+        if (plan && ((over.count(a.rand) && over.count(b.rand)) || (plan->deels && over.count(a.rand)!=over.count(b.rand)))) {
+            // Wissel van het volgende vlak: beide stukken eindigen in het dwarsvlak van de wisselbol.
+            const P* bol=nullptr;
+            for (auto& c:plan->bollen) {
+                bool raakt=norm(c-r.punten[v])<8*a.r;
+                for (const Vlak* F:{a.A,a.B,b.A,b.B}) raakt=raakt && std::abs(afstand_tot(*F,c)-a.sigma*a.r)<1e-8*a.schaal;
+                if (raakt) { bol=&c; break; }
+            }
+            if (bol) {
+                for (auto* x:{&a,&b}) {
+                    const int z=x==&a?za:zb;
+                    auto f=[&](double t) { return dot(x->g->raak(t),*bol-x->g->punt(t)); };
+                    double t;
+                    eis(wortel(f,double(z),1e-6,t,1e-13*x->schaal),"afronden: overgang naar het volgende vlak niet op de ruggengraat");
+                    const P c=x->mid(t),p=x->g->punt(t);
+                    eis(norm(c-*bol)<1e-8*x->schaal,"afronden: overgang naar het volgende vlak niet op de ruggengraat");
+                    eind_open.erase({x->rand,z});
+                    x->T[z]=t;
+                    x->tz[z][0]=x->tz[z][1]=t;
+                    x->pz[z][0]=uitwendig(*x->A,c,p).q;
+                    x->pz[z][1]=uitwendig(*x->B,c,p).q;
+                }
+                // Dezelfde bol: dezelfde contactpunten (op het gedeelde vlak en op de naad).
+                // Een stuk dat gewoon op M rolt (deels verdwijnend vlak): de zijde van M.
+                auto kant=[&](const Afronding& x,const Afronding& y) { return over.count(x.rand)?over[x.rand].zijde:(x.L==over[y.rand].M?0:1); };
+                const int sa=kant(a,b),sb=kant(b,a);
+                b.pz[zb][sb]=a.pz[za][sa];
+                b.pz[zb][1-sb]=a.pz[za][1-sa];
+                if (spoor) std::fprintf(stderr,"wissel %d: randen %d %d, T %g en %g\n",v,a.rand,b.rand,a.T[za],b.T[zb]);
+                continue;
+            }
+        }
         int gedeeld=-1;
         for (int x:{a.L,a.R}) if (x==b.L || x==b.R) gedeeld=x;
         if (gedeeld<0) continue;
@@ -1536,6 +2021,76 @@ Romp bewerk(const Romp& r0,const std::vector<Keuze>& keuzes,double maat_in,bool 
         b.pz[zb][gb]=a.pz[za][ga];
         b.pz[zb][1-gb]=a.pz[za][1-ga];
     }
+    eis(eind_open.empty(),"afronden: geen bol die beide vlakken raakt");
+
+    // Raaklijnketen over een gladde naad die schuin in de keten aankomt (twee benaderde dragers die
+    // elkaar raken): waar de ruggengraten elkaar raken is dan slecht bepaald en het contact komt naast
+    // de naad uit. Alleen dan: de wisselbol is de bol die het zijvlak in een punt van de naad raakt en
+    // ook het gedeelde vlak (een enkelvoudige wortel langs de naad); beide stukken eindigen in zijn
+    // dwarsvlak en de naad eindigt in dat punt.
+    if (!afschuin) for (auto& [v,h]:hoeken) if (h.soort==1 && h.gekozen.size()==2 && h.vrij.size()==1) {
+        auto& a=rol_van[h.gekozen[0]];
+        auto& b=rol_van[h.gekozen[1]];
+        if (a.variabel() || b.variabel() || a.rand==b.rand) continue;
+        const int j=h.vrij[0];
+        const auto& nk=r.randen[j].k;
+        if (r.randen[j].a==r.randen[j].b) continue;
+        const int za=einde(a.rand,v),zb=einde(b.rand,v);
+        int gedeeld=-1;
+        for (int x:{a.L,a.R}) if (x==b.L || x==b.R) gedeeld=x;
+        if (gedeeld<0) continue;
+        const int SA=a.L==gedeeld?a.R:a.L,SB=b.L==gedeeld?b.R:b.L;
+        if (SA==SB || !((links[j]==SA && rechts[j]==SB) || (links[j]==SB && rechts[j]==SA))) continue;
+        {
+            const P p=nk(.5);
+            if (!(norm(kruis(normaal(SA,p),normaal(SB,p)))<1e-6)) continue;
+        }
+        const double eps=1e-7*std::max(1.,maat);
+        bool raakt=false;
+        for (auto* x:{&a,&b}) {
+            const int z=x==&a?za:zb;
+            for (int s=0;s<2;++s) { const P q=x->pz[z][s]; raakt=raakt || norm(nk(dichtst(nk,q))-q)<=eps; }
+        }
+        if (raakt) continue;
+        const bool om=r.randen[j].b==v;
+        auto plaats=[&](double u) { return om?1-u:u; };
+        auto midden=[&](double u) { const P x=nk(plaats(u)); return x+normaal(SA,x)*(a.sigma*a.r); };
+        auto g=[&](double u) { return afstand_tot(r.vlakken[gedeeld],midden(u))-a.sigma*a.r; };
+        const int N=256;
+        double up=0,gp=g(0),wortel_u=-1;
+        for (int n=1;n<=N && wortel_u<0;++n) {
+            const double uq=double(n)/N,gq=g(uq);
+            if (std::isfinite(gp) && std::isfinite(gq) && (gp<0)!=(gq<0)) {
+                double lo=up,hi=uq,flo=gp;
+                for (int it=0;it<200 && hi-lo>1e-16;++it) {
+                    const double mm=(lo+hi)/2,fm=g(mm);
+                    if ((fm<0)==(flo<0)) { lo=mm; flo=fm; } else hi=mm;
+                }
+                wortel_u=(lo+hi)/2;
+            }
+            up=uq; gp=gq;
+        }
+        if (wortel_u<0) continue;
+        const P cs=midden(wortel_u),xs=nk(plaats(wortel_u));
+        double tn[2];
+        P cn[2];
+        bool ok=true;
+        for (auto* x:{&a,&b}) {
+            const int z=x==&a?za:zb,w=x==&a?0:1;
+            auto f=[&](double t) { return dot(x->g->raak(t),cs-x->g->punt(t)); };
+            ok=ok && wortel(f,x->T[z],1e-6,tn[w],1e-13*x->schaal) && x->mid(tn[w],cn[w]) && norm(cn[w]-cs)<1e-6*x->schaal &&
+               norm(cs-r.punten[v])<8*x->r;
+        }
+        if (spoor) std::fprintf(stderr,"naadwissel %d: randen %d %d naad %d u %g ok %d\n",v,a.rand,b.rand,j,wortel_u,int(ok));
+        if (!ok) continue;
+        for (auto* x:{&a,&b}) {
+            const int z=x==&a?za:zb,w=x==&a?0:1,sg=x->L==gedeeld?0:1;
+            x->T[z]=tn[w];
+            x->tz[z][0]=x->tz[z][1]=tn[w];
+            x->pz[z][sg]=uitwendig(r.vlakken[gedeeld],cs,cs).q;
+            x->pz[z][1-sg]=xs;
+        }
+    }
 
     std::vector<Las> lassen;
     std::map<std::pair<int,int>,P> eind_vrij; // (ribbe, hoekpunt) -> nieuw eindpunt
@@ -1554,7 +2109,14 @@ Romp bewerk(const Romp& r0,const std::vector<Keuze>& keuzes,double maat_in,bool 
         std::map<double,double> t2bij{{0.,t2s}}; // t2 langs het verstek, als beginwaarde
         auto binnen=[&](double s) { return (s-sB2)*(sC2-sB2)>0; };
         Spoor m;
-        m.tol=1e-12*a.schaal; m.dt=1e-7;
+        // Een flauw verstek (de ribben maken in het hoekpunt een kleine hoek, zoals op de knik tussen twee
+        // wanden die elkaar onder enkele graden snijden): beide afrondingen snijden elkaar dan onder die
+        // hoek en een fout in de wortel telt in het snijpunt met 1 / sin(hoek). De wortels evenredig
+        // nauwkeuriger, zodat de snijlijn binnen dezelfde grens blijft.
+        const double flauw=norm(kruis(raak(a.rand,v,z1),raak(b.rand,v,z2)));
+        const double scherpte=flauw<0.25?std::max(flauw*flauw,1e-3):1.;
+        if (spoor && scherpte<1) std::fprintf(stderr,"verstek %d: flauw, sin %g\n",v,flauw);
+        m.tol=1e-12*a.schaal*scherpte; m.dt=1e-7;
         m.h=[&](double sig,double t1) {
             P x;
             try { x=a.punt(t1,sB1+(sA1-sB1)*sig); } catch (const NietOndersteund&) { return geen; }
@@ -1617,7 +2179,7 @@ Romp bewerk(const Romp& r0,const std::vector<Keuze>& keuzes,double maat_in,bool 
             // Op A: snijlijn van b met A, van s2Q naar sC2.
             auto& fA=r.vlakken[h.A];
             Spoor n;
-            n.tol=1e-12*a.schaal; n.dt=1e-7;
+            n.tol=1e-12*a.schaal*scherpte; n.dt=1e-7;
             n.h=[&](double s,double t2) {
                 try { return afstand_tot(fA,b.punt(t2,s2Q+(sC2-s2Q)*s)); } catch (const NietOndersteund&) { return geen; }
             };
@@ -1642,7 +2204,7 @@ Romp bewerk(const Romp& r0,const std::vector<Keuze>& keuzes,double maat_in,bool 
             auto& fC=r.vlakken[h.C];
             double s1Q=sB1+(sA1-sB1)*sigQ;
             Spoor n;
-            n.tol=1e-12*a.schaal; n.dt=1e-7;
+            n.tol=1e-12*a.schaal*scherpte; n.dt=1e-7;
             n.h=[&](double s,double t1) {
                 try { return afstand_tot(fC,a.punt(t1,s1Q+(sA1-s1Q)*s)); } catch (const NietOndersteund&) { return geen; }
             };
@@ -1708,6 +2270,13 @@ Romp bewerk(const Romp& r0,const std::vector<Keuze>& keuzes,double maat_in,bool 
             auto& e=r.randen[a.rand];
             std::fprintf(stderr,"eindvlak %d rand %d (%g,%g,%g)-(%g,%g,%g) z %d: geen snede met vlak %d (soort %d), L %d R %d\n",v,a.rand,
                          e.k(0).x,e.k(0).y,e.k(0).z,e.k(1).x,e.k(1).y,e.k(1).z,z,h.G,int(G.d.soort),a.L,a.R);
+        }
+        if (!gevonden && spoor) {
+            om=false;
+            for (int k=-40;k<=40;++k) {
+                double t=a.T[z]+W*k/2.;
+                std::fprintf(stderr,"   t %g (%+g W): h(s=0) %g h(.5) %g h(1) %g\n",t,k/2.,n.h(0,t),n.h(.5,t),n.h(1,t));
+            }
         }
         eis(gevonden,"afronden: afronding snijdt haar eindvlak niet");
         for (int k=1;k<=32;++k) n.bij(k/32.);
@@ -1812,6 +2381,9 @@ Romp bewerk(const Romp& r0,const std::vector<Keuze>& keuzes,double maat_in,bool 
         double vt=1e-9*std::max(1.,maat);
         Vorm rug=herken(c,vt);
         if (a.variabel()) rug.soort=-1;
+        // Een kort stuk tussen twee wissels langs een verdwijnend vlak: over zo'n lengte is een rechte of
+        // een cirkel niet van de echte ruggengraat te onderscheiden op de richting (alleen op de plaats).
+        if ((a.A0 || a.B0) && rug.soort>0 && vt>1e-7*norm(c.back()-c.front())) rug.soort=-1;
         a.zin=a.sigma<0;
         bool exact=true;
         if (afschuin && rug.soort>=0 && rug.soort<=2) {
@@ -1938,6 +2510,29 @@ Romp bewerk(const Romp& r0,const std::vector<Keuze>& keuzes,double maat_in,bool 
                     if (spoor) std::fprintf(stderr,"rolbalvlak rand %d: %zu knooplijnen, fout %g -> %g\n",i,b4.size()-breuken.size(),pv.fout,pv3.fout);
                     if (pv3.fout<pv.fout) pv=std::move(pv3);
                 }
+                // Kruisen contactkromme en gids dezelfde knooplijn vlak na elkaar (een regelvlak: de
+                // knooplijn is een regellijn), dan is het stuk ertussen smaller dan een knoopafstand
+                // mag zijn. Zo'n smal stuk krijgt één vak; helpt dat niet, dan zulke breuken samennemen.
+                auto te_fijn=[](const Pasvorm& q) {
+                    for (std::size_t j=1;j<q.knopen.size();++j)
+                        if (q.knopen[j]>q.knopen[j-1] && q.knopen[j]-q.knopen[j-1]<1e-6) return true;
+                    return false;
+                };
+                if (pv.fout<=grens && te_fijn(pv)) {
+                    auto pv4=pas_stukken(rijen,rijafstand,grens,7,b4,1e-3);
+                    if (spoor) std::fprintf(stderr,"rolbalvlak rand %d: smalle stukken met een vak, fout %g, te fijn %d\n",i,pv4.fout,int(te_fijn(pv4)));
+                    if (pv4.fout<=grens) pv=std::move(pv4);
+                }
+                for (double samen:{1e-5,1e-4}) {
+                    if (!(pv.fout<=grens) || !te_fijn(pv)) break;
+                    std::vector<double> b5;
+                    for (double u:b3) if (u>samen && u<1-samen && (b5.empty() || u-b5.back()>samen)) b5.push_back(u);
+                    b5.insert(b5.begin(),0.);
+                    b5.push_back(1.);
+                    auto pv5=pas_stukken(rijen,rijafstand,grens,7,b5,1e-3);
+                    if (spoor) std::fprintf(stderr,"rolbalvlak rand %d: knooplijnen binnen %g samen (%zu), fout %g (grens %g), te fijn %d\n",i,samen,b5.size()-2,pv5.fout,grens,int(te_fijn(pv5)));
+                    if (pv5.fout<=grens && !te_fijn(pv5)) pv=std::move(pv5);
+                }
             }
             if (!(pv.fout<=grens) && spoor)
                 std::fprintf(stderr,"rolbalvlak rand %d niet benaderd: fout %g, L %d (soort %d) R %d (soort %d), T %g..%g, gids koorde %d glad %d\n",i,pv.fout,
@@ -1952,7 +2547,7 @@ Romp bewerk(const Romp& r0,const std::vector<Keuze>& keuzes,double maat_in,bool 
                 lap.w.push_back({1,h[6],1});
             }
             lap.toets();
-            a.vlak.soort=Drager::spline; a.vlak.lap=lap;
+            a.vlak.soort=Drager::spline; a.vlak.lap=lap; a.vlak.rooster.reset(); a.vlak.getoetst=nullptr;
             auto j=lap(.5,.5);
             P x=a.mid(a.Ta+(a.Tb-a.Ta)*.5);
             P uit=a.sigma<0?j.p-x:x-j.p;
@@ -1990,7 +2585,169 @@ Romp bewerk(const Romp& r0,const std::vector<Keuze>& keuzes,double maat_in,bool 
     // Knijpvlakken.
     auto knijp_id=[&](int i) { return nf+nr+int(r.punten.size())+i; };
     std::vector<Stuk> knijpstukken;
+    // Het knijpvlak in drie stukken (zie boven): elk stuk een bundel kegelsneden van T naar zijn
+    // contactkromme op één vlak (zijvlak van p, B, zijvlak van q); de grenzen tussen de stukken liggen in
+    // de halfvlakken door de naden, de buitenste zijn de eindbogen van de buren.
+    auto knijp_drie=[&](int i,Knijp& K) {
+        const Vlak& fA=r.vlakken[K.A];
+        const double sch=std::max(1.,maat);
+        const P as=K.nA*K.sigma;
+        auto vlak_in=[&](P x) { P d=x-K.T; return een(d-as*dot(d,as)); };
+        const P ep=vlak_in(K.P0),eq=vlak_in(K.Q0),y=kruis(as,ep);
+        double Phi=wis::atan2(dot(eq,y),dot(eq,ep));
+        auto richting_u=[&](double u) { return ep*wis::cos(u*Phi)+y*wis::sin(u*Phi); };
+        if (dot(richting_u(.5),r.randen[i].k(.5)-K.T)<0) Phi+=Phi>0?-2*pi:2*pi;
+        eis(std::abs(Phi)<170*pi/180,"afronden: knijpende hoek te wijd");
+        auto hoek_van=[&](P x) {
+            const P e=vlak_in(x);
+            double g=wis::atan2(dot(e,y),dot(e,ep));
+            if (Phi>0 && g<0) g+=2*pi;
+            if (Phi<0 && g>0) g-=2*pi;
+            return g/Phi;
+        };
+        const double uP=hoek_van(K.XP),uQ=hoek_van(K.XQ);
+        if (spoor) std::fprintf(stderr,"knijpvlak rand %d in drie stukken: hoek %g, naden op u %g en %g\n",i,Phi,uP,uQ);
+        eis(uP>1e-6 && uP<uQ-1e-6 && uQ<1-1e-6,"afronden: knijpende hoek: de naden liggen niet tussen de eindbogen");
+        const int zP=rol_van[K.p].L==K.A?rol_van[K.p].R:rol_van[K.p].L,zQ=rol_van[K.q].L==K.A?rol_van[K.q].R:rol_van[K.q].L;
+        struct Snede { P b,M; double w=0; };
+        // Contactpunt op F in het halfvlak u: x = T + s e + h as op F, met de offset van x op de offset van A.
+        auto los=[&](const Vlak& F,double u,double& s,double& h)->Snede {
+            const P e=richting_u(u);
+            auto G=[&](double s1,double h1,double& f1,double& f2,Normaal* uit=nullptr) {
+                const P x=K.T+e*s1+as*h1;
+                const auto nb=uitwendig(F,x,x);
+                f1=dot(x-nb.q,nb.n);
+                f2=afstand_tot(fA,nb.q+nb.n*(K.sigma*K.r))-K.sigma*K.r;
+                if (uit) *uit=nb;
+            };
+            Normaal nb;
+            bool ok=false;
+            const double d=1e-6*sch;
+            for (int it2=0;it2<60;++it2) {
+                double f1,f2,a1,a2,b1,b2;
+                G(s,h,f1,f2,&nb);
+                if (!(std::isfinite(f1) && std::isfinite(f2))) break;
+                if (std::abs(f1)<1e-12*sch && std::abs(f2)<1e-12*sch) { ok=true; break; }
+                G(s+d,h,a1,a2); G(s,h+d,b1,b2);
+                const double j11=(a1-f1)/d,j21=(a2-f2)/d,j12=(b1-f1)/d,j22=(b2-f2)/d,det=j11*j22-j12*j21;
+                if (!(std::abs(det)>1e-14)) break;
+                s-=(f1*j22-f2*j12)/det;
+                h-=(j11*f2-j21*f1)/det;
+            }
+            if (!ok) throw NietOndersteund("afronden: knijpende hoek: geen contactpunt op het zijvlak");
+            Snede sn;
+            sn.b=nb.q;
+            const P dr=kruis(nb.n,kruis(e,as));
+            const double ds=dot(dr,e),dh=dot(dr,as),sb=dot(sn.b-K.T,e),hb=dot(sn.b-K.T,as);
+            eis(std::abs(dh)>1e-9*std::abs(ds) && std::abs(dh)>0,"afronden: knijpende hoek: zijvlak evenwijdig aan het gedeelde vlak");
+            const double sM=sb-hb/dh*ds;
+            eis(sM>0 && sb>0,"afronden: knijpende hoek: ontaarde doorsnede");
+            sn.M=K.T+e*sM;
+            sn.w=std::sqrt(std::max(0.,(1+dot(K.nA,nb.n))/2));
+            eis(sn.w>1e-3,"afronden: knijpende hoek: boog te wijd voor één rationaal stuk");
+            return sn;
+        };
+        // De grenskegelsneden: de eindbogen van de buren en de doorsneden door de naden, exact door hun punt.
+        auto grens_snede=[&](const Vlak& F,double u,P x) {
+            const P e=richting_u(u);
+            double s=dot(x-K.T,e),h=dot(x-K.T,as);
+            Snede sn=los(F,u,s,h);
+            sn.b=x;
+            return sn;
+        };
+        const Snede g0=grens_snede(r.vlakken[zP],0.,K.P0),gP=grens_snede(r.vlakken[K.B],uP,K.XP),
+                    gQ=grens_snede(r.vlakken[K.B],uQ,K.XQ),g1=grens_snede(r.vlakken[zQ],1.,K.Q0);
+        auto kegel=[&](const Snede& g) { return nurbs::bezier({K.T,g.M,g.b},{1,g.w,1}); };
+        struct Deel { Drager d; bool zin; Kromme rail; };
+        auto deel=[&](const Vlak& F,double u0,double u1,const Snede& s0,const Snede& s1)->Deel {
+            std::map<double,std::pair<double,double>> warm;
+            warm[0.]={dot(s0.b-K.T,richting_u(u0)),dot(s0.b-K.T,as)};
+            auto snede=[&](double t)->Snede {
+                auto it=warm.lower_bound(t);
+                if (it==warm.end() || (it!=warm.begin() && t-std::prev(it)->first<it->first-t)) --it;
+                double s=it->second.first,h=it->second.second;
+                const Snede sn=los(F,u0+(u1-u0)*t,s,h);
+                warm[t]={s,h};
+                return sn;
+            };
+            for (int k=1;k<=64;++k) snede(k/64.);
+            auto rijen=[&](double t)->std::vector<double> {
+                const auto sn=snede(std::clamp(t,0.,1.));
+                return {sn.b.x,sn.b.y,sn.b.z,sn.M.x*sn.w,sn.M.y*sn.w,sn.M.z*sn.w,sn.w};
+            };
+            auto punt=[&](const std::vector<double>& h,double v) {
+                double b0=(1-v)*(1-v),b1=2*v*(1-v),b2=v*v,W=b0+b1*h[6]+b2;
+                return P{(b0*K.T.x+b1*h[3]+b2*h[0])/W,(b0*K.T.y+b1*h[4]+b2*h[1])/W,(b0*K.T.z+b1*h[5]+b2*h[2])/W};
+            };
+            auto rijafstand=[&](const std::vector<double>& x,const std::vector<double>& y2) {
+                double m=0;
+                for (double v:{.25,.5,.75,1.}) m=std::max(m,norm(punt(x,v)-punt(y2,v)));
+                return m;
+            };
+            auto pv=pas_graad(rijen,rijafstand,grens,7,2,512);
+            if (!(pv.fout<=grens)) throw NietOndersteund("afronden: knijpvlak niet binnen de grens benaderd ("+getal(pv.fout)+" mm)");
+            afwijking=std::max(afwijking,pv.fout);
+            Lap lap;
+            lap.gu=pv.g; lap.gv=2; lap.ku=pv.knopen; lap.kv={0,0,0,1,1,1};
+            for (auto& h:pv.polen) {
+                eis(h[6]>1e-4,"afronden: negatief gewicht in het knijpvlak");
+                lap.p.push_back({K.T,P{h[3]/h[6],h[4]/h[6],h[5]/h[6]},P{h[0],h[1],h[2]}});
+                lap.w.push_back({1,h[6],1});
+            }
+            lap.p.front()={K.T,s0.M,s0.b}; lap.w.front()={1,s0.w,1};
+            lap.p.back()={K.T,s1.M,s1.b}; lap.w.back()={1,s1.w,1};
+            lap.toets();
+            Kromme rail;
+            rail.g=pv.g; rail.k=pv.knopen;
+            for (auto& rij:lap.p) rail.p.push_back(rij[2]);
+            rail.w.assign(rail.p.size(),1.);
+            Drager d;
+            d.soort=Drager::spline; d.lap=lap; d.rooster.reset(); d.getoetst=nullptr;
+            const auto j=lap(.5,.5);
+            const P uit=K.sigma>0?K.c-j.p:j.p-K.c;
+            if (spoor) std::fprintf(stderr,"knijpvlak rand %d, stuk u %g..%g: %zu x 3 polen, fout %g mm\n",i,u0,u1,lap.p.size(),pv.fout);
+            return Deel{d,dot(kruis(j.du,j.dv),uit)>0,rail};
+        };
+        const Deel dP=deel(r.vlakken[zP],0.,uP,g0,gP),dB=deel(r.vlakken[K.B],uP,uQ,gP,gQ),dQ=deel(r.vlakken[zQ],uQ,1.,gQ,g1);
+        const Kromme sp=kegel(g0),cP=kegel(gP),cQ=kegel(gQ),sq=kegel(g1);
+        // De eindbogen liggen op de buurafrondingen.
+        for (int z=0;z<2;++z) {
+            const auto& buur=rol_van[z?K.q:K.p];
+            for (double v:{.25,.5,.75}) {
+                const P x=(z?sq:sp)(v);
+                P n;
+                const P voet=buur.vlak.voet(x,n,x);
+                if (!(norm(x-voet)<=1e-8*sch)) {
+                    if (spoor) std::fprintf(stderr,"knijpvlak rand %d: eindboog %d v %g op %g van de buurafronding %d\n",i,z,v,norm(x-voet),z?K.q:K.p);
+                    throw NietOndersteund("afronden: knijpende hoek: eindboog niet op de buurafronding");
+                }
+            }
+        }
+        K.b=K.vp==r.randen[i].a?dB.rail:nurbs::keer(dB.rail);
+        lassen.push_back({sp,vlak_id(K.p),knijp_id(i)});
+        lassen.push_back({sq,vlak_id(K.q),knijp_id(i)+2*nr});
+        lassen.push_back({dP.rail,zP,knijp_id(i)});
+        lassen.push_back({dQ.rail,zQ,knijp_id(i)+2*nr});
+        eind_vrij[{K.naad[0],K.vp}]=K.XP;
+        eind_vrij[{K.naad[1],K.vq}]=K.XQ;
+        const Deel* delen3[3]={&dP,&dB,&dQ};
+        nurbs::Lus lussen3[3]={{dP.rail,nurbs::keer(cP),sp},{dB.rail,nurbs::keer(cQ),cP},{dQ.rail,nurbs::keer(sq),cQ}};
+        for (int s=0;s<3;++s) {
+            const Deel* dl=delen3[s];
+            nurbs::Lus& lus=lussen3[s];
+            // De lus tegen de klok in om de uitwendige normaal.
+            const auto j=dl->d.lap(.5,.5);
+            const P uit=K.sigma>0?K.c-j.p:j.p-K.c;
+            P opp{};
+            std::vector<P> hoekp;
+            for (auto& k:lus) for (int n=0;n<8;++n) hoekp.push_back(k(n/8.));
+            for (std::size_t n=0;n<hoekp.size();++n) opp=opp+kruis(hoekp[n]-K.T,hoekp[(n+1)%hoekp.size()]-K.T);
+            if (dot(opp,uit)<0) lus=nurbs::keer(lus);
+            knijpstukken.push_back(Stuk{dl->d,dl->zin,{lus}});
+        }
+    };
     for (auto& [i,K]:knijp_van) {
+        if (K.drie) { knijp_drie(i,K); continue; }
         const Vlak& fA=r.vlakken[K.A];
         const Vlak& fB=r.vlakken[K.B];
         const double sch=std::max(1.,maat);
@@ -2060,6 +2817,10 @@ Romp bewerk(const Romp& r0,const std::vector<Keuze>& keuzes,double maat_in,bool 
             return m;
         };
         auto pv=pas_graad(rijen,rijafstand,grens,7,2,512);
+        if (spoor && !(pv.fout<=grens)) for (int k=0;k<=32;++k) {
+            const auto sn=snede(k/32.);
+            std::fprintf(stderr,"knijpvlak rand %d u %g: b (%.9g,%.9g,%.9g) M (%.9g,%.9g,%.9g) w %.9g\n",i,k/32.,sn.b.x,sn.b.y,sn.b.z,sn.M.x,sn.M.y,sn.M.z,sn.w);
+        }
         if (!(pv.fout<=grens)) throw NietOndersteund("afronden: knijpvlak niet binnen de grens benaderd ("+getal(pv.fout)+" mm)");
         afwijking=std::max(afwijking,pv.fout);
         const auto s0=snede(0),s1=snede(1);
@@ -2095,7 +2856,7 @@ Romp bewerk(const Romp& r0,const std::vector<Keuze>& keuzes,double maat_in,bool 
         lassen.push_back({sp,vlak_id(K.p),knijp_id(i)});
         lassen.push_back({sq,vlak_id(K.q),knijp_id(i)});
         Drager d;
-        d.soort=Drager::spline; d.lap=lap;
+        d.soort=Drager::spline; d.lap=lap; d.rooster.reset(); d.getoetst=nullptr;
         const auto j=lap(.5,.5);
         const P uit=K.sigma>0?K.c-j.p:j.p-K.c;
         nurbs::Lus lus{rail,nurbs::keer(sq),sp};
@@ -2191,10 +2952,10 @@ Romp bewerk(const Romp& r0,const std::vector<Keuze>& keuzes,double maat_in,bool 
         return dicht;
     };
     auto nieuw_eind=[&](int j,int v,P& p)->bool {
-        auto it=hoeken.find(v);
-        if (it==hoeken.end()) return false;
         auto f=eind_vrij.find({j,v});
         if (f!=eind_vrij.end()) { p=f->second; return true; }
+        auto it=hoeken.find(v);
+        if (it==hoeken.end()) return false;
         auto& k=r.randen[j].k;
         for (int i:it->second.gekozen) {
             auto& a=rol_van[i];
@@ -2208,17 +2969,118 @@ Romp bewerk(const Romp& r0,const std::vector<Keuze>& keuzes,double maat_in,bool 
             }
         }
         if (it->second.soort==6) return false; // ribbe van een ander vlak in het hoekpunt: blijft
+        if (spoor) {
+            const P h=r.punten[v];
+            std::fprintf(stderr,"ribbe %d in hoekpunt %d (%g,%g,%g) soort %d, (%g,%g,%g)-(%g,%g,%g):\n",j,v,h.x,h.y,h.z,it->second.soort,k(0).x,k(0).y,k(0).z,k(1).x,k(1).y,k(1).z);
+            for (int i:it->second.gekozen) {
+                auto& a=rol_van[i];
+                for (int z=0;z<2;++z) {
+                    if ((z==0?r.randen[i].a:r.randen[i].b)!=v) continue;
+                    for (int s2=0;s2<2;++s2) { P q=a.pz[z][s2]; std::fprintf(stderr,"   rand %d z %d s %d contact (%g,%g,%g) afstand %g\n",i,z,s2,q.x,q.y,q.z,norm(k(dichtst(k,q))-q)); }
+                }
+            }
+        }
         throw NietOndersteund("afronden: niet gekozen ribbe raakt de afronding niet in haar contactkromme");
     };
 
+    // Verdwenen vlakken: de naad naar het volgende vlak wordt de contactkromme daarop (de stukken in de
+    // volgorde en de richting van de naad); een naad tussen twee volgende vlakken eindigt op de contactkromme.
+    std::map<int,std::vector<std::pair<double,Kromme>>> vervang;
+    std::set<int> naad_weg;
+    for (int M:weg) for (auto& l:r.vlakken[M].lussen) for (int id:l) if (!gekozen[std::abs(id)-1]) naad_weg.insert(std::abs(id)-1);
+    // Deels verdwenen vlakken: de naad blijft buiten de wisselpunten staan.
+    std::set<int> naad_deels,naad_kies=naad_weg;
+    for (int M:deels_M) for (auto& l:r.vlakken[M].lussen) for (int id:l) if (!gekozen[std::abs(id)-1]) naad_kies.insert(std::abs(id)-1);
+    for (auto& [i,o]:over) {
+        auto& a=rol_van[i];
+        if (a.nul[o.zijde]) continue;
+        const Kromme& kc=a.k[o.zijde];
+        const P mid=kc(.5);
+        int best=-1;
+        double d=1e300,tb=0;
+        for (int m:naad_kies) {
+            if (!((links[m]==o.M && rechts[m]==o.F) || (links[m]==o.F && rechts[m]==o.M))) continue;
+            const double t=dichtst(r.randen[m].k,mid),x=norm(r.randen[m].k(t)-mid);
+            if (x<d) { d=x; best=m; tb=t; }
+        }
+        eis(best>=0,"afronden: verdwijnend vlak zonder naad naar het volgende vlak");
+        const bool om=dot(koorde(kc,.5),koorde(r.randen[best].k,tb))<0;
+        vervang[best].push_back({tb,om?nurbs::keer(kc):kc});
+        if (deels_M.count(o.M)) naad_deels.insert(best);
+    }
+    // De naad van een deels verdwenen vlak: haar stukken buiten de contactkrommen, en (voor het volgende
+    // vlak) de contactkrommen ertussen.
+    auto naad_stukken=[&](int m,bool met) {
+        nurbs::Lus uit2;
+        const Kromme& k=r.randen[m].k;
+        double cur=0;
+        P pc=k.p.front();
+        auto stuk=[&](double t0,P p0,double t1,P p1) {
+            if (!(t1-t0>1e-9)) return;
+            Kromme d2=deelkromme(k,t0,t1);
+            d2.p.front()=p0; d2.p.back()=p1;
+            uit2.push_back(d2);
+        };
+        for (auto& x:vervang[m]) {
+            const P p0=x.second.p.front(),p1=x.second.p.back();
+            const double t0=dichtst(k,p0),t1=dichtst(k,p1);
+            eis(norm(k(t0)-p0)<=1e-7*std::max(1.,maat) && norm(k(t1)-p1)<=1e-7*std::max(1.,maat) && t0>=cur-1e-9 && t1>t0,
+                "afronden: contactkromme eindigt niet op de naad van het deels verdwijnende vlak");
+            stuk(cur,pc,t0,p0);
+            if (met) uit2.push_back(x.second);
+            cur=t1; pc=p1;
+        }
+        stuk(cur,pc,1,k.p.back());
+        return uit2;
+    };
+    for (auto& [m,rij]:vervang)
+        std::stable_sort(rij.begin(),rij.end(),[](const std::pair<double,Kromme>& x,const std::pair<double,Kromme>& y) { return x.first<y.first; });
+    for (int m:naad_weg) for (int v:{r.randen[m].a,r.randen[m].b}) {
+        if (hoeken.count(v)) continue;
+        for (int j:bij[v]) {
+            if (naad_weg.count(j) || gekozen[j] || eind_vrij.count({j,v})) continue;
+            const auto& k=r.randen[j].k;
+            double d=1e300;
+            P p;
+            for (auto& [i,o]:over) {
+                auto& a=rol_van[i];
+                for (int z=0;z<2;++z) {
+                    const P q=a.pz[z][o.zijde];
+                    const double x=norm(k(dichtst(k,q))-q);
+                    if (x<d) { d=x; p=q; }
+                }
+            }
+            if (spoor && !(d<=1e-7*std::max(1.,maat))) std::fprintf(stderr,"verdwijnend vlak: naad %d in hoekpunt %d op %g van de contactkromme\n",j,v,d);
+            if (!(d<=1e-7*std::max(1.,maat)))
+                throw NietOndersteund("afronden: naad van het volgende vlak kruist de contactkromme niet in een hoekpunt");
+            eind_vrij[{j,v}]=p;
+        }
+    }
+
     std::vector<Stuk> uit;
     for (int f=0;f<nf;++f) {
+        if (weg.count(f)) continue;
         auto& F=r.vlakken[f];
         Stuk s{F.d,F.zin,{}};
+        std::vector<nurbs::Lus> reeksen,heel_lus;
         for (auto& l:F.lussen) {
             nurbs::Lus lus;
             for (int id:l) {
                 int i=std::abs(id)-1;
+                if (naad_deels.count(i)) {
+                    auto rij=naad_stukken(i,!deels_M.count(f));
+                    if (id>0) for (auto& x:rij) lus.push_back(x);
+                    else for (auto x=rij.rbegin();x!=rij.rend();++x) lus.push_back(nurbs::keer(*x));
+                    continue;
+                }
+                if (naad_weg.count(i)) {
+                    if (auto vv=vervang.find(i);vv!=vervang.end()) {
+                        const auto& rij=vv->second;
+                        if (id>0) for (auto& x:rij) lus.push_back(x.second);
+                        else for (auto x=rij.rbegin();x!=rij.rend();++x) lus.push_back(nurbs::keer(x->second));
+                    }
+                    continue;
+                }
                 if (auto kn=knijp_van.find(i);kn!=knijp_van.end()) {
                     // Op A knijpen de contactkrommen samen; op B de contactkromme van het knijpvlak.
                     if (f==kn->second.B) lus.push_back(id>0?kn->second.b:nurbs::keer(kn->second.b));
@@ -2226,6 +3088,7 @@ Romp bewerk(const Romp& r0,const std::vector<Keuze>& keuzes,double maat_in,bool 
                 }
                 if (gekozen[i]) {
                     auto& a=rol_van[i];
+                    if (deels_M.count(f) && over.count(i) && over[i].M==f) continue;  // hier is het vlak verdwenen
                     int z=f==a.L?0:1;
                     if (!a.nul[z]) lus.push_back(id>0?a.k[z]:nurbs::keer(a.k[z]));
                     continue;
@@ -2235,6 +3098,11 @@ Romp bewerk(const Romp& r0,const std::vector<Keuze>& keuzes,double maat_in,bool 
                 P pa,pb;
                 bool na=nieuw_eind(i,e.a,pa),nb=nieuw_eind(i,e.b,pb);
                 if (na || nb) {
+                    // Een nieuw eind voorbij het eind van de ribbe (een eindvlak dat de afronding pas
+                    // voorbij het hoekpunt snijdt): de ribbe langs haar eigen eindvak verlengen.
+                    const double ver=1e-5*std::max(1.,maat);
+                    if (na && norm(k(dichtst(k,pa))-pa)>ver && dichtst(k,pa)==0) k=verleng_begin(k,pa);
+                    if (nb && norm(k(dichtst(k,pb))-pb)>ver && dichtst(k,pb)==1) k=nurbs::keer(verleng_begin(nurbs::keer(k),pb));
                     double t0=na?dichtst(k,pa):0,t1=nb?dichtst(k,pb):1;
                     if (spoor && !(t0<t1))
                         std::fprintf(stderr,"vlak %d ribbe %d (%g,%g,%g)-(%g,%g,%g): t0 %g t1 %g pa (%g,%g,%g) pb (%g,%g,%g)\n",f,i,k(0).x,k(0).y,k(0).z,k(1).x,k(1).y,k(1).z,
@@ -2245,7 +3113,56 @@ Romp bewerk(const Romp& r0,const std::vector<Keuze>& keuzes,double maat_in,bool 
                 }
                 lus.push_back(id>0?k:nurbs::keer(k));
             }
+            if (deels_M.count(f) && !lus.empty()) {
+                // Het vlak valt uiteen waar het verdwenen is: elke gesloten reeks krommen is een eigen vlak.
+                const double kier=1e-7*std::max(1.,maat);
+                nurbs::Lus deel;
+                std::vector<nurbs::Lus> delen;
+                for (std::size_t j=0;j<lus.size();++j) {
+                    deel.push_back(lus[j]);
+                    if (norm(lus[j].p.back()-lus[(j+1)%lus.size()].p.front())>kier) { delen.push_back(deel); deel.clear(); }
+                }
+                if (!deel.empty()) {
+                    // De reeks loopt rond: het staartstuk hoort voor het eerste deel.
+                    if (delen.empty()) delen.push_back(deel);
+                    else { deel.insert(deel.end(),delen[0].begin(),delen[0].end()); delen[0]=deel; }
+                }
+                // Een lus zonder gat blijft een lus van het vlak; de andere reeksen gaan naar het vlak.
+                if (delen.size()==1 && norm(delen[0].back().p.back()-delen[0].front().p.front())<=kier && deel.size()==lus.size()) heel_lus.push_back(delen[0]);
+                else for (auto& d2:delen) reeksen.push_back(d2);
+                continue;
+            }
             if (!lus.empty()) s.lussen.push_back(sluit(f,lus));
+        }
+        if (deels_M.count(f)) {
+            // Reeksen die op elkaar aansluiten horen bij dezelfde lus (een vlak met gaten in zijn rand; ook
+            // reeksen uit verschillende lussen: de afronding verbindt het gat met de buitenrand). Elke
+            // gesloten reeks is een eigen vlak.
+            const double kier=1e-7*std::max(1.,maat);
+            for (std::size_t x=0;x<reeksen.size();++x) {
+                bool verder=true;
+                while (verder && norm(reeksen[x].back().p.back()-reeksen[x].front().p.front())>kier) {
+                    verder=false;
+                    for (std::size_t y=x+1;y<reeksen.size();++y) if (norm(reeksen[y].front().p.front()-reeksen[x].back().p.back())<=kier) {
+                        reeksen[x].insert(reeksen[x].end(),reeksen[y].begin(),reeksen[y].end());
+                        reeksen.erase(reeksen.begin()+std::ptrdiff_t(y));
+                        verder=true;
+                        break;
+                    }
+                }
+            }
+            for (auto& d2:reeksen) {
+                if (spoor) for (auto& x:d2) std::fprintf(stderr,"deels verdwenen vlak %d: stuk (%.9g,%.9g,%.9g)-(%.9g,%.9g,%.9g)\n",f,x.p.front().x,x.p.front().y,x.p.front().z,x.p.back().x,x.p.back().y,x.p.back().z);
+                if (spoor) std::fprintf(stderr,"deels verdwenen vlak %d: einde deel\n",f);
+                eis(norm(d2.back().p.back()-d2.front().p.front())<=kier,"afronden: deels verdwenen vlak sluit niet");
+            }
+            if (reeksen.size()>1 && !heel_lus.empty()) throw NietOndersteund("afronden: deels verdwenen vlak valt uiteen en heeft nog een hele lus");
+            if (reeksen.size()<=1) {
+                Stuk een{F.d,F.zin,{}};
+                for (auto& d2:reeksen) een.lussen.push_back(sluit(f,d2));
+                for (auto& d2:heel_lus) een.lussen.push_back(sluit(f,d2));
+                if (!een.lussen.empty()) uit.push_back(een);
+            } else for (auto& d2:reeksen) uit.push_back(Stuk{F.d,F.zin,{sluit(f,d2)}});
         }
         if (!s.lussen.empty()) uit.push_back(s);
     }
@@ -2292,7 +3209,7 @@ Romp afronden(const Romp& r,const std::vector<Keuze>& keuzes,const std::vector<s
     eis(!verloop.empty(),"afronden: leeg verloop");
     double grootste=0;
     for (auto& v:verloop) grootste=std::max(grootste,v.second);
-    return bewerk(r,keuzes,grootste,false,true,&verloop);
+    return bewerk(r,keuzes,grootste,false,true,nullptr,&verloop);
 }
 Romp afschuinen(const Romp& r,const std::vector<Keuze>& keuzes,double afstand) { return bewerk(r,keuzes,afstand,true); }
 }

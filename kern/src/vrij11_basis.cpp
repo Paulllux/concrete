@@ -20,8 +20,9 @@ void richting(int g,const Rij& k,std::size_t n) {
 // de afgeleiden via de verschillen van twee bases van graad g-1.
 struct Basis {
     int eerste;
-    double b[16]{1},d[16]{};
+    double b[16],d[16];   // alleen b[0..g] en d[0..g] worden gelezen (en hieronder gezet)
     Basis(double t,int g,const Rij& k) {
+        b[0]=1; d[0]=0;
         eis(t>=-1e-14 && t<=1+1e-14,"buiten het parametergebied");
         t=std::clamp(t,0.,1.);
         const int s=int(std::upper_bound(k.begin(),k.end()-g-1,t)-k.begin())-1;

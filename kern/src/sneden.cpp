@@ -2,6 +2,8 @@
 #include "mal.h"
 #include <algorithm>
 #include <set>
+#include <unordered_map>
+#include "wis.h"
 
 namespace wkern {
 Kromme malboog(const Kromme& k, const Drager& mantel) {
@@ -292,11 +294,131 @@ class Snijder {
         }
     }
 
+    std::vector<std::pair<Id,Id>> overlap() const { return overlappend(m); }
+    // Alle paren i < j van dragers met overlappende (gesloten) dozen, oplopend als in een dubbele lus.
+    static std::vector<std::pair<Id,Id>> overlappend(const Model& m) {
+        const Id n = Id(m.dragers.size());
+        std::vector<Id> orde(n);
+        for (Id i = 0; i < n; ++i) orde[i] = i;
+        std::stable_sort(orde.begin(),orde.end(),[&](Id a, Id b) {
+            return m.dragers[a].doos.a[0] < m.dragers[b].doos.a[0];
+        });
+        std::vector<std::pair<Id,Id>> uit;
+        for (std::size_t p = 0; p < orde.size(); ++p) {
+            const auto& a = m.dragers[orde[p]].doos;
+            for (std::size_t q = p+1; q < orde.size(); ++q) {
+                const auto& b = m.dragers[orde[q]].doos;
+                if (b.a[0] > a.b[0]) break;
+                bool raak = true;
+                for (int k = 1; k < 3; ++k) raak = raak && b.a[k] <= a.b[k] && a.a[k] <= b.b[k];
+                if (raak) uit.push_back({std::min(orde[p],orde[q]),std::max(orde[p],orde[q])});
+            }
+        }
+        std::stable_sort(uit.begin(),uit.end());
+        return uit;
+    }
+
+    // Ruimtelijke indeling van de delen: per deel een gesloten doos uit zijn eisen (asvlakken en
+    // mantels; de rest begrenst niet), in een rooster van cellen. Een punt buiten de doos van een
+    // deel ligt buiten dat deel, dus stuk() mag dat deel overslaan; de volgorde blijft aflopend.
+    struct Deelindex {
+        bool aan = false;
+        std::array<double,3> o{}, h{};
+        std::array<int,3> n{};
+        std::vector<std::vector<Id>> cellen;
+    } index;
+    std::vector<Id> kandidaten;
+
+    void indeel() {
+        const Id aantal = Id(m.delen.size());
+        if (aantal < 64) return;
+        const double oneindig = 1e300;
+        std::vector<std::array<double,6>> vak(aantal);
+        std::array<double,3> lo{oneindig,oneindig,oneindig}, hi{-oneindig,-oneindig,-oneindig};
+        for (Id i = 0; i < aantal; ++i) {
+            auto& v = vak[i];
+            for (int k = 0; k < 3; ++k) { v[k] = -oneindig; v[k+3] = oneindig; }
+            for (auto e : m.delen[i].eisen) {
+                const auto& d = dr(e.i);
+                if (d.as == 4) {
+                    const auto& nr = d.normaal;
+                    for (int k = 0; k < 3; ++k)
+                        if (nr[k] == 1 && !nr[(k+1)%3] && !nr[(k+2)%3]) {
+                            if (e.teken > 0) v[k] = std::max(v[k],double(d.peil));
+                            else v[k+3] = std::min(v[k+3],double(d.peil));
+                        }
+                } else if (d.as >= 5 && d.as <= 7 && e.teken < 0) {
+                    const int k = d.as-5, u = (k+1)%3, w = (k+2)%3;
+                    const auto& c = d.cirkel;
+                    v[u] = std::max(v[u],double(c.x)-double(c.r)); v[u+3] = std::min(v[u+3],double(c.x)+double(c.r));
+                    v[w] = std::max(v[w],double(c.z)-double(c.r)); v[w+3] = std::min(v[w+3],double(c.z)+double(c.r));
+                }
+            }
+            for (int k = 0; k < 3; ++k) {
+                // Ruim naar buiten: de grenzen zijn gehele maten, de omzetting naar double niet altijd exact.
+                if (v[k] > -oneindig) { v[k] -= 2+1e-9*std::abs(v[k]); lo[k] = std::min(lo[k],v[k]); hi[k] = std::max(hi[k],v[k]); }
+                if (v[k+3] < oneindig) { v[k+3] += 2+1e-9*std::abs(v[k+3]); lo[k] = std::min(lo[k],v[k+3]); hi[k] = std::max(hi[k],v[k+3]); }
+            }
+        }
+        double volume = 1;
+        for (int k = 0; k < 3; ++k) {
+            if (!(lo[k] <= hi[k])) { lo[k] = 0; hi[k] = 1; }
+            if (hi[k]-lo[k] < 1) hi[k] = lo[k]+1;
+            volume *= hi[k]-lo[k];
+        }
+        // Ongeveer één cel per deel, hoogstens 256 per as.
+        const double zijde = wis::cbrt(volume/aantal);
+        std::size_t totaal = 1;
+        for (int k = 0; k < 3; ++k) {
+            index.n[k] = int(std::clamp((hi[k]-lo[k])/zijde,1.,256.));
+            index.o[k] = lo[k];
+            index.h[k] = (hi[k]-lo[k])/index.n[k];
+            totaal *= std::size_t(index.n[k]);
+        }
+        index.cellen.assign(totaal,{});
+        for (Id i = 0; i < aantal; ++i) {
+            std::array<int,3> a{}, b{};
+            for (int k = 0; k < 3; ++k) { a[k] = cel(vak[i][k],k); b[k] = cel(vak[i][k+3],k); }
+            for (int x = a[0]; x <= b[0]; ++x) for (int y = a[1]; y <= b[1]; ++y) for (int z = a[2]; z <= b[2]; ++z)
+                index.cellen[(std::size_t(x)*index.n[1]+y)*index.n[2]+z].push_back(i);
+        }
+        index.aan = true;
+    }
+    int cel(double x, int k) const {
+        const double t = (x-index.o[k])/index.h[k];
+        if (!(t > 0)) return 0;
+        if (t >= index.n[k]) return index.n[k]-1;
+        return int(t);
+    }
+    // De delen die p kunnen bevatten, aflopend.
+    void kies(const Punt3& p) {
+        kandidaten.clear();
+        if (!index.aan) {
+            for (Id i = Id(m.delen.size()); i-- > 0;) kandidaten.push_back(i);
+            return;
+        }
+        std::array<int,3> a{}, b{};
+        for (int k = 0; k < 3; ++k) { a[k] = cel(p[k].laag,k); b[k] = cel(p[k].hoog,k); }
+        for (int x = a[0]; x <= b[0]; ++x) for (int y = a[1]; y <= b[1]; ++y) for (int z = a[2]; z <= b[2]; ++z) {
+            const auto& c = index.cellen[(std::size_t(x)*index.n[1]+y)*index.n[2]+z];
+            kandidaten.insert(kandidaten.end(),c.begin(),c.end());
+        }
+        std::stable_sort(kandidaten.begin(),kandidaten.end(),std::greater<Id>());
+        kandidaten.erase(std::unique(kandidaten.begin(),kandidaten.end()),kandidaten.end());
+    }
+
     // Elke geïsoleerde driesnede levert een knoop op de drie snijlijnen.
     void rooster() {
         const Id n = Id(m.dragers.size());
-        std::vector<Id> paar(std::size_t(n)*n,geen);
-        for (Id i = 0; i < n; ++i) for (Id j = i+1; j < n; ++j) {
+        // Paren met overlappende dozen uit een veeg langs x, in de volgorde (i, j) van de dubbele
+        // lus; per drager de hogere buren met een snijlijn (oplopend) en een tabel van paren.
+        std::vector<std::vector<std::pair<Id,Id>>> boven(n);
+        std::unordered_map<std::uint64_t,Id> paren;
+        auto paar = [&](Id i, Id k) {
+            auto it = paren.find(std::uint64_t(i)*n+k);
+            return it == paren.end() ? geen : it->second;
+        };
+        for (auto [i, j] : overlap()) {
             auto vak = m.dragers[i].doos;
             if (!vak.snij(m.dragers[j].doos)) continue;
             const auto& a = dr(i); const auto& b = dr(j);
@@ -321,14 +443,25 @@ class Snijder {
                     extremen(lijn);
                 } else lijn.richting[lijn.k] = 1;
             }
-            paar[i*n+j] = Id(lijnen.size());
+            const Id id = Id(lijnen.size());
+            paren.emplace(std::uint64_t(i)*n+j,id);
+            boven[i].push_back({j,id});
             lijnen.push_back(std::move(lijn));
         }
         for (auto& lijn : lijnen) {
             auto vak = m.dragers[lijn.i].doos;
             vak.snij(m.dragers[lijn.j].doos);
-            for (Id j = lijn.j+1; j < n; ++j) {
-                Id x = paar[lijn.i*n+j], y = paar[lijn.j*n+j];
+            // De derde drager j > lijn.j heeft een snijlijn met beide: loop over de kortste buurlijst.
+            const auto& bi = boven[lijn.i];
+            const auto& bj = boven[lijn.j];
+            auto vanaf = std::upper_bound(bi.begin(),bi.end(),std::pair<Id,Id>{lijn.j,geen},
+                [](const auto& a, const auto& b) { return a.first < b.first; });
+            const bool via_i = std::size_t(bi.end()-vanaf) < bj.size();
+            const std::size_t aantal = via_i ? std::size_t(bi.end()-vanaf) : bj.size();
+            for (std::size_t q = 0; q < aantal; ++q) {
+                const Id j = via_i ? vanaf[q].first : bj[q].first;
+                Id x = via_i ? vanaf[q].second : paar(lijn.i,j);
+                Id y = via_i ? paar(lijn.j,j) : bj[q].second;
                 if (x == geen || y == geen) continue;
                 auto deel = vak;
                 if (!deel.snij(m.dragers[j].doos)) continue;
@@ -405,7 +538,8 @@ class Snijder {
         actief.clear();
         bool eerste = false, tweede = false;
         stralen.clear();
-        for (Id i = Id(m.delen.size()); i-- > 0;) {
+        kies(p);
+        for (Id i : kandidaten) {
             const auto& d = m.delen[i];
             bool binnen = true, rand = false;
             for (auto e : d.eisen) {
@@ -508,10 +642,10 @@ public:
     static Grens bouw(const Model& m, Makers* makers) {
         std::vector<Naad> naden;
         Model kopie;
-        for (Id i = 0; i < m.dragers.size(); ++i) {
+        for (auto [i, j] : overlappend(m)) {
             const auto& a = m.dragers[i];
             if (a.d.as == 4) continue;
-            for (Id j = i+1; j < m.dragers.size(); ++j) {
+            {
                 const auto& b = m.dragers[j];
                 if (b.d.as == 4 || a.d.as == b.d.as) continue;
                 auto vak = a.doos;
@@ -536,6 +670,7 @@ public:
         g.punten.reserve(4*aantal);
         g.kanten.reserve(3*aantal);
         lijnen.reserve(4*aantal);
+        indeel();
         rooster();
         for (auto& lijn : lijnen) if (lijn.knopen.size() > 1) {
             if (!naden.empty() && lijn.j >= naden.front().vlak) {

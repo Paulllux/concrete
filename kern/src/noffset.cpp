@@ -7,6 +7,7 @@
 #include <cmath>
 #include <cstdio>
 #include <map>
+#include <optional>
 #include "wis.h"
 
 namespace wkern::noffset {
@@ -516,7 +517,14 @@ Romp bouw(const Uitdr& U,const Lagen& L) { return Bouwer(U,L).bouw(); }
 
 Romp offset(const Romp& r,double d) {
     eis(d!=0,"offset: afstand nul");
-    Lagen L=lagen_uit(r);
+    std::optional<Lagen> L0;
+    try { L0.emplace(lagen_uit(r)); }
+    catch (const NietOndersteund&) {
+        // Geen 2,5D-lichaam: groeien van een bol lichaam (noffset_bol.cpp), anders de eerste reden.
+        if (d>0) return bolle_offset(r,d);
+        throw;
+    }
+    Lagen& L=*L0;
     auto U=afstand_blad(L,std::abs(d),d<0,0);
     return bouw(*U,L);
 }

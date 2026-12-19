@@ -16,7 +16,7 @@ A boundary-representation (B-rep) solid modeling kernel in C++17, built to be ex
   formulas or adaptive quadrature over the trimmed faces, independent of any mesh.
 - **Output:** closed, oriented STL and STEP (AP214, advanced B-rep).
 
-On [brep-bench](https://github.com/bmander/brep-bench) it builds 622 of the 624 cases as exact,
+On [brep-bench](https://github.com/bmander/brep-bench) it builds 629 of the 630 cases as exact,
 valid B-rep solids.
 
 ## Building

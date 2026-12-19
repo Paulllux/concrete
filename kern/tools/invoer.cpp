@@ -981,6 +981,98 @@ Ops lees(const Waarde& rij){
 }
 }
 
+// Patroon van een gereedschap: ["min" | "plus", ["patroon", vorm, [stap, aantal], ...]] is dezelfde
+// bewerking met de vorm op elk roosterpunt van het patroon (de vorm verschoven over i * stap per
+// richting, i = 0 .. aantal - 1), zoals een reeks boringen in één keer. De vorm heeft zijn
+// plaatsingspunt als eerste argument (box, cyl, bol, kegel, torus). Decimaal exact opgeteld.
+struct Decimaal { std::int64_t m = 0; int e = 0; }; // m * 10^e
+Decimaal decimaal(const std::string& t) {
+    Decimaal d;
+    std::size_t i = 0;
+    bool min = i < t.size() && t[i] == '-';
+    if (min || (i < t.size() && t[i] == '+')) ++i;
+    bool punt = false;
+    for (; i < t.size() && t[i] != 'e' && t[i] != 'E'; ++i) {
+        if (t[i] == '.') { punt = true; continue; }
+        if (t[i] < '0' || t[i] > '9') throw std::runtime_error("patroon: ongeldig getal");
+        if (d.m > (std::int64_t(1) << 58)) throw NietOndersteund("patroon: getal te lang");
+        d.m = d.m*10+(t[i]-'0');
+        if (punt) --d.e;
+    }
+    if (i < t.size()) d.e += std::stoi(t.substr(i+1));
+    if (min) d.m = -d.m;
+    return d;
+}
+std::string tekst(Decimaal d) {
+    while (d.e > 0) { d.m *= 10; --d.e; }
+    std::string t = std::to_string(d.m < 0 ? -d.m : d.m);
+    if (d.e < 0) {
+        const std::size_t k = std::size_t(-d.e);
+        if (t.size() <= k) t.insert(0,k+1-t.size(),'0');
+        t.insert(t.size()-k,".");
+    }
+    return (d.m < 0 ? "-" : "")+t;
+}
+Decimaal som(Decimaal a, Decimaal b) {
+    while (a.e > b.e) { a.m *= 10; --a.e; }
+    while (b.e > a.e) { b.m *= 10; --b.e; }
+    return {a.m+b.m,a.e};
+}
+std::optional<Waarde> patronen(const Waarde& ops) {
+    auto is_patroon = [](const Waarde& op) {
+        return op.soort == '[' && op.leden.size() == 2 && op.leden[1].soort == '[' &&
+               !op.leden[1].leden.empty() && op.leden[1].leden[0].tekst == "patroon";
+    };
+    if (std::none_of(ops.leden.begin(),ops.leden.end(),is_patroon)) return {};
+    Waarde uit = ops;
+    uit.leden.clear();
+    for (const auto& op : ops.leden) {
+        if (!is_patroon(op)) { uit.leden.push_back(op); continue; }
+        const auto& p = op.leden[1].leden;
+        if (op.leden[0].tekst != "min" && op.leden[0].tekst != "plus")
+            throw NietOndersteund("patroon alleen bij min of plus");
+        if (p.size() < 3 || p[1].soort != '[' || p[1].leden.size() < 2 || p[1].leden[1].soort != '[' ||
+            p[1].leden[1].leden.size() != 3)
+            throw std::runtime_error("patroon: vorm met plaatsingspunt verwacht");
+        const auto& naam = p[1].leden[0].tekst;
+        if (naam != "box" && naam != "cyl" && naam != "bol" && naam != "kegel" && naam != "torus")
+            throw NietOndersteund("patroon van een " + naam);
+        std::vector<std::pair<std::array<Decimaal,3>,long>> richtingen;
+        for (std::size_t j = 2; j < p.size(); ++j) {
+            const auto& r = p[j];
+            if (r.soort != '[' || r.leden.size() != 2 || r.leden[0].soort != '[' || r.leden[0].leden.size() != 3 ||
+                r.leden[1].soort != '#')
+                throw std::runtime_error("patroon: [stap, aantal] verwacht");
+            std::array<Decimaal,3> stap;
+            for (int k = 0; k < 3; ++k) stap[k] = decimaal(r.leden[0].leden[k].tekst);
+            const long n = std::stol(r.leden[1].tekst);
+            if (n < 1 || n > 100000) throw NietOndersteund("patroon: aantal buiten bereik");
+            richtingen.push_back({stap,n});
+        }
+        std::array<Decimaal,3> basis;
+        for (int k = 0; k < 3; ++k) basis[k] = decimaal(p[1].leden[1].leden[k].tekst);
+        std::vector<long> i(richtingen.size(),0);
+        for (;;) {
+            Waarde w = op;
+            w.leden[1] = p[1];
+            for (int k = 0; k < 3; ++k) {
+                Decimaal x = basis[k];
+                for (std::size_t j = 0; j < richtingen.size(); ++j)
+                    x = som(x,{richtingen[j].first[k].m*i[j],richtingen[j].first[k].e});
+                w.leden[1].leden[1].leden[k].tekst = tekst(x);
+            }
+            uit.leden.push_back(std::move(w));
+            std::size_t j = richtingen.size();
+            while (j-- > 0) {
+                if (++i[j] < richtingen[j].second) break;
+                i[j] = 0;
+            }
+            if (j == std::size_t(-1)) break;
+        }
+    }
+    return uit;
+}
+
 void vul(Geval& g, const Waarde& w, bool fase5) {
     const auto* naam = w.veld("naam");
     if (!naam || naam->soort != '"') throw std::runtime_error("naam ontbreekt");
@@ -999,6 +1091,8 @@ void vul(Geval& g, const Waarde& w, bool fase5) {
     const auto* ops = w.veld("ops");
     if (!ops || ops->soort != '[' || ops->leden.empty())
         throw std::runtime_error("geen bewerkingen");
+    const auto uitgeschreven = patronen(*ops);
+    if (uitgeschreven) ops = &*uitgeschreven;
     g.ops.reserve(ops->leden.size());
     if (fase5) {
         const auto korter = vereenvoudig(*ops);
