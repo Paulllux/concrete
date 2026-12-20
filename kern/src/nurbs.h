@@ -26,6 +26,10 @@ Kromme keten(const Lus& stukken);
 Lus keer(Lus);
 Lap regel(const Kromme& a,const Kromme& b);
 Lap draai(const Kromme& profiel,double a,double b); // om z, hoek in radialen
+// Zoals draai(profiel, eerste pi / 2, (eerste + k) pi / 2) voor 1 <= k <= 4 kwarten, met de hoeken exact: de
+// eindpolen van elk kwart op de assen (cos en sin precies 0 of +-1, ook de naad na een volle omwenteling) en de
+// middelpolen op (+-1, +-1) maal de straal.
+Lap draai_kwarten(const Kromme& profiel,int eerste,int k);
 
 // Een gerichte schil. Elke lus gebruikt de nummers van de gedeelde
 // ribben vanaf 1, met een minteken voor gebruik tegen de kromme in.

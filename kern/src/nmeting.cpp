@@ -63,6 +63,27 @@ P Kaart::uv(P p) const {
         double fout=norm(rooster[std::size_t(i*7+j)]-p);
         if (fout<best) { best=fout; q=P{i/6.,j/6.,0}; }
     }
+    {
+        // Is het dichtste roosterpunt een ontaarde zijde (pool, top: meer roosterpunten op één plaats, tot op
+        // afrondruis), dan zegt het niets over de eerste parameter: begin dan bij het dichtste roosterpunt naast
+        // de pool. Zo begint Newton aan de goede kant van de lap (vanaf de verkeerde kant liep hij tegen de pool
+        // vast: daar is de eerste raakvector bijna nul en elke stap wordt tegen de rand geklemd).
+        const P pool=rooster[std::size_t(int(q.x*6+.5)*7+int(q.y*6+.5))];
+        const double eps=1e-12*(1+norm(pool));
+        int samen=0;
+        for (const P& r:rooster) samen+=norm(r-pool)<=eps;
+        if (samen>1 && !(norm(p-pool)<=eps)) {
+            double best2=1e100;
+            P q2=q;
+            for (int i=0;i<=6;++i) for (int k=0;k<=6;++k) {
+                const P r=rooster[std::size_t(i*7+k)];
+                if (norm(r-pool)<=eps) continue;
+                const double fout=norm(r-p);
+                if (fout<best2) { best2=fout; q2=P{i/6.,k/6.,0}; }
+            }
+            q=q2;
+        }
+    }
     for (int i=0;i<24;++i) {
         auto j=v.lap(q.x,q.y);
         if (ontaard_punt(j)) {
@@ -122,7 +143,7 @@ namespace {
 // De tweede component is positief volgens de uitwendige oriëntatie.
 // Eerste momenten (Lichaam::moment): -1 = inhoud; 0, 1, 2 = de integraal van x, y of z over het lichaam,
 // als randintegraal van x_k^2 / 2 n_k (divergentie van (x_k^2 / 2) e_k = x_k). Alleen moment() zet het.
-int moment_as=-1;
+thread_local int moment_as=-1;
 M flux(Jet j,bool om) {
     auto n=kruis(j.du,j.dv);
     if (moment_as>=0) {
@@ -164,7 +185,7 @@ M volledig(const Veld& v) {
 // geen zin. Vergelijk twee onafhankelijke Gaussregels per deelinterval.
 // Werk van de gewone waaier op een lap met binnenknopen: daar kan ze over de knooplijnen lang
 // verfijnen voor ze opgeeft. Boven de grens geeft ze meteen op (dan de gedeelde waaier).
-long long rand_werk=0,rand_grens=-1;
+thread_local long long rand_werk=0,rand_grens=-1;
 // ruis: een absolute ondergrens per eenheid van de parameter (alleen als tweede poging, zie begrensd).
 // De integrand is zuiver (de uitkomst hangt alleen van x af, zie RandKaart) en wordt per punt één keer
 // berekend: de grove som van een helft is de fijne helft van de ouder (dezelfde getallen, dezelfde
@@ -297,6 +318,7 @@ struct RandKaart {
         return kaart.uv(p);
     }
 };
+M langs_ontaarde_zijden(const Lichaam& g,const Veld& v,const Kaart& kaart,P o,const Rij* ku,const Rij* kv);
 // Een lap met binnenknopen is over een knooplijn maar eindig glad: de waaier wordt dan gedeeld waar
 // een straal een knooplijn kruist (binnenintegraal) en waar de rand een knooplijn kruist of de straal
 // door een kruispunt van knooplijnen gaat (randintegraal). Elk stuk is dan glad.
@@ -391,6 +413,10 @@ M begrensd_knopen(const Lichaam& g,const Veld& v) {
                 }
         }
     }
+    // Het stuk langs een ontaarde zijde (een lus door de pool), zoals in de gewone waaier: zonder dat stuk mat de
+    // gedeelde waaier een bijgesneden bolkwart met de pool als hoek een kwart te klein (stil; de zelfcontrole
+    // van snijden met een vlak zag het).
+    s+=langs_ontaarde_zijden(g,v,kaart,o,&ku,&kv);
     return s;
 }
 // Stroken in plaats van een waaier, voor een lap met veel knooplijnen in één richting (een rolbalvlak
@@ -497,8 +523,9 @@ M begrensd_stroken(const Lichaam& g,const Veld& v) {
 // Een lus door een ontaarde zijde van de lap (de pool van een bol of de top van een kegel, waar een hele
 // zijde van de lap één punt is): daar springt de kaart van de parameter waarmee de ene ribbe aankomt naar die
 // waarmee de volgende vertrekt. In de kaart loopt de rand van het gebied dan langs die zijde; dat stuk telt mee
-// in de waaier (de flux is er nul, de stralen ernaartoe niet). Zonder sprong verandert er niets.
-M langs_ontaarde_zijden(const Lichaam& g,const Veld& v,const Kaart& kaart,P o) {
+// in de waaier (de flux is er nul, de stralen ernaartoe niet). Zonder sprong verandert er niets. Met knopen (de
+// gedeelde waaier): elke straal gedeeld waar hij een binnenknoop van de lap kruist, zoals daar.
+M langs_ontaarde_zijden(const Lichaam& g,const Veld& v,const Kaart& kaart,P o,const Rij* ku=nullptr,const Rij* kv=nullptr) {
     const auto& l=v.lap;
     const std::size_t nu=l.p.size(),nv=l.p.front().size();
     double maat=1;
@@ -524,25 +551,65 @@ M langs_ontaarde_zijden(const Lichaam& g,const Veld& v,const Kaart& kaart,P o) {
         const P a=kaart.uv(k(eind?1-h1:h1)),b=kaart.uv(k(eind?1-h2:h2));
         return a*2.-b;
     };
+    // Bij een korte ribbe (een stuk van 6e-7 mm tot de pool, uit een snijpunt vlak bij de pool) liggen die punten zo
+    // dicht bij de pool dat elke eerste parameter de projectie haalt: de kaart zegt daar niets meer, en de waaier mat
+    // stil een verkeerd stuk. Dan de parameter uit de raakrichting van de ribbe in de pool: langs de ontaarde zijde is
+    // de afgeleide dwars op de zijde een richting in het raakvlak die met de parameter langs de zijde draait (bij een
+    // omwentelingsvlak de meridiaan); de ribbe komt aan waar die richting de hare is. Lukt dat niet, dan weigeren.
+    auto via_raaklijn=[&](const Kromme& k,bool eind,const Zijde& z)->P {
+        P T=k.raak(eind?1.:0.).second*(eind?-1.:1.);
+        eis(norm(T)>0,"trim: ribbe zonder richting in een pool");
+        auto D=[&](double s) {
+            const Jet j=z.as==0?l(z.w,s):l(s,z.w);
+            const P d=z.as==0?j.du:j.dv;
+            return z.w==0?d:d*-1.;
+        };
+        const P d0=D(0),dm=D(.5);
+        P n=kruis(d0,dm);
+        eis(norm(d0)>0 && norm(n)>0,"trim: kaart in een pool onbepaald");
+        n=n/norm(n);
+        const P e1=d0/norm(d0),e2=kruis(n,e1);
+        auto hoek=[&](P d) { return wis::atan2(dot(d,e2),dot(d,e1)); };
+        const double doel=hoek(T),eindhoek=hoek(D(1));
+        eis(doel>=-1e-12 && doel<=eindhoek+1e-12 && eindhoek>0,
+            "trim: ribbe komt buiten de lap in een pool aan");
+        double lo=0,hi=1;
+        for (int it=0;it<60;++it) { const double m=(lo+hi)/2; (hoek(D(m))<doel?lo:hi)=m; }
+        const double s=(lo+hi)/2;
+        return z.as==0?P{z.w,s,0}:P{s,z.w,0};
+    };
+    auto aankomst=[&](const Kromme& k,bool eind,const Zijde& z) {
+        if (norm(k(eind?1-2e-5:2e-5)-z.punt)<1e-10*maat) return via_raaklijn(k,eind,z);
+        return grens(k,eind);
+    };
     for (auto& lus:v.lussen) for (std::size_t i=0;i<lus.size();++i) {
         const int a=lus[i],b=lus[(i+1)%lus.size()];
         const Kromme& ka=kromme(a);
         const P p=a>0?ka.p.back():ka.p.front();
         for (auto& z:ontaard) {
             if (norm(p-z.punt)>1e-9*maat) continue;
-            P qa=grens(ka,a>0),qb=grens(kromme(b),b<0);
+            P qa=aankomst(ka,a>0,z),qb=aankomst(kromme(b),b<0,z);
             (z.as==0?qa.x:qa.y)=z.w;
             (z.as==0?qb.x:qb.y)=z.w;
             qa.z=qb.z=0;
             const P r=qb-qa;
             if (!(norm(r)>1e-9)) break;
+            if (omgeving_gezet("WKERN_WAAIER_SPOOR"))
+                std::fprintf(stderr,"waaier: ontaarde zijde %d=%g van (%.6f,%.6f) naar (%.6f,%.6f)\n",z.as,z.w,qa.x,qa.y,qb.x,qb.y);
             s+=randintegraal(0,1,[&](double t) {
                 const P q=qa+r*t,u=q-o;
                 const double jac=kruis(u,r).z;
-                return randintegraal(0,1,[&](double h) {
-                    const P x=o+u*h;
-                    return flux(kaart.oppervlak(x.x,x.y),v.om)*(h*jac);
-                });
+                Rij h{0,1};
+                if (ku) for (double x:*ku) if (u.x!=0) { double a=(x-o.x)/u.x; if (a>1e-12 && a<1-1e-12) h.push_back(a); }
+                if (kv) for (double y:*kv) if (u.y!=0) { double a=(y-o.y)/u.y; if (a>1e-12 && a<1-1e-12) h.push_back(a); }
+                std::stable_sort(h.begin(),h.end());
+                M m;
+                for (std::size_t i=1;i<h.size();++i) if (h[i]>h[i-1])
+                    m+=randintegraal(h[i-1],h[i],[&](double x) {
+                        const P a=o+u*x;
+                        return flux(kaart.oppervlak(a.x,a.y),v.om)*(x*jac);
+                    });
+                return m;
             });
             break;
         }
@@ -663,6 +730,10 @@ M begrensd(const Lichaam& g,const Veld& v) {
                 } else
                 try { m=randintegraal(k.k[j-1],k.k[j],term); }
                 catch (const NietOndersteund&) { m=tweede(k.k[j-1],k.k[j]); }
+                if (omgeving_gezet("WKERN_WAAIER_SPOOR")) {
+                    const P a=kaart.uv(k(k.k[j-1])),b=kaart.uv(k(k.k[j]));
+                    std::fprintf(stderr,"waaier: ribbe %d vak %zu uv (%.6f,%.6f)->(%.6f,%.6f) v %.9g a %.9g\n",id,j,a.x,a.y,b.x,b.y,m.v,m.a);
+                }
                 s+=m;
             }
     }
@@ -793,6 +864,9 @@ Bouw Lichaam::meet_en_trianguleer(bool met_net) const {
             }
             throw;
         }
+        if (omgeving_gezet("WKERN_WAAIER_SPOOR"))
+            std::fprintf(stderr,"meting: vlak %zu %s route %s v %.9g a %.9g volledig %d\n",vi,v.lap.gu?"lap":v.straal?"cilinder":"vlak",
+                         route[vi],m.v,m.a,int(v.volledig));
         eis(m.a>0,"negatief of leeg begrensd vlak");
         if (tijd && sinds(tv)>.02) {
             std::size_t vakken=0,ribben=0;

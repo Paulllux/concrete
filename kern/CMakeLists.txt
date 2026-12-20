@@ -43,10 +43,14 @@ add_library(torus STATIC ${TORUS_BRON})
 target_include_directories(torus PUBLIC ${NATIVE}/torus/src)
 target_link_libraries(torus PUBLIC algebra)
 
+# Draden (src/draden.h: deterministisch parallel werk); op Linux pthread.
+set(THREADS_PREFER_PTHREAD_FLAG ON)
+find_package(Threads REQUIRED)
+
 file(GLOB KERN_BRON CONFIGURE_DEPENDS src/*.cpp)
 add_library(kernbron STATIC ${KERN_BRON} tools/invoer.cpp)
 target_include_directories(kernbron PUBLIC src tools)
-target_link_libraries(kernbron PUBLIC torus algebra)
+target_link_libraries(kernbron PUBLIC torus algebra Threads::Threads)
 
 # clang met het MSVC-doel heeft voor 128-bitdeling de builtins van compiler-rt nodig (libgcc doet dat elders).
 if(WIN32 AND CMAKE_CXX_COMPILER_ID MATCHES "Clang" AND NOT MSVC)
@@ -80,6 +84,16 @@ set_target_properties(pariteit_proef PROPERTIES OUTPUT_NAME wkern_pariteit_proef
 target_link_libraries(pariteit_proef PRIVATE concrete)
 # Bewerkbaar model (api/model.h): bouwboom met stabiele namen; proef met de put (docs/BEWERKBAAR.md).
 target_sources(concrete PRIVATE api/model.cpp)
+# Project (api/project.h): veel elementen, instanties, draden, ruimtelijke index (docs/SNELHEID.md).
+target_sources(concrete PRIVATE api/project.cpp)
+# Stresstoets (api/zwaar.cpp): synthetisch prefabproject van n elementen; --toets D vergelijkt 1 en D draden.
+add_executable(zwaar api/zwaar.cpp)
+set_target_properties(zwaar PROPERTIES OUTPUT_NAME wkern_zwaar)
+target_link_libraries(zwaar PRIVATE concrete)
+# Proef van het project: 1, 2 en 4 draden bit voor bit gelijk, instanties = losse bouw, instantie = kopie op haar plaats.
+add_executable(project_proef api/proef_project.cpp)
+set_target_properties(project_proef PROPERTIES OUTPUT_NAME wkern_project_proef)
+target_link_libraries(project_proef PRIVATE concrete)
 add_executable(model_proef api/proef_model.cpp)
 set_target_properties(model_proef PROPERTIES OUTPUT_NAME wkern_model_proef)
 target_link_libraries(model_proef PRIVATE concrete)
@@ -148,9 +162,13 @@ function(proef naam)
     add_test(NAME ${id} COMMAND ${naam} ${ARGN} WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
 endfunction()
 
-foreach(p uitvoerproef drieproef raakproef invloedproef rekenproef proef rondproef rondnetproef)
+foreach(p uitvoerproef drieproef raakproef invloedproef rekenproef proef rondproef rondnetproef lappenproef)
     proef(${p})
 endforeach()
+# Raken in de algemene booleaanse bewerking via de API (api/proef_raken.cpp): exact goed of geweigerd.
+add_executable(rakenproef api/proef_raken.cpp)
+target_link_libraries(rakenproef PRIVATE concrete)
+add_test(NAME rakenproef COMMAND rakenproef WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
 foreach(p filterproef hornerproef)
     proef(${p} ${V}/klasse_oorsprong.json ${V}/klasse_verschoven.json)
 endforeach()

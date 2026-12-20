@@ -39,10 +39,17 @@ nurbs::Lichaam booleaans(const nurbs::Lichaam& a,const nurbs::Lichaam& b,char so
 //   delen     de uitkomst mag uit losse schillen bestaan (holten worden niet ingedeeld);
 //   inprent   alle gebieden van a blijven, gesplitst langs de snijlijnen met b; niets van b;
 //   vlakken_a alleen deze vlakken van a snijden (leeg: alle).
-struct Opties { bool open_b=false,delen=false,inprent=false; std::vector<int> vlakken_a; };
+//   op_b      (uit) elk vlak van a ligt op de rand van b, exact beslist (samenvallend met een vlak van b): bij een
+//             verschil met dezelfde zin is a dan een deel van b en de lege uitkomst bewezen.
+struct Opties { bool open_b=false,delen=false,inprent=false; std::vector<int> vlakken_a; bool* op_b=nullptr; };
 nurbs::Lichaam booleaans(const nurbs::Lichaam& a,const nurbs::Lichaam& b,char soort,const Opties&);
 // Losse schillen naast elkaar in één lichaam (gereedschap uit losse delen voor booleaans).
 nurbs::Lichaam samen(const std::vector<nurbs::Lichaam>& delen);
+// Ligt a aan de ene kant van een vlak en b aan de andere (hoogstens rakend)? Dan is de doorsnede leeg (zonder inhoud).
+// Exact: elke pool van elke rand en elke lap (positieve gewichten) met orient3d tegenover drie exacte punten van het
+// vlak. Kandidaten: een vlak loodrecht op een coördinaatas, de vlakken van de vlakke vlakken van beide, en het vlak door
+// twee rechte ribben (een van elk) die in één vlak liggen. Niets gevonden: false (niet bewezen, geen uitspraak).
+bool gescheiden(const nurbs::Lichaam& a,const nurbs::Lichaam& b);
 // Ligt een naad van g (een ribbe tussen twee vlakken op dezelfde omwentelingsdrager, een keuze van de kern) bijna maar
 // niet exact in het vlak van een vlak vlak van ander, dan g opnieuw opgebouwd met zijn naden buiten die vlakken
 // (lappen_naden.cpp); anders niets. schaal: de maat van beide lichamen.

@@ -23,7 +23,7 @@ struct Staat {
         return z^(z>>31);
     }
 };
-inline Staat& staat() { static Staat s; return s; }
+inline Staat& staat() { static thread_local Staat s; return s; }
 inline bool aan() { return staat().aan; }
 // Een volgorde 0..n-1: oplopend, of geschud als de toets aan staat.
 inline std::vector<std::size_t> volgorde(std::size_t n) {

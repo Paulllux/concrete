@@ -345,7 +345,7 @@ const char* type(const BRep& b,const Vlak& f) {
 int hoofd(int argc,const std::vector<std::string>& argv) {
     using namespace wkern;
     if (argc==2 && argv[1]=="--version") {
-        std::cout<<KERN_NAAM " 7 (brep-bench 1.21)\n";
+        std::cout<<KERN_NAAM " 10 (brep-bench 1.22)\n";
         return 0;
     }
     std::cout<<std::setprecision(17);

@@ -4,6 +4,8 @@
 #include "swept10fam.h"
 #include <algorithm>
 #include <cstdlib>
+#include <string>
+#include <string_view>
 
 namespace wkern::swept10 {
 
@@ -84,7 +86,10 @@ struct Lezer {
         if (t.compare(i, 4, "true") == 0) { i += 4; j.soort = Json::getal; j.g = 1; return j; }
         if (t.compare(i, 5, "false") == 0) { i += 5; j.soort = Json::getal; j.g = 0; return j; }
         if (t.compare(i, 4, "null") == 0) { i += 4; return j; }
-        const std::string getal(t.substr(i, std::min<std::size_t>(64, t.size() - i)));
+        // Het hele getal (een exacte decimale tekst kan lang zijn).
+        std::size_t n = 0;
+        while (i + n < t.size() && std::string_view("+-0123456789.eE").find(t[i + n]) != std::string_view::npos) ++n;
+        const std::string getal(t.substr(i, n));
         char* eind = nullptr;
         j.g = std::strtod(getal.c_str(), &eind);
         if (eind == getal.c_str()) fout();

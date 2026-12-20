@@ -31,6 +31,9 @@ rolbal::Romp offset(const rolbal::Romp&,double afstand);
 // Groeien van een bol lichaam (elke ribbe bol of rakend): vlakken evenwijdig, bolle ribben worden buizen,
 // hoekpunten bolstukken (noffset_bol.cpp). offset() neemt deze weg als het lichaam niet 2,5D is.
 rolbal::Romp bolle_offset(const rolbal::Romp&,double afstand);
+// Groeien van een lichaam dat niet bol en niet 2,5D is (noffset_alg.cpp): de vereniging van het lichaam met de
+// normaalvegen van zijn vlakken, de buizen om de scherpe bolle ribben en de bollen in de hoeken, exact.
+rolbal::Romp algemene_offset(const rolbal::Romp&,double afstand);
 rolbal::Romp schil(const rolbal::Romp&,const std::vector<vrij11::P>& open,double dikte);
 rolbal::Romp lossing(const rolbal::Romp&,const std::vector<vrij11::P>& vlakken,vrij11::P trek,
                      vrij11::P neutraal,double graden);

@@ -34,6 +34,8 @@ std::vector<nurbs::Kromme> kern(const Pad&);
 Kromme api(const nurbs::Kromme&);
 bool gesloten(const Pad&);
 std::vector<nurbs::Kromme> schets_krommen(const Schets&); // concrete.cpp
+// Idem, met per kromme het middelpunt van een boog (niets bij een lijnstuk), exact waar het kan (src/schetsboog.h).
+std::vector<nurbs::Kromme> schets_krommen(const Schets&,std::vector<std::optional<nurbs::P>>& middelpunten);
 std::shared_ptr<Toestand> exact_recept(std::vector<ExactOp>); // concrete.cpp: recept door de exacte kern
 
 // Een lichaam uit de algemene B-rep; open: een vlakkenlichaam (ribben met maar één vlak).

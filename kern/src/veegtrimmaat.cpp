@@ -17,7 +17,7 @@ namespace wkern::lichaam {
 namespace {
 struct Gauss {std::vector<double> x,w;};  // op [0,1]
 const Gauss& gauss(int n) {
-    static std::map<int,Gauss> cache;
+    static thread_local std::map<int,Gauss> cache;
     auto it=cache.find(n);
     if(it!=cache.end()) return it->second;
     Gauss g;
@@ -135,7 +135,7 @@ struct Velden {
 // dezelfde n met meer panelen langs de randen. Het laatste rooster blijft bewaard (zelfde getallen).
 namespace {
 struct Bewaard {const Vlak* v=nullptr;int n=0;V3 o{};std::shared_ptr<const Velden> w;};
-Bewaard& bewaard() {static Bewaard b;return b;}
+Bewaard& bewaard() {static thread_local Bewaard b;return b;}
 }
 void uvmaat_vergeet() {bewaard()=Bewaard{};}
 

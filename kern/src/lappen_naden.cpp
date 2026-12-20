@@ -78,7 +78,10 @@ std::vector<Vlakvlak> vlakke_vlakken(const Lichaam& g) {
         for (auto& l:v.lussen) for (int id:l) {
             const auto& k=g.ribben[std::size_t(std::abs(id)-1)].kromme;
             for (P p:k.p) w.d.neem(p);
+            // Beide eindpunten: met alleen het begin van elke ribbe (in haar eigen zin) kan een rechthoek twee keer
+            // hetzelfde punt geven en geen drie punten opleveren.
             q.push_back(k.p.front());
+            q.push_back(k.p.back());
         }
         if (q.size()>=3) {
             std::size_t b=0,c=0;

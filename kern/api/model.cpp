@@ -26,6 +26,7 @@
 #include <chrono>
 #include <cmath>
 #include <map>
+#include <mutex>
 #include <set>
 
 namespace concrete {
@@ -582,6 +583,9 @@ Benoeming benoem(const N::Lichaam& g,const Weergave& w,const Geschiedenis& h) {
 }
 
 // ---------------------------------------------------------------- bouwen
+double ms_sinds(std::chrono::steady_clock::time_point t0) {
+    return std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-t0).count();
+}
 std::shared_ptr<Toestand> bouw_recept(const std::string& ops) {
     const std::string bank="[{\"naam\":\"lichaam\",\"ops\":["+ops+"]}]";
     wkern::BewRecept extra;
@@ -836,9 +840,12 @@ struct Uitslag {
     std::shared_ptr<const Benoeming> namen;
     std::uint64_t gebruikt=0;
 };
+// Gedeeld door kopieën van een model. Een uitslag hangt alleen van haar sleutel af; het slot maakt rekenen met
+// twee kopieën tegelijk (in twee draden) veilig, de uitkomst is dezelfde als na elkaar.
 struct Cache {
     std::map<std::string,std::shared_ptr<Uitslag>> m;
     std::uint64_t ronde=0;
+    std::recursive_mutex slot;
 };
 
 // Joker: * staat voor een willekeurige reeks tekens.
@@ -934,16 +941,24 @@ struct Model::Binnen {
         return x;
     }
     void zeker_gebouwd(Uitslag& u) const {
+        std::lock_guard<std::recursive_mutex> slot(cache->slot);
         if (u.toestand) return;
+        const auto t0=std::chrono::steady_clock::now();
         try { u.toestand=bouw_recept(u.recept); }
         catch (const std::exception& e) { throw Fout(u.naam+": "+e.what()); }
+        meting.ms_bouw+=ms_sinds(t0);
         ++meting.gebouwd;
     }
     void zeker_benoemd(Uitslag& u) const {
+        std::lock_guard<std::recursive_mutex> slot(cache->slot);
         zeker_gebouwd(u);
         if (u.namen) return;
         try {
+            auto t0=std::chrono::steady_clock::now();
+            const auto& schil=schil_van(*u.toestand);
+            meting.ms_schil+=ms_sinds(t0);
             // Het net van de viewport (koorde 0,5 mm); faalt het netten, dan een andere koorde.
+            t0=std::chrono::steady_clock::now();
             Lichaam l(u.toestand);
             std::string reden;
             for (double k:{.5,.35,.8,.25,1.5}) {
@@ -951,7 +966,10 @@ struct Model::Binnen {
                 catch (const std::exception& e) { if (reden.empty()) reden=e.what(); }
             }
             if (!reden.empty()) throw Fout(reden);
-            u.namen=std::make_shared<const Benoeming>(benoem(schil_van(*u.toestand),*u.toestand->weergave,*u.hist));
+            meting.ms_net+=ms_sinds(t0);
+            t0=std::chrono::steady_clock::now();
+            u.namen=std::make_shared<const Benoeming>(benoem(schil,*u.toestand->weergave,*u.hist));
+            meting.ms_namen+=ms_sinds(t0);
         } catch (const std::exception& e) { throw Fout(u.naam+": "+e.what()); }
         ++meting.benoemd;
     }
@@ -1011,6 +1029,8 @@ struct Model::Binnen {
 };
 
 const std::vector<std::shared_ptr<Uitslag>>& Model::Binnen::bereken() const {
+    if (uit) return *uit;
+    std::lock_guard<std::recursive_mutex> slot(cache->slot);
     if (uit) return *uit;
     const auto t0=std::chrono::steady_clock::now();
     meting=Meting{};
@@ -1370,6 +1390,14 @@ Model::Binnen& Model::eigen() {
     b_->uit.reset();
     b_->melding.clear();
     return *b_;
+}
+
+Model Model::apart() const {
+    Model m;
+    m.b_=std::make_shared<Binnen>(*b_);
+    m.b_->cache=std::make_shared<Cache>();
+    m.b_->uit.reset();
+    return m;
 }
 
 Model Model::lees(const std::string& json) {
@@ -1994,6 +2022,37 @@ std::vector<Model::RibbeInfo> Model::ribben_info() const {
         uit.push_back(x);
     }
     return uit;
+}
+
+// ---------------------------------------------------------------- recepten voor andere delen van de API
+ReceptUitkomst bouw_ops(const std::string& ops) {
+    const std::string bank="[{\"naam\":\"lichaam\",\"ops\":["+ops+"]}]";
+    wkern::BewRecept extra;
+    wkern::VeegRecept veegop;
+    auto maak=wkern::zoek_recept(bank,"lichaam",&extra,&veegop);
+    eis(bool(maak),"recept onleesbaar");
+    eis(!veegop,"veeg in een samengesteld recept");
+    ReceptUitkomst u;
+    auto t=std::make_shared<Toestand>();
+    if (extra) if (auto m=wkern::bew::bouw_bewerking(extra())) {
+        const double v=wkern::bew::afgerond(m->inhoud),a=wkern::bew::afgerond(m->opp);
+        if (v==0 && a==0 && m->stukken.empty()) { u.leeg=true; return u; }
+        eis(v>0 && a>0 && std::isfinite(v) && std::isfinite(a),"lege grens na bewerking");
+        t->model=std::make_shared<const wkern::bew::Model>(std::move(*m));
+        u.toestand=t;
+        return u;
+    }
+    try {
+        auto b=wkern::bouw_voor_export(maak());
+        eis(b.genegeerd.empty(),b.genegeerd.empty()?"":"keuze overgeslagen: "+b.genegeerd.front().reden);
+        t->brep=std::make_shared<const wkern::BRep>(std::move(b));
+    } catch (const wkern::NietOndersteund& e) {
+        // bouw_voor_export: de exacte grens heeft geen enkel vlak.
+        if (std::string(e.what())=="leeg lichaam") { u.leeg=true; return u; }
+        throw;
+    }
+    u.toestand=t;
+    return u;
 }
 
 } // namespace concrete

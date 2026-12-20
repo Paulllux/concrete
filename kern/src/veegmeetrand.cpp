@@ -64,7 +64,7 @@ struct Regel {
     }
 };
 const Regel& regel(int n) {
-    static std::map<int,Regel> cache;
+    static thread_local std::map<int,Regel> cache;
     auto it=cache.find(n);
     if(it!=cache.end()) return it->second;
     Regel g;
@@ -95,7 +95,7 @@ const Regel& regel(int n) {
 // Gauss-Lobatto op [0,1]: de einden zijn knopen, zodat opeenvolgende panelen van een
 // rand in hetzelfde punt aansluiten.
 const Regel& lobatto(int n) {
-    static std::map<int,Regel> cache;
+    static thread_local std::map<int,Regel> cache;
     auto it=cache.find(n);
     if(it!=cache.end()) return it->second;
     Regel g;

@@ -1,5 +1,6 @@
 // Basis van de NURBS-schil: krommen, ketens, omkeren en vergelijken van parametriseringen.
 #include "nurbs.h"
+#include <cstdio>
 #include <numeric>
 #include "wis.h"
 
@@ -142,6 +143,30 @@ Lap draai(const Kromme& profiel,double a,double b) {
     return l;
 }
 
+Lap draai_kwarten(const Kromme& profiel,int eerste,int k) {
+    controle(profiel);
+    eis(k>=1 && k<=4 && eerste>=0,"ongeldig aantal kwarten");
+    // cos t / cos(pi/4) en sin t / cos(pi/4) voor t = j pi/4: op de assen (even j) en op de diagonalen (oneven j).
+    static const int c[8]={1,1,0,-1,-1,-1,0,1},s[8]={0,1,1,1,0,-1,-1,-1};
+    const double w=wis::cos(pi/4);
+    Lap l{2,profiel.g,{0,0,0},profiel.k,{},{}};
+    for (int i=0;i<=2*k;++i) {
+        if (i) l.ku.push_back(double((i+1)/2)/k);
+        auto& rij=l.p.emplace_back();
+        auto& gew=l.w.emplace_back();
+        const double g=i%2?w:1;
+        for (std::size_t j=0;j<profiel.p.size();++j) {
+            const auto p=profiel.p[j];
+            eis(p.y==0 && p.x>=0,"profiel niet in positieve xz-halfvlak");
+            const int a=(2*eerste+i)%8;
+            rij.push_back({p.x*c[a],p.x*s[a],p.z});
+            gew.push_back(g*profiel.w[j]);
+        }
+    }
+    l.ku.push_back(1);
+    return l;
+}
+
 Id Lichaam::punt(P p) {
     for (Id i=0;i<punten.size();++i) if (norm(punten[i]-p)<=tol) return i;
     punten.push_back(p);
@@ -235,6 +260,11 @@ void Lichaam::toets() const {
             else eis(eind==a,"niet aansluitende ribben in lus");
             eind=id>0?e.b:e.a;
             auto& zijde=(id>0?heen:terug)[i];
+            if (zijde!=geen && omgeving_gezet("WKERN_ROND_SPOOR")) {
+                const P a=ribben[i].kromme.p.front(),b=ribben[i].kromme.p.back();
+                std::fprintf(stderr,"toets: ribbe %zu (%g,%g,%g)-(%g,%g,%g) in vlak %zu en %zu in dezelfde zin\n",std::size_t(i),
+                             a.x,a.y,a.z,b.x,b.y,b.z,std::size_t(zijde),std::size_t(j));
+            }
             eis(zijde==geen,"ribbe dubbel in dezelfde zin gebruikt");
             zijde=j;
         }

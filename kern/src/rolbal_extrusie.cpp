@@ -1,5 +1,6 @@
 #include "rolbal.h"
 #include "lappen.h"
+#include "schetsboog.h"
 #include <cmath>
 #include "wis.h"
 
@@ -177,11 +178,13 @@ nurbs::Lichaam extrusie(const parameters::W& w,bool etiketten) {
         if (a.r==0) { el[i].rb=el[i].re={dx/L,dy/L}; continue; }
         const double r=std::abs(a.r);
         eis(L<=2*r*(1+1e-12),"extrusie: boog korter dan zijn koorde");
-        const double h=std::sqrt(std::max(0.,r*r-L*L/4));
-        // Middelpunt links van de koorde voor een linksom boog kleiner dan een halve cirkel.
+        // Middelpunt links van de koorde voor een linksom boog kleiner dan een halve cirkel; exact op de invoer waar
+        // het rationaal is (schetsboog.h), zodat de drager (cilinder) precies op de bedoelde as ligt.
         const double links=(a.r>0)!=a.groot?1:-1;
         El& e=el[i];
-        e.mx=(a.x+b.x)/2-dy/L*h*links; e.my=(a.y+b.y)/2+dx/L*h*links;
+        const auto m=schetsboog::middelpunt(a.x,a.y,b.x,b.y,r,links);
+        if (!m.korter) { e.mx=m.mx; e.my=m.my; }
+        else { e.mx=(a.x+b.x)/2; e.my=(a.y+b.y)/2; } // binnen de toets hierboven: een halve cirkel
         e.r=r; e.zin=a.r>0?1:-1;
         auto raak=[&](double px,double py) { return std::pair<double,double>{-(py-e.my)/r*e.zin,(px-e.mx)/r*e.zin}; };
         e.rb=raak(a.x,a.y); e.re=raak(b.x,b.y);
@@ -231,8 +234,9 @@ nurbs::Lichaam extrusie(const parameters::W& w,bool etiketten) {
         const P c0=plaats(e.mx,e.my,0),c1=plaats(e.mx,e.my,d);
         const double r1=e.r+e.zin*d*t;
         auto naar=[&](P c,P q,double rr) { const P w=q-c; return c+w*(rr/norm(w)); };
-        auto k0=vast(boog(c0,as,naar(c0,J0[i],e.r),naar(c0,J0[j],e.r)),J0[i],J0[j]);
-        auto k1=vast(boog(c1,as,naar(c1,J1[i],r1),naar(c1,J1[j],r1)),J1[i],J1[j]);
+        // Zonder lossing liggen de knopen exact op de boog: de middelpool als snijpunt van de raaklijnen (schetsboog).
+        auto k0=vast(t==0?schetsboog(c0,as,J0[i],J0[j]):boog(c0,as,naar(c0,J0[i],e.r),naar(c0,J0[j],e.r)),J0[i],J0[j]);
+        auto k1=vast(t==0?schetsboog(c1,as,J1[i],J1[j]):boog(c1,as,naar(c1,J1[i],r1),naar(c1,J1[j],r1)),J1[i],J1[j]);
         laps.push_back(nurbs::regel(k0,k1));
         if (t==0) etiket.push_back({1,c0,as,e.r});
         else etiket.emplace_back();

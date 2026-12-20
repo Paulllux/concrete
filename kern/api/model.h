@@ -63,6 +63,9 @@ public:
     Model();
     // Een geval {"naam", "parameters", "ops", "boom"}, een bank (eerste geval) of een kale lijst bewerkingen.
     static Model lees(const std::string& json);
+    // Hetzelfde model met een eigen, lege cache (een gewone kopie deelt de cache): voor modellen die in
+    // verschillende draden tegelijk rekenen (project.h).
+    Model apart() const;
     std::string json() const;    // het model zelf: uitdrukkingen, namen, verwijzingen
     std::string recept() const;  // opgelost: vaste getallen en keuzes op coördinaten (runner-klaar)
 
@@ -111,7 +114,8 @@ public:
     void zet_maat(const std::string& vlak,double waarde);
     std::string melding() const; // wat de laatste bewerking deed
 
-    struct Meting { double ms=0; int gebouwd=0,hergebruikt=0,benoemd=0; };
+    // ms_bouw: de exacte kern; ms_schil: omzetting naar de algemene B-rep; ms_net: net; ms_namen: benoemen.
+    struct Meting { double ms=0; int gebouwd=0,hergebruikt=0,benoemd=0; double ms_bouw=0,ms_schil=0,ms_net=0,ms_namen=0; };
     Meting meting() const; // van de laatste berekening
 
     // ---- Scripten: de Python-module concrete (namen van build123d) en KernModel in GDScript bouwen hierop.

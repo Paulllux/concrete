@@ -1,4 +1,5 @@
 #include "rolbal.h"
+#include <optional>
 #include <algorithm>
 #include <cmath>
 #include <map>
@@ -6,6 +7,7 @@
 #include <cstdio>
 #include <cstring>
 #include "wis.h"
+#include "exact_ligging.h"
 
 // Romp naar nurbs::Lichaam: vlakke vlakken direct, gekromde vlakken als exacte rationale lap
 // over hun parametergebied met de analytische drager als STEP-etiket. Een vlak dat een volle
@@ -60,6 +62,32 @@ Kromme boog(P c,P n,P a,P b) {
         vorige=eind;
     }
     return nurbs::keten(delen);
+}
+
+Kromme schetsboog(P c,P n,P a,P b) {
+    const Kromme k=boog(c,n,a,b);
+    // Middelpool van het stuk van p naar q: p + tp l met tp = n x (p - c) en l = ((q - p) x tq).n / (tp x tq).n.
+    const P e=een(n);
+    auto pool=[&](P p,P q)->std::optional<P> {
+        const P tp=kruis(e,p-c),tq=kruis(e,q-c);
+        const double noemer=dot(kruis(tp,tq),e);
+        if (!(std::abs(noemer)>0)) return std::nullopt;
+        return p+tp*(dot(kruis(q-p,tq),e)/noemer);
+    };
+    if (k.p.size()==3) {
+        if (auto m=pool(a,b)) { Kromme r=k; r.p[1]=*m; return r; }
+        return k;
+    }
+    const P da=a-c,db=b-c;
+    if (k.p.size()==5 && da.x==-db.x && da.y==-db.y && da.z==-db.z) {
+        const P mid=c+kruis(e,da);
+        const auto m0=pool(a,mid),m1=pool(mid,b);
+        if (!m0 || !m1) return k;
+        Kromme r=k;
+        r.p[1]=*m0; r.p[2]=mid; r.p[3]=*m1;
+        return r;
+    }
+    return k;
 }
 
 Kromme deelkromme(const Kromme& k0,double t0,double t1) {
@@ -398,6 +426,17 @@ P Drager::voet(P q,P& n,P hint) const {
             auto nieuw=std::make_shared<Rooster>();
             nieuw->lap=lap;
             for (int i=0;i<=16;++i) for (int j=0;j<=16;++j) nieuw->p.push_back(lap(i/16.,j/16.).p);
+            // Gesloten in u (of v): elke pool van de eerste rij valt samen met die van de laatste, met hetzelfde
+            // gewicht (een buis of een periodiek vlak uit een ander programma, ingeklemd).
+            const std::size_t nu=lap.p.size(),nv=nu?lap.p[0].size():0;
+            auto zelfde_pool=[&](std::size_t i,std::size_t j,std::size_t k,std::size_t l) {
+                const P a=lap.p[i][j],b=lap.p[k][l];
+                return norm(a-b)<=1e-12*(1+norm(a)) && lap.w[i][j]==lap.w[k][l];
+            };
+            bool du_=nu>1,dv_=nv>1;
+            for (std::size_t j=0;j<nv && du_;++j) du_=zelfde_pool(0,j,nu-1,j);
+            for (std::size_t i=0;i<nu && dv_;++i) dv_=zelfde_pool(i,0,i,nv-1);
+            nieuw->dicht_u=du_; nieuw->dicht_v=dv_;
             bouw_boom(*nieuw);
             rooster=nieuw;
             getoetst=rooster.get();
@@ -409,30 +448,45 @@ P Drager::voet(P q,P& n,P hint) const {
         bool rust=false;
         // Tot rust als de stap onder 1e-14 valt (zoals de projectie in de boolean; 1e-15 lag in de
         // ruis van de stap en kostte de laatste stappen).
-        for (int i=0;i<60;++i) {
-            auto jt=lap(bu,bv);
-            P m=kruis(jt.du,jt.dv);
-            double mm=dot(m,m);
-            eis(mm>1e-30,"afronden: singulier splinevlak");
-            P e=q-jt.p;
-            double du=dot(kruis(e,jt.dv),m)/mm,dv=dot(kruis(jt.du,e),m)/mm;
-            double nu=std::clamp(bu+du,0.,1.),nv=std::clamp(bv+dv,0.,1.);
-            bool klaar=std::abs(nu-bu)+std::abs(nv-bv)<1e-14;
-            bu=nu; bv=nv;
-            if (klaar) { rust=true; break; }
-        }
+        auto newton=[&](double& au,double& av) {
+            for (int i=0;i<60;++i) {
+                auto jt=lap(au,av);
+                P m=kruis(jt.du,jt.dv);
+                double mm=dot(m,m);
+                eis(mm>1e-30,"afronden: singulier splinevlak");
+                P e=q-jt.p;
+                double du=dot(kruis(e,jt.dv),m)/mm,dv=dot(kruis(jt.du,e),m)/mm;
+                double nu=std::clamp(au+du,0.,1.),nv=std::clamp(av+dv,0.,1.);
+                bool klaar=std::abs(nu-au)+std::abs(nv-av)<1e-14;
+                au=nu; av=nv;
+                if (klaar) return true;
+            }
+            return false;
+        };
+        rust=newton(bu,bv);
         auto binnen=[&](double u,double v,P& s,P& su,P& sv) { auto jt=lap(u,v); s=jt.p; su=jt.du; sv=jt.dv; };
         auto buiten=[&](double u,double v,P& s,P& su,P& sv) { auto jt=nurbs::voortgezette_lap(lap,u,v); s=jt.p; su=jt.du; sv=jt.dv; };
         if (!rust) {
             double au=bu,av=bv;
             if (voet_newton(binnen,q,au,av,0.,1.)) { bu=au; bv=av; }
         }
-        if (bu==0 || bu==1 || bv==0 || bv==1) {
+        // Gesloten lap, tegen de naad geklemd: het voetpunt kan aan de andere kant van de naad liggen (het
+        // rooster kiest bij een gelijke afstand de eerste van twee samenvallende rijen). Begin dan ook aan de
+        // overkant; het dichtste voetpunt telt. Een gesloten richting heeft geen voortzetting.
+        if ((ro.dicht_u && (bu==0 || bu==1)) || (ro.dicht_v && (bv==0 || bv==1))) {
+            double au=(ro.dicht_u && (bu==0 || bu==1))?1-bu:bu,av=(ro.dicht_v && (bv==0 || bv==1))?1-bv:bv;
+            if (!newton(au,av)) voet_newton(binnen,q,au,av,0.,1.);
+            if (norm(lap(au,av).p-q)<norm(lap(bu,bv).p-q)) { bu=au; bv=av; }
+        }
+        const bool rand_u=(bu==0 || bu==1) && !ro.dicht_u,rand_v=(bv==0 || bv==1) && !ro.dicht_v;
+        if (rand_u || rand_v) {
             // Op de rand van het gebied geklemd: ligt het voetpunt erbuiten, dan op de voortzetting van
             // het randvak (zoals een Bézierlap als veelterm doorloopt). Een afronding waarvan de gids
             // voorbij het eind van zijn ribbe verlengd is, rolt zo glad verder over de drager.
             double au=bu,av=bv;
             bool klaar=false;
+            // een gesloten richting blijft binnen [0, 1]
+            const double lu=ro.dicht_u?0.:-.25,hu=ro.dicht_u?1.:1.25,lv=ro.dicht_v?0.:-.25,hv=ro.dicht_v?1.:1.25;
             for (int i=0;i<60 && !klaar;++i) {
                 auto jt=nurbs::voortgezette_lap(lap,au,av);
                 P m=kruis(jt.du,jt.dv);
@@ -440,11 +494,11 @@ P Drager::voet(P q,P& n,P hint) const {
                 if (!(mm>1e-30)) break;
                 P e=q-jt.p;
                 double du=dot(kruis(e,jt.dv),m)/mm,dv=dot(kruis(jt.du,e),m)/mm;
-                double nu=std::clamp(au+du,-.25,1.25),nv=std::clamp(av+dv,-.25,1.25);
+                double nu=std::clamp(au+du,lu,hu),nv=std::clamp(av+dv,lv,hv);
                 klaar=std::abs(nu-au)+std::abs(nv-av)<1e-14;
                 au=nu; av=nv;
             }
-            if (!klaar) { au=bu; av=bv; klaar=voet_newton(buiten,q,au,av,-.25,1.25); }
+            if (!klaar && !ro.dicht_u && !ro.dicht_v) { au=bu; av=bv; klaar=voet_newton(buiten,q,au,av,-.25,1.25); }
             const double ver=std::max({-au,au-1,-av,av-1});
             if (klaar && ver>1e-12) {
                 auto jt=nurbs::voortgezette_lap(lap,au,av);
@@ -567,29 +621,55 @@ bool pool(const Drager& d,P p) {
     if (d.soort==Drager::torus) return rho<1e-9*(1+std::abs(d.R)); // top van een spiltorus (r > |R|), ook een citroen (R < 0)
     return false;
 }
+// Gaat de lus één keer door een pool (een sector van een kegel met zijn top, van een bol met zijn pool), dan de
+// index van het eerste monster na die pool, anders -1. Over de pool heen is de hoek onbepaald: de lus loopt vanaf
+// daar zonder sprong tot vóór de pool (een sector van 270 graden is 270 graden breed; de korte weg over de pool
+// maakte er een volle omloop van).
+long na_een_pool(const std::vector<char>& op_pool) {
+    const std::size_t m=op_pool.size();
+    long na=-1;
+    int lopen=0;
+    for (std::size_t i=0;i<m;++i) if (!op_pool[i] && op_pool[(i+m-1)%m]) { ++lopen; na=long(i); }
+    return lopen==1?na:-1;
+}
 std::vector<UV> uitrol(const Drager& d,const nurbs::Lus& l,double ref,int n=24) {
-    std::vector<UV> r;
+    std::vector<P> p;
+    for (auto& k:l) for (int i=0;i<n;++i) p.push_back(k(double(i)/n));
+    const std::size_t m=p.size();
+    std::vector<char> op(m);
+    for (std::size_t j=0;j<m;++j) op[j]=pool(d,p[j]);
+    const long na=na_een_pool(op);
+    const std::size_t begin=na<0?0:std::size_t(na);
+    std::vector<UV> r(m);
     double vu=ref,vv=0;
     bool eerste=true;
-    for (auto& k:l) for (int i=0;i<n;++i) {
-        P p=k(double(i)/n);
-        auto q=param(d,p);
-        q.u=pool(d,p)?vu:draai_bij(q.u,vu);
+    for (std::size_t s=0;s<m;++s) {
+        const std::size_t j=(begin+s)%m;
+        auto q=param(d,p[j]);
+        q.u=op[j]?vu:draai_bij(q.u,vu);
         if (d.soort==Drager::torus) { if (!eerste) q.v=draai_bij(q.v,vv); }
         vu=q.u; vv=q.v; eerste=false;
-        r.push_back(q);
+        r[j]=q;
     }
     return r;
 }
-// Omloop om de as; polen tellen niet mee, de sprong erover gaat de korte weg.
+// Omloop om de as; polen tellen niet mee, de sprong erover gaat de korte weg. Een lus die één keer door een pool
+// gaat, omloopt de as niet (de pool ligt op haar rand).
 double omloop(const Drager& d,const nurbs::Lus& l) {
     const int n=24;
-    double som=0,vorige=0,eerste=0;
-    bool begonnen=false;
+    std::vector<char> op;
+    std::vector<double> hoek;
     for (auto& k:l) for (int i=0;i<n;++i) {
         P p=k(double(i)/n);
-        if (pool(d,p)) continue;
-        double u=param(d,p).u;
+        op.push_back(pool(d,p));
+        hoek.push_back(op.back()?0.:param(d,p).u);
+    }
+    if (na_een_pool(op)>=0) return 0;
+    double som=0,vorige=0,eerste=0;
+    bool begonnen=false;
+    for (std::size_t j=0;j<op.size();++j) {
+        if (op[j]) continue;
+        double u=hoek[j];
         if (!begonnen) { eerste=vorige=u; begonnen=true; continue; }
         double w=draai_bij(u,vorige);
         som+=w-vorige;
@@ -605,6 +685,15 @@ Kromme lijnstuk(P a,P b) { return nurbs::lijn(a,b); }
 // De rationale lap van een omwentelingsdrager over [u0,u1] x [v0,v1].
 // Eén rationaal kwadratisch stuk voor een boog onder de 170 graden: geen binnenknoop,
 // zodat de randkwadratuur van een bijgesneden lap geen knik in de integrand ziet.
+constexpr double groot_stuk=170*pi/180;
+double booghoek(P c,P n,P a,P b) {
+    n=een(n);
+    P x=a-c;
+    P ex=x/norm(x),ey=kruis(n,ex),d=b-c;
+    double hoek=wis::atan2(dot(d,ey),dot(d,ex));
+    if (hoek<0) hoek+=2*pi;
+    return hoek;
+}
 Kromme boog1(P c,P n,P a,P b) {
     n=een(n);
     P x=a-c;
@@ -617,14 +706,15 @@ Kromme boog1(P c,P n,P a,P b) {
     P mid=c+(ex*wis::cos(h)+ey*wis::sin(h))*(rho/w);
     return nurbs::bezier({a,mid,b},{1,w,1});
 }
-constexpr double groot_stuk=170*pi/180;
 
 // De rationale lap van een omwentelingsdrager over [u0,u1] x [v0,v1]. Met enkel: één stuk per
 // richting (bijgesneden vlakken), anders kwartstukken zoals de randen (volledige lappen).
 Lap dek(const Drager& d,double u0,double u1,double v0,double v1,bool enkel) {
     Kromme profiel;
     const P n{0,-1,0};
-    auto arc=[&](P c,P a,P b) { return enkel?boog1(c,n,a,b):boog(c,n,a,b); };
+    // Een profielboog van 170 graden of meer (een torusvlak over de halve buis, een bolvlak van pool tot pool)
+    // krijgt ook bij een bijgesneden vlak kwartstukken: één rationaal kwadratisch stuk kan het niet.
+    auto arc=[&](P c,P a,P b) { return enkel && booghoek(c,n,a,b)<groot_stuk?boog1(c,n,a,b):boog(c,n,a,b); };
     switch (d.soort) {
     case Drager::cilinder: profiel=lijnstuk({d.r,0,v0},{d.r,0,v1}); break;
     case Drager::kegel: {
@@ -698,6 +788,40 @@ std::pair<double,double> hoogtes(const Stuk& s) {
     const double ref=param(s.d,s.lussen.front().front().p.front()).u;
     for (auto& l:s.lussen) for (auto& q:uitrol(s.d,l,ref,24)) { v0=std::min(v0,q.v); v1=std::max(v1,q.v); }
     return {v0,v1};
+}
+
+// Snijpunten van een meridiaan van een cilinder met de randen van een vlak, uit de drager in plaats van uit de
+// geëvalueerde punten van elke rand apart (die liggen een eenheid in de laatste plaats uiteen, en een naad is dan geen
+// beschrijvende). Het anker is een punt van de meridiaan: een hoekpunt van het vlak dat erop ligt, anders o + er r.
+P meridiaan_anker(const Stuk& s,double u) {
+    const auto& d=s.d;
+    for (auto& l:s.lussen) for (auto& k:l) for (P q:{k.p.front(),k.p.back()})
+        if (std::abs(draai_bij(param(d,q).u,u)-u)<=1e-12) return q;
+    return d.o+(d.x*wis::cos(u)+lokaal_y(d)*wis::sin(u))*d.r;
+}
+// Is k een cirkel om de as van cilinder d (alle polen precies op dezelfde hoogte)?
+bool cirkel_om_as(const Drager& d,const Kromme& k) {
+    if (d.soort!=Drager::cilinder || k.g!=2) return false;
+    const double h=dot(k.p.front()-d.o,d.z);
+    for (P q:k.p) if (dot(q-d.o,d.z)!=h) return false;
+    return true;
+}
+// Het snijpunt van de meridiaan door het anker met de cirkel k: het anker langs de as naar de hoogte van k. Een
+// coördinaat die langs de as niet verandert (component 0 in de as) is precies die van het anker, een coördinaat waarin
+// k vlak ligt (alle polen gelijk) precies die van k.
+P op_meridiaan(const Drager& d,P anker,const Kromme& k) {
+    const double h=dot(k.p.front()-d.o,d.z);
+    P p=anker+d.z*(h-dot(anker-d.o,d.z));
+    double* c[3]={&p.x,&p.y,&p.z};
+    const double za[3]={d.z.x,d.z.y,d.z.z},aa[3]={anker.x,anker.y,anker.z};
+    for (int i=0;i<3;++i) if (za[i]==0) *c[i]=aa[i];
+    auto coord=[](P q,int i) { return i==0?q.x:i==1?q.y:q.z; };
+    for (int i=0;i<3;++i) {
+        bool gelijk=true;
+        for (P q:k.p) gelijk=gelijk && coord(q,i)==coord(k.p.front(),i);
+        if (gelijk) *c[i]=coord(k.p.front(),i);
+    }
+    return p;
 }
 
 // Deel een band langs N meridianen u + j 2pi/N: twee helften tussen twee omlopende lussen, vier
@@ -801,9 +925,18 @@ std::vector<Stuk> deel_band(const Stuk& s,const Vermijd* vm=nullptr) {
                         }
                         double t=(t0+t1)/2;
                         if (t>1e-9 && t<1-1e-9) {
-                            r.push_back(deelrand(k,0,t));
-                            r.push_back(deelrand(k,t,1));
-                            r[r.size()-2].p.back()=r.back().p.front();
+                            P c,n;
+                            if (cirkel_om_as(d,k) && cirkelboog(k,c,n)) {
+                                // Op een cilinder het snijpunt uit de drager (op_meridiaan).
+                                const P cm=d.o+d.z*dot(k.p.front()-d.o,d.z);
+                                const P q=op_meridiaan(d,meridiaan_anker(s,u),k);
+                                r.push_back(boog(cm,n,k.p.front(),q));
+                                r.push_back(boog(cm,n,q,k.p.back()));
+                            } else {
+                                r.push_back(deelrand(k,0,t));
+                                r.push_back(deelrand(k,t,1));
+                                r[r.size()-2].p.back()=r.back().p.front();
+                            }
                             gesneden=true;
                         }
                         break;
@@ -939,10 +1072,13 @@ Gebied dek_randen(const Stuk& s,Gebied g) {
             double a=std::max(0,beste-1)/48.,b=std::min(48,beste+1)/48.;
             constexpr double gs=0.6180339887498949;
             double x1=b-gs*(b-a),x2=a+gs*(b-a);
-            double f1=zin*waarde(x1,geldig),f2=zin*waarde(x2,geldig);
+            // Een pool telt niet mee: daar is de hoek onbepaald (een meridiaan die in de pool eindigt gaf in de pool
+            // een willekeurige hoek, en de lap werd tot daar verruimd: "bijgesneden vlak te breed voor één stuk").
+            auto f=[&](double t) { double w=zin*waarde(t,geldig); return geldig?w:-1e300; };
+            double f1=f(x1),f2=f(x2);
             for (int it=0;it<80 && b-a>1e-15;++it) {
-                if (f1<f2) { a=x1; x1=x2; f1=f2; x2=a+gs*(b-a); f2=zin*waarde(x2,geldig); }
-                else { b=x2; x2=x1; f2=f1; x1=b-gs*(b-a); f1=zin*waarde(x1,geldig); }
+                if (f1<f2) { a=x1; x1=x2; f1=f2; x2=a+gs*(b-a); f2=f(x2); }
+                else { b=x2; x2=x1; f2=f1; x1=b-gs*(b-a); f1=f(x1); }
             }
             const double x=zin*std::max(bw,std::max(f1,f2));
             if (as==0 && zin>0 && x>g.u1+mu) r.u1=std::max(r.u1,x);
@@ -981,13 +1117,32 @@ bool rechthoek(const Stuk& s,const Gebied& g) {
 
 // Een rechthoekig vlak dat de volledige lap over zijn gebied is: elke lusrand is een rand van die
 // lap, met dezelfde parametrisering.
+// Een rationale kwadratische boog uit één stuk in de standaardvorm (gewichten 1 in de eindpunten, w / sqrt(w0 w2) in
+// het midden): dezelfde kromme, de parametrisering van boog() en dek(). Een stuk van een langere boog (geknipt in een
+// booleaanse bewerking) heeft andere gewichten in zijn eindpunten.
+Kromme standaard(Kromme k) {
+    if (k.g==2 && k.p.size()==3 && k.w.size()==3 && k.w[0]>0 && k.w[2]>0) {
+        k.w={1.,k.w[1]/std::sqrt(k.w[0]*k.w[2]),1.};
+    }
+    return k;
+}
+// Heeft het vlak een hoekpunt in een top of pool van zijn drager?
+bool met_top(const Stuk& s) {
+    for (auto& l:s.lussen) for (auto& k:l) for (P p:{k.p.front(),k.p.back()}) if (pool(s.d,p)) return true;
+    return false;
+}
+
 bool volledige_lap(const Stuk& s,const Gebied& gb) {
     if (!rechthoek(s,gb)) return false;
     Lap lap=dek(s.d,gb.u0,gb.u1,gb.v0,gb.v1,false);
     // Niet ruimer dan de afstand waarop de schil twee hoekpunten als één ziet (1e-8 mm): een volledige lap neemt de
     // zijden van de lap als randen, en een buur die de eigen rand houdt, moet in dezelfde hoekpunten eindigen.
     double sch=std::min(1e-8,1e-9*std::max(1.,norm(s.d.o)+s.d.r+s.d.R));
-    for (auto& k:s.lussen.front()) {
+    // Een vlak met een top kan alleen als volledige lap (in de top is de parametrisering singulier): zijn randen in de
+    // standaardvorm vergeleken.
+    const bool top=met_top(s);
+    for (auto& k0:s.lussen.front()) {
+        const Kromme k=top?standaard(k0):k0;
         bool gevonden=false;
         for (int i=0;i<4 && !gevonden;++i) {
             Kromme r=nurbs::rand(lap,i);
@@ -995,6 +1150,29 @@ bool volledige_lap(const Stuk& s,const Gebied& gb) {
                 Kromme q=om?nurbs::keer(r):r;
                 bool zelfde=true;
                 for (double tt:{0.,.25,.5,.75,1.}) zelfde=zelfde && norm(q(tt)-k(tt))<sch;
+                // Met een top: dezelfde kromme in een andere opbouw (een boog in twee stukken) telt ook; de lapzijde wordt
+                // de rand en de buur vindt haar als dezelfde ribbe in een andere parametrisering. Exact beslist: dezelfde
+                // hoekpunten (de afstand waarop de schil twee hoekpunten als één ziet) en de kromme ligt op dezelfde
+                // isolijn van de drager: bij een zijde langs v (een meridiaan) elke pool in het vlak door de as en een
+                // eindpunt buiten de as (orient3d), bij een zijde langs u (een parallel) elke pool in het vlak loodrecht
+                // op de as door het eerste (exact::loodrecht); positieve gewichten. Een kromme van het vlak ligt op de
+                // drager, dus is ze dan die boog. Vroeger: drie punten tot op sch van de zijde.
+                if (!zelfde && top && norm(q(0)-k(0))<sch && norm(q(1)-k(1))<sch) {
+                    bool pos=true;
+                    for (double w:k.w) pos=pos && w>0;
+                    const double z[3]={s.d.z.x,s.d.z.y,s.d.z.z};
+                    if (pos && i%2) {
+                        const P a=pool(s.d,k.p.front())?k.p.back():k.p.front();
+                        const P b=s.d.o+s.d.z;
+                        const double o3[3]={s.d.o.x,s.d.o.y,s.d.o.z},b3[3]={b.x,b.y,b.z},a3[3]={a.x,a.y,a.z};
+                        zelfde=!pool(s.d,a);
+                        for (P x:k.p) { const double x3[3]={x.x,x.y,x.z}; zelfde=zelfde && exact::orient3d(o3,b3,a3,x3)==0; }
+                    } else if (pos) {
+                        const double a3[3]={k.p[0].x,k.p[0].y,k.p[0].z};
+                        zelfde=true;
+                        for (P x:k.p) { const double x3[3]={x.x,x.y,x.z}; zelfde=zelfde && exact::loodrecht(z,a3,x3); }
+                    }
+                }
                 gevonden=gevonden || zelfde;
             }
         }
@@ -1008,6 +1186,71 @@ bool volledige_lap(const Stuk& s,const Gebied& gb) {
         }
     }
     return true;
+}
+
+// Een volledige lap neemt zijn zijden als randen (Lichaam::voeg). Die zijden worden de krommen van de lus zelf
+// (volledige_lap: dezelfde parametrisering binnen 1e-8): hoekpunten en polen zijn dan die van de romp, uit de dragers
+// afgeleid, en niet de cos en sin van de hoeken van de lap (een hoekpunt op (-10, -8, 2) kwam als
+// (-10, -8, 1,9999999999999998) uit r cos(pi/2)). Een kromme met een andere opbouw (graad, knopen, aantal polen)
+// geeft alleen haar eindpunten aan de hoeken van de lap.
+void kleef_zijden(Lap& lap,const nurbs::Lus& lus0,double sch,bool top) {
+    nurbs::Lus lus=lus0;
+    if (top) for (auto& k:lus) k=standaard(k);
+    const std::size_t nu=lap.p.size(),nv=lap.p.front().size();
+    // Zijde i vooruit: 0 v = 0 langs u, 1 u = 1 langs v, 2 v = 1 langs u, 3 u = 0 langs v.
+    auto pool=[&](int i,std::size_t j)->std::pair<std::size_t,std::size_t> {
+        switch (i) {
+        case 0: return {j,0};
+        case 1: return {nu-1,j};
+        case 2: return {j,nv-1};
+        default: return {0,j};
+        }
+    };
+    auto zijde=[&](int i) {
+        Kromme k{i%2?lap.gv:lap.gu,i%2?lap.kv:lap.ku,{},{}};
+        const std::size_t n=i%2?nv:nu;
+        for (std::size_t j=0;j<n;++j) { auto [a,b]=pool(i,j); k.p.push_back(lap.p[a][b]); k.w.push_back(lap.w[a][b]); }
+        return k;
+    };
+    // Elke zijde één keer: bij een vlak dat in één richting rondloopt vallen twee zijden samen (de naad, twee keer in
+    // de lus), en de tweede keer moet de kromme de andere zijde krijgen, niet dezelfde nog eens omgekeerd.
+    bool gebruikt[4]={false,false,false,false};
+    // Een ontaarde zijde (de top of pool van de drager: alle polen binnen sch van elkaar, geen kromme van de lus):
+    // na het kleven van de hoeken krijgen al haar polen het hoekpunt, zodat ze precies ontaard blijft.
+    bool ontaard[4];
+    for (int i=0;i<4;++i) {
+        const Kromme r=zijde(i);
+        ontaard[i]=true;
+        for (P q:r.p) ontaard[i]=ontaard[i] && norm(q-r.p.front())<sch;
+    }
+    for (auto& k:lus) for (int i=0;i<4;++i) {
+        if (gebruikt[i]) continue;
+        const Kromme r=zijde(i);
+        bool klaar=false;
+        for (bool om:{false,true}) {
+            const Kromme q=om?nurbs::keer(k):k;
+            bool zelfde=true;
+            for (double tt:{0.,.25,.5,.75,1.}) zelfde=zelfde && norm(q(tt)-r(tt))<sch;
+            if (!zelfde) continue;
+            if (q.g==r.g && q.k==r.k && q.p.size()==r.p.size()) {
+                for (std::size_t j=0;j<q.p.size();++j) { auto [a,b]=pool(i,j); lap.p[a][b]=q.p[j]; lap.w[a][b]=q.w[j]; }
+            } else {
+                auto [a0,b0]=pool(i,0);
+                auto [a1,b1]=pool(i,r.p.size()-1);
+                lap.p[a0][b0]=q.p.front(); lap.p[a1][b1]=q.p.back();
+            }
+            klaar=true;
+            gebruikt[i]=true;
+            break;
+        }
+        if (klaar) break;
+    }
+    for (int i=0;i<4;++i) if (ontaard[i]) {
+        const std::size_t n=i%2?nv:nu;
+        auto [a0,b0]=pool(i,0);
+        const P hoek=lap.p[a0][b0];
+        for (std::size_t j=1;j<n;++j) { auto [a,b]=pool(i,j); lap.p[a][b]=hoek; }
+    }
 }
 
 // Deel een vlak (geen band) langs de meridiaan u = uc in twee zijden. Elke lus wordt op
@@ -1041,6 +1284,7 @@ std::vector<Stuk> deel_meridiaan(const Stuk& s,double mid,double uc) {
     struct Snee { P p; double v; int lus; std::size_t stuk; int richting; };
     std::vector<nurbs::Lus> lussen;
     std::vector<Snee> sneden;
+    const P anker=d.soort==Drager::cilinder?meridiaan_anker(s,uc):P{};
     for (std::size_t li=0;li<s.lussen.size();++li) {
         nurbs::Lus uit;
         for (auto& k:s.lussen[li]) {
@@ -1062,8 +1306,20 @@ std::vector<Stuk> deel_meridiaan(const Stuk& s,double mid,double uc) {
                 vorige=f;
             }
             ts.push_back(1);
+            // Op een cilinder een cirkel om de as: het snijpunt uit de drager (op_meridiaan), de deelbogen om het
+            // middelpunt o + z h.
+            std::vector<Kromme> exact;
+            if (ts.size()==3 && cirkel_om_as(d,k)) {
+                P c,n;
+                if (cirkelboog(k,c,n)) {
+                    const P cm=d.o+d.z*dot(k.p.front()-d.o,d.z);
+                    const P q=op_meridiaan(d,anker,k);
+                    exact.push_back(boog(cm,n,k.p.front(),q));
+                    exact.push_back(boog(cm,n,q,k.p.back()));
+                }
+            }
             for (std::size_t i=1;i<ts.size();++i) {
-                Kromme stuk=ts.size()==2?k:deelrand(k,ts[i-1],ts[i]);
+                Kromme stuk=ts.size()==2?k:!exact.empty()?exact[i-1]:deelrand(k,ts[i-1],ts[i]);
                 if (!uit.empty() && i>1) stuk.p.front()=uit.back().p.back();
                 uit.push_back(stuk);
                 if (i+1<ts.size()) {
@@ -1164,13 +1420,23 @@ std::vector<Stuk> deel_meridiaan(const Stuk& s,double mid,double uc) {
 }
 
 namespace {
+// Past een bijgesneden omwentelingsvlak in één rationaal stuk (dek met enkel)? Het gebied met de verruiming van
+// dek_randen (het uiterste van een gebogen rand tussen de monsters) en de marge van de lap blijft onder 170 graden.
+// Zo niet, dan wordt het gedeeld in plaats van te weigeren ("bijgesneden vlak te breed voor één stuk").
+bool in_een_stuk(const Stuk& t,const Gebied& gb) {
+    if (!(gb.u1-gb.u0<groot_stuk-1e-3)) return false;
+    if (gb.u1-gb.u0<groot_stuk-.2) return true;  // ruim eronder: de verruiming is een fractie van een monsterstap
+    const Gebied gd=dek_randen(t,gb);
+    const double mu=std::max(1e-7,(gd.u1-gd.u0)*1e-6);
+    return gd.u1-gd.u0+2*mu<groot_stuk;
+}
 // Deel een omwentelingsvlak tot elk stuk binnen 170 graden ligt of een volledige lap is. Geen meridiaan in een
 // te vermijden vlak (vm).
 void deel_breed(std::vector<Stuk> werk,std::vector<Stuk>& alle,const Vermijd* vm=nullptr) {
     while (!werk.empty()) {
         Stuk t=werk.back(); werk.pop_back();
         auto gb=gebied(t);
-        if (gb.u1-gb.u0<groot_stuk-1e-3 || volledige_lap(t,gb)) { alle.push_back(t); continue; }
+        if (in_een_stuk(t,gb) || volledige_lap(t,gb)) { alle.push_back(t); continue; }
         if (omgeving_gezet("WKERN_ROND_SPOOR"))
             std::fprintf(stderr,"breed: soort %d u %g..%g v %g..%g lussen %zu krommen %zu o=(%g,%g,%g)\n",int(t.d.soort),
                          gb.u0,gb.u1,gb.v0,gb.v1,t.lussen.size(),t.lussen.front().size(),t.d.o.x,t.d.o.y,t.d.o.z);
@@ -1271,7 +1537,9 @@ bool lap_met_top(const Stuk& s) {
 // een singulier punt van elke parametrisering). Heeft de rand tegenover de top meer dan één kromme,
 // dan wordt het stuk per kromme in sectoren gedeeld, met naden van elk hoekpunt naar de top.
 bool deel_top(const Stuk& s,std::vector<Stuk>& uit) {
-    if (s.lussen.size()!=1 || (s.d.soort!=Drager::kegel && s.d.soort!=Drager::bol)) return false;
+    // Ook de top van een spil- of hoorntorus (r >= R: de buis raakt of snijdt de as).
+    const bool torus_top=s.d.soort==Drager::torus && s.d.r>=s.d.R;
+    if (s.lussen.size()!=1 || (s.d.soort!=Drager::kegel && s.d.soort!=Drager::bol && !torus_top)) return false;
     auto& l=s.lussen.front();
     const int n=int(l.size());
     if (n<=3) return false;
@@ -1286,6 +1554,13 @@ bool deel_top(const Stuk& s,std::vector<Stuk>& uit) {
         double um=param(d,m).u;
         P y=lokaal_y(d),er=d.x*wis::cos(um)+y*wis::sin(um);
         P nn=kruis(er,d.z);
+        if (d.soort==Drager::torus) {
+            // Een meridiaan om het midden van de buis in het vlak door de as en het hoekpunt; de top ligt op de as en
+            // heeft daar een bepaalde buishoek (rho - R = -R).
+            const P c=d.o+er*d.R;
+            const double vp=param(d,p).v,vq=param(d,q).v;
+            return vp<vq?boog(c,nn,p,q):nurbs::keer(boog(c,nn,q,p));
+        }
         double vp=param(d,p).v,vq=param(d,q).v;
         if (pool(d,p)) vp=dot(p-d.o,d.z)>0?pi/2:-pi/2;
         if (pool(d,q)) vq=dot(q-d.o,d.z)>0?pi/2:-pi/2;
@@ -1373,7 +1648,7 @@ nurbs::Lichaam lichaam(const Romp& romp,const std::vector<std::pair<P,P>>& vermi
             if (omwenteling(t.d) && deel_top(t,nieuw)) { meer=true; continue; }
             if (omwenteling(t.d)) {
                 auto gb=gebied(t);
-                if (!(gb.u1-gb.u0<groot_stuk-1e-3) && !volledige_lap(t,gb)) { deel_breed({t},nieuw,vm); meer=true; continue; }
+                if (!in_een_stuk(t,gb) && !volledige_lap(t,gb)) { deel_breed({t},nieuw,vm); meer=true; continue; }
             }
             nieuw.push_back(t);
         }
@@ -1419,10 +1694,29 @@ nurbs::Lichaam lichaam(const Romp& romp,const std::vector<std::pair<P,P>>& vermi
                     double t=wis::tan(d.hoek),apex=-d.r/t;
                     gb.v0-=mv; gb.v1+=mv;
                     if (t>0) gb.v0=std::max(gb.v0,apex); else if (t<0) gb.v1=std::min(gb.v1,apex);
+                } else if (d.soort==Drager::torus && d.r>=d.R && d.R>0) {
+                    // Spil- of hoorntorus: de buishoek van de top op de as (R + r cos v = 0) niet voorbij, zoals de top
+                    // van een kegel: anders loopt de lap over de as en meet de rand van het vlak daar verkeerd.
+                    // Een hoekpunt in de top: tot precies daar (de monsters van gebied() halen het eindpunt niet).
+                    const double va=wis::acos(-d.R/d.r);
+                    gb.v0-=mv; gb.v1+=mv;
+                    if (gb.v1<=va+mv && gb.v0>=-va-mv) {
+                        gb.v0=std::max(gb.v0,-va); gb.v1=std::min(gb.v1,va);
+                        // Welke kant: de grens die het dichtst bij de top ligt (bij een hoorntorus ligt de top op hoogte 0).
+                        for (auto& l:s.lussen) for (auto& k:l) for (P p:{k.p.front(),k.p.back()})
+                            if (pool(d,p)) { if (std::abs(gb.v1-va)<=std::abs(gb.v0+va)) gb.v1=va; else gb.v0=-va; }
+                    }
                 } else { gb.v0-=mv; gb.v1+=mv; }
                 return dek(d,gb.u0-mu,gb.u1+mu,gb.v0,gb.v1,!vol);
             };
-            lap=maak(vol?gb:dek_randen(s,gb));
+            const Gebied gd=vol?gb:dek_randen(s,gb);
+            if (omgeving_gezet("WKERN_ROND_SPOOR"))
+                std::fprintf(stderr,"gebied u [%.17g, %.17g] v [%.17g, %.17g], na de randen u [%.17g, %.17g] v [%.17g, %.17g]\n",
+                             gb.u0,gb.u1,gb.v0,gb.v1,gd.u0,gd.u1,gd.v0,gd.v1);
+            lap=maak(gd);
+            // Alleen bij een cilinder (de afrondingen tussen vlakken): bij een bol of torus veranderde het kleven de
+            // beslissingen over raken in de vereniging (ontaarding c58, c68), zonder dat de offset het nodig heeft.
+            if (vol && d.soort==Drager::cilinder) kleef_zijden(lap,s.lussen.front(),std::min(1e-8,1e-9*std::max(1.,norm(d.o)+d.r+d.R)),met_top(s));
         }
         // Oriëntatie van de lap tegenover de uitwendige normaal.
         auto j=lap(.5,.5);

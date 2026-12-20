@@ -28,7 +28,8 @@ struct Knoop {
 };
 
 namespace {
-std::size_t n_exact = 0;
+// Draadlokaal: parallelle taken (draden.h) delen geen knopen, tabellen of tellers.
+thread_local std::size_t n_exact = 0;
 
 std::shared_ptr<const Knoop> kon(const Q& q) {
     auto k = std::make_shared<Knoop>();
@@ -36,7 +37,7 @@ std::shared_ptr<const Knoop> kon(const Q& q) {
     return k;
 }
 const std::shared_ptr<const Knoop>& nul() {
-    static const auto z = kon(Q(0));
+    static thread_local const auto z = kon(Q(0));
     return z;
 }
 
@@ -52,7 +53,7 @@ struct Hasj {
     }
 };
 std::unordered_map<Sleutel,std::weak_ptr<const Knoop>,Hasj>& tabel() {
-    static std::unordered_map<Sleutel,std::weak_ptr<const Knoop>,Hasj> t;
+    static thread_local std::unordered_map<Sleutel,std::weak_ptr<const Knoop>,Hasj> t;
     return t;
 }
 Ex knoop(Knoop::Op op, Ex a, Ex b = Ex()) {
@@ -278,7 +279,7 @@ namespace {
 // Speculatief beslissen: binnen een Zonder-blok gooit een tekenvraag die de exacte terugval nodig heeft
 // Speculatief, in plaats van exact te rekenen. Wie dat opvangt, beslist op een andere bewezen manier.
 struct Speculatief {};
-int speculatie = 0;
+thread_local int speculatie = 0;
 struct Zonder {
     Zonder() { ++speculatie; }
     ~Zonder() { --speculatie; }
@@ -346,7 +347,7 @@ void bekend_teken(const Ex& e, int s) {
     if ((k.lo > 0 && s <= 0) || (k.hi < 0 && s >= 0) || (k.tk != 2 && k.tk != s))
         throw std::logic_error("bekend teken klopt niet");
     k.tk = (signed char)s;
-    static std::vector<std::shared_ptr<const Knoop>> vast;
+    static thread_local std::vector<std::shared_ptr<const Knoop>> vast;
     if (vast.size() >= 4096) vast.erase(vast.begin(),vast.begin() + 2048);
     vast.push_back(e.k);
 }

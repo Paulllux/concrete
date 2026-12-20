@@ -53,6 +53,7 @@ struct Drager {
     // middelpunt meermaals (rol, rij, raak). Het hoort bij het rooster, dus bij precies deze lap.
     struct Rooster {
         Lap lap; std::vector<P> p; std::vector<int> boom; std::vector<unsigned char> as;
+        bool dicht_u=false,dicht_v=false; // gesloten lap: de randrijen u = 0 en 1 (v = 0 en 1) vallen samen
         mutable bool heeft=false;
         mutable P vq,vs,vn;
     };
@@ -142,6 +143,10 @@ Romp plak(const Romp& lichaam,const Romp& gereedschap);
 // Hulp voor alle delen: cirkelboog om de eenheidsnormaal n van a naar b (tegen de klok in),
 // in gelijke rationale kwartstukken zoals nurbs::draai. Bij a == b een volle cirkel.
 Kromme boog(P c,P n,P a,P b);
+// Zoals boog, voor een boog uit een schets: de middelpool van een stuk als snijpunt van de raaklijnen in de
+// eindpunten (bij gehele invoer exact: een kwart cirkel van (r, 0) naar (0, r) om de oorsprong krijgt (r, r), niet
+// r (1 + 4e-16)), en een halve cirkel (b - c = -(a - c) exact) in twee kwarten met het midden c + n x (a - c).
+Kromme schetsboog(P c,P n,P a,P b);
 Kromme deelkromme(const Kromme&,double t0,double t1);
 // Een deel van een ribbe: een cirkelboog opnieuw uit zijn eindpunten (boog), anders deelkromme.
 Kromme deelrand(const Kromme&,double t0,double t1);

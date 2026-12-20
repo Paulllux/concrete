@@ -8,6 +8,7 @@
 #include <cstdio>
 #include <map>
 #include <optional>
+#include <string>
 #include "wis.h"
 
 namespace wkern::noffset {
@@ -559,8 +560,15 @@ Romp offset(const Romp& r,double d) {
     std::optional<Lagen> L0;
     try { L0.emplace(lagen_uit(r)); }
     catch (const NietOndersteund&) {
-        // Geen 2,5D-lichaam: groeien van een bol lichaam (noffset_bol.cpp), anders de eerste reden.
-        if (d>0) return bolle_offset(r,d);
+        // Geen 2,5D-lichaam: groeien van een bol lichaam (noffset_bol.cpp), anders de algemene offset
+        // (noffset_alg.cpp); weigert ook die, dan met beide redenen.
+        if (d>0) {
+            std::string reden;
+            try { return bolle_offset(r,d); }
+            catch (const NietOndersteund& e) { reden=e.what(); }
+            try { return algemene_offset(r,d); }
+            catch (const std::exception& e) { throw NietOndersteund(reden+"; algemeen: "+e.what()); }
+        }
         throw;
     }
     Lagen& L=*L0;

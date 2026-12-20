@@ -119,7 +119,7 @@ public:
     P punt_in_vlak(int vlak) const;
     P midden_van_ribbe(int ribbe) const;
 
-    Massa massa() const;
+    Massa massa() const; // het lege lichaam: alles 0
     // koorde: grootste afstand tussen net en vlak in mm.
     Weergave weergave(double koorde=0.5) const;
     void schrijf_step(const std::string& pad) const;

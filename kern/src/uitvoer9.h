@@ -20,4 +20,5 @@ struct Huid {
     Net net(bool fijn=false) const;
 };
 void step(const Huid&,const std::string&);
+std::string step_tekst(const Huid&); // dezelfde uitvoer als tekst (zonder bestand)
 }

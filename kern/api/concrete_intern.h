@@ -43,6 +43,12 @@ struct Toestand {
 
 const wkern::nurbs::Lichaam& schil_van(const Toestand&);
 
+// Een recept (de bewerkingen als JSON, zonder de haken van de lijst) door de exacte kern, zoals Model het bouwt
+// (model.cpp). leeg: de kern bewees dat de uitkomst geen inhoud heeft (raken telt niet); toestand is dan leeg.
+// Een weigering gooit, met de reden.
+struct ReceptUitkomst { std::shared_ptr<Toestand> toestand; bool leeg=false; };
+ReceptUitkomst bouw_ops(const std::string& ops);
+
 // Net voor de viewport (concrete_net.cpp).
 Weergave vernet(const wkern::nurbs::Lichaam&,double koorde);
 // Punten langs een ribbe binnen koorde (beide uiteinden inbegrepen).

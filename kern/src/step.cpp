@@ -1388,6 +1388,9 @@ double schrijf_step(const lichaam::Schil& g,const std::string& pad) {
 void bew::step(const bew::Huid& g,const std::string& pad) {
     Bestand{}.schrijf(g,pad);
 }
+std::string bew::step_tekst(const bew::Huid& g) {
+    return Bestand{}.inhoud(g);
+}
 void schrijf_step(const nurbs::Lichaam& grens,const std::string& pad) {
     Bestand{}.schrijf(grens,pad);
 }

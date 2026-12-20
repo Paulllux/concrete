@@ -1420,9 +1420,25 @@ Uitslag reken(const Lichaam& l) {
         }
     }
 }
+// De intervalvorm bij de kleinste precisie die alles beslist én waarvan elk getal tot op 1e-15 van de maat van het
+// profiel bepaald is: het midden van een breder interval is geen goed afgerond getal. Bij een lichaam van 1e-4 mm met
+// maten van zestien cijfers (9,999999999999999e-05) beslist 96 bits alles, maar lag het eindpunt van een boog als
+// midden van zijn interval 1e-6 relatief naast de cirkel, en mat de STEP 1,6e-6 te weinig.
 const std::vector<std::vector<IS>>& doubles(const Lichaam& l) {
     for (std::size_t p = 96;; p *= 2) {
-        try { return l.vorm(p); }
+        try {
+            const auto& v = l.vorm(p);
+            double maat = 0;
+            for (auto& cy : v) for (auto& s : cy) for (const G* g : {&s.p.r,&s.p.t,&s.q.r,&s.q.t})
+                maat = std::max(maat,std::abs(waarde(*g)));
+            bool smal = true;
+            for (auto& cy : v) for (auto& s : cy) {
+                for (const G* g : {&s.p.r,&s.p.t,&s.q.r,&s.q.t}) smal = smal && breedte(*g) <= 1e-15*maat;
+                if (s.soort == IS::boog) for (const G* g : {&s.cr,&s.ct,&s.rho}) smal = smal && breedte(*g) <= 1e-15*maat;
+            }
+            if (smal) return v;
+            if (p >= 3072) weiger("profiel niet nauwkeurig genoeg te benaderen");
+        }
         catch (Onbeslist&) { if (p >= 3072) weiger("beslissing onbeslist"); }
     }
 }
@@ -1843,6 +1859,18 @@ void schrijf_step(const Lichaam& l, const std::string& pad) {
         if (s.soort == 2) continue;
         auto& vlakken = schillen[schil_van[j]].vlakken;
         const int i0 = j, i1 = (j+1)%n;
+        // Een hele bol (een boog van de as tot de as, het middelpunt op de as): één vlak begrensd door een
+        // hoekpuntlus in een pool, zoals OCCT een bol schrijft. In twee halve vlakken met de meridianen als rand mat de
+        // meter van brep-bench een holte van 5e-6 mm in een lichaam van 5 mm als een vlak zonder gebied.
+        if (s.soort == 1 && s.vorm == 3 && kr[i0] <= 0 && kr[i1] <= 0) {
+            auto m = tussen(s,2);
+            const double mr = m[0].first, mt = m[0].second;
+            const double tr = s.ccw ? -(mt-s.ct) : (mt-s.ct), tt = s.ccw ? (mr-s.cr) : -(mr-s.cr);
+            const double nr = tt, nt = -tr;
+            auto drager = zet("SPHERICAL_SURFACE(''," + basis(0,0,s.ct,0,0,1,1,0,0) + "," + getal(s.rho) + ")");
+            vlakken.emplace_back(zet("VERTEX_LOOP(''," + knoop[i0][0] + ")"),drager,(mr-s.cr)*nr + (mt-s.ct)*nt > 0);
+            continue;
+        }
         // meridiaanribben bij theta = 0 (h=0) en theta = pi (h=1)
         std::array<std::string,2> mer;
         for (int h = 0; h < 2; ++h) {

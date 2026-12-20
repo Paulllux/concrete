@@ -12,6 +12,7 @@
 #include <cmath>
 #include <functional>
 #include <map>
+#include <optional>
 
 namespace concrete {
 namespace pariteit {
@@ -548,9 +549,83 @@ std::vector<Lichaam> delen(const Lichaam& l) {
     return uit;
 }
 
+namespace {
+// q gedraaid om de as door c (graden), met cos en sin exact bij veelvouden van 90 graden (zoals Lichaam::gedraaid).
+P om_as(P q,P c,P as,double graden) {
+    const double l=lengte(as);
+    eis(l>0,"draaiing: as nul");
+    as=maal(as,1/l);
+    const double a=graden*wkern::pi_d/180;
+    double cs=wkern::wis::cos(a),sn=wkern::wis::sin(a);
+    for (double* x:{&cs,&sn}) if (std::abs(*x)<1e-15) *x=0; else if (std::abs(std::abs(*x)-1)<1e-15) *x=*x>0?1:-1;
+    const P v=plus(q,maal(c,-1));
+    const P k=uitp(as,v);
+    const P r=plus(plus(maal(v,cs),maal(k,sn)),maal(as,inp(as,v)*(1-cs)));
+    return plus(c,r);
+}
+}
+
 std::pair<Lichaam,Lichaam> snijd_met_vlak(const Lichaam& l,P p,P n) {
     eis(!l.leeg(),"snijden met een vlak: leeg lichaam");
     eis(!is_open(l),"snijden met een vlak: open vlakkenlichaam");
+    // Een gedraaid lichaam (symbolisch: het lichaam vóór de draaiingen en de draaiingen zelf): het vlak eerst terug
+    // naar het assenstelsel van dat lichaam en daar één keer op het rooster (de normaal als richting op 1e-12 van
+    // haar grootste component, het punt op het nm-rooster), daar gesneden en de helften weer gedraaid. Een snede na
+    // een draaiing in graden (het vlak als afgeronde doubles) valt zo exact samen met een vlak van het lichaam waar
+    // ze dat bedoelt, in plaats van er splinters van 1e-15 mm naast te laten.
+    if (const auto& t=*l.toestand(); t.lokaal && !t.draaiingen.empty()) {
+        P pl=p,nl=n;
+        for (auto it=t.draaiingen.rbegin();it!=t.draaiingen.rend();++it) {
+            pl=om_as(pl,it->punt,it->as,-it->graden);
+            nl=om_as(nl,{0,0,0},it->as,-it->graden);
+        }
+        const double m=std::max({std::abs(nl.x),std::abs(nl.y),std::abs(nl.z)});
+        eis(m>0 && std::isfinite(m),"snijden met een vlak: normaal nul");
+        auto richting=[&](double x) { const double y=std::nearbyint(x/m*1e12)/1e12; return y==0?0.:y; };
+        auto nm=[](double x) { const double y=std::nearbyint(x*1e6)/1e6; return y==0?0.:y; };
+        nl={richting(nl.x),richting(nl.y),richting(nl.z)};
+        pl={nm(pl.x),nm(pl.y),nm(pl.z)};
+        try {
+            auto [a,b]=snijd_met_vlak(Lichaam(t.lokaal),pl,nl);
+            // Terug gedraaid als meetkunde (elk punt, elke pool en elke drager één keer), met de draaiingen symbolisch
+            // erbij; niet het recept opnieuw door de exacte kern met gedraaide vormen: daar vallen de vlakken die hier
+            // exact samenvielen weer bijna samen.
+            auto via_recept=[&](Lichaam h) {
+                for (auto& d:t.draaiingen) h=h.gedraaid(d.punt,d.as,d.graden);
+                return h;
+            };
+            auto terug=[&](const Lichaam& h)->Lichaam {
+                if (h.leeg()) return h;
+                // Een helft uit meer losse delen heeft geen enkele schil: dan via het recept (zoals Lichaam::gedraaid).
+                nurbs::Lichaam g;
+                try { g=vorm(h,"snijden met een vlak"); }
+                catch (const std::exception&) { return via_recept(h); }
+                auto R=[&](NP v,bool punt) {
+                    P q{v.x,v.y,v.z};
+                    for (auto& d:t.draaiingen) q=om_as(q,punt?d.punt:P{0,0,0},d.as,d.graden);
+                    return np(q);
+                };
+                for (auto& q:g.punten) q=R(q,true);
+                for (auto& e:g.ribben) for (auto& q:e.kromme.p) q=R(q,true);
+                for (auto& v:g.velden) {
+                    for (auto& rij:v.lap.p) for (auto& q:rij) q=R(q,true);
+                    v.c=R(v.c,true); v.n=R(v.n,false);
+                    if (v.analytisch) {
+                        auto x=*v.analytisch;
+                        x.o=R(x.o,true); x.z=R(x.z,false); x.x=R(x.x,false);
+                        v.analytisch=std::make_shared<const nurbs::Analytisch>(x);
+                    }
+                }
+                g.toets();
+                auto u=std::make_shared<Toestand>();
+                u->schil=std::make_shared<const nurbs::Lichaam>(std::move(g));
+                u->lokaal=h.toestand();
+                u->draaiingen=t.draaiingen;
+                return Lichaam(u);
+            };
+            return {terug(a),terug(b)};
+        } catch (const std::exception&) {}
+    }
     // Ligt de normaal precies op het raster van de kern (grootste component 1, de andere op 1e-12: gehele of eindige
     // decimale verhoudingen)? Dan kan het vlak exact gegeven worden (zie de cilinder hieronder).
     const P n0=n;
@@ -588,6 +663,10 @@ std::pair<Lichaam,Lichaam> snijd_met_vlak(const Lichaam& l,P p,P n) {
     };
     auto helften=[&](const std::function<Lichaam()>& voor,const std::function<Lichaam()>& achter) {
         std::pair<Lichaam,Lichaam> r{of_leeg_ruw(voor),of_leeg_ruw(achter)};
+        // Een lege helft terwijl het lichaam punten verder dan de marge aan beide kanten van het vlak heeft (grenzen:
+        // punten op het lichaam zelf): onmogelijk, ook als de inhouden optellen (het hele lichaam aan één kant).
+        if ((r.first.leeg() || r.second.leeg()) && d.laag.z<h-marge && d.hoog.z>h+marge)
+            throw Fout("snijden met een vlak: een helft is leeg, maar het lichaam ligt aan beide kanten van het vlak");
         const auto [v0,f0]=inhoud(l);
         const auto [v1,f1]=inhoud(r.first);
         const auto [v2,f2]=inhoud(r.second);
@@ -811,7 +890,8 @@ Lichaam piramidestomp(P o,P u,P v,double L,double B,double H,double s) {
 Lichaam omwenteling(const Schets& s,P o,P as,double graden) {
     eis(graden>0 && graden<=360,"omwenteling: hoek tussen 0 en 360 graden");
     const P z=eenheid(as,"omwenteling");
-    const auto k=vang("omwenteling",[&]{ return schets_krommen(s); });
+    std::vector<std::optional<NP>> middelpunten;
+    const auto k=vang("omwenteling",[&]{ return schets_krommen(s,middelpunten); });
     // De schets ligt in een halfvlak door de as: x wijst van de as naar de schets, y = z x x.
     P x{};
     double grootte=0;
@@ -832,44 +912,135 @@ Lichaam omwenteling(const Schets& s,P o,P as,double graden) {
     // in (rho, a): dan wijst de normaal van elke lap naar buiten. Bij een deel van een omwenteling sluiten
     // twee vlakke kappen (de schets in het begin- en eindhalfvlak, met de stukken op de as).
     return vang("omwenteling",[&]{
-        std::vector<nurbs::Kromme> lok;
+        // Per stuk: de kromme in (rho, 0, z) en het middelpunt van een boog in dezelfde coördinaten.
+        struct Stuk { nurbs::Kromme c; std::optional<NP> m; double r=0; };
+        std::vector<Stuk> lok;
         double opp=0;
-        for (auto c:k) {
+        for (std::size_t i=0;i<k.size();++i) {
+            auto c=k[i];
             for (auto& q:c.p) {
                 const P r=min(cp(q),o);
                 eis(std::abs(inp(r,y))<=tol,"omwenteling: de schets ligt niet in een vlak door de as");
                 eis(inp(r,x)>=-op_de_as,"omwenteling: schets aan beide kanten van de as");
                 q={inp(r,x)<=op_de_as?0.:inp(r,x),0.,inp(r,z)};
             }
-            for (int i=0;i<16;++i) { const NP a=c(i/16.),b=c((i+1)/16.); opp+=a.x*b.z-b.x*a.z; }
-            lok.push_back(std::move(c));
+            for (int j=0;j<16;++j) { const NP a=c(j/16.),b=c((j+1)/16.); opp+=a.x*b.z-b.x*a.z; }
+            Stuk st{std::move(c),{},0};
+            if (i<middelpunten.size() && middelpunten[i] && i<s.knopen.size()) {
+                const P r=min(cp(*middelpunten[i]),o);
+                if (inp(r,y)==0) { st.m=NP{inp(r,x),0.,inp(r,z)}; st.r=std::abs(s.knopen[i].r); }
+            }
+            lok.push_back(std::move(st));
         }
         eis(std::abs(opp)>1e-12*grootte*grootte,"omwenteling: schets zonder oppervlakte");
-        if (opp<0) { std::reverse(lok.begin(),lok.end()); for (auto& c:lok) c=nurbs::keer(c); }
+        if (opp<0) { std::reverse(lok.begin(),lok.end()); for (auto& st:lok) st.c=nurbs::keer(st.c); }
         auto terug=[&](NP q){ return np(plus(o,plus(maal(x,q.x),plus(maal(y,q.y),maal(z,q.z))))); };
         const double hoek=graden*wkern::pi_d/180;
+        // Een veelvoud van 90 graden exact (nurbs::draai_kwarten): de naad na een volle omwenteling en de kappen na
+        // een halve liggen dan precies waar de invoer ze bedoelt (cos 180° = -1, niet -0,99999999999999982).
+        const int kwarten=std::fmod(graden,90.)==0?int(graden/90):0;
         nurbs::Lichaam g;
         nurbs::Lus begin,eind;
-        for (auto& c:lok) {
+        // De exacte drager van een stuk (als etiket, zoals de extrusie): een lijnstuk evenwijdig aan de as geeft een
+        // cilinder, een schuin lijnstuk een kegel, een boog met het middelpunt op de as een bol, anders een torus. De
+        // maten komen exact uit de invoer (middelpunt: schetsboog.h); zijn ze niet exact, dan blijft de lap zonder.
+        auto etiket=[&](const Stuk& st,const nurbs::Lap& l)->std::shared_ptr<nurbs::Analytisch> {
+            const auto& c=st.c;
+            auto a=std::make_shared<nurbs::Analytisch>();
+            const NP p0=c.p.front(),p1=c.p.back();
+            if (c.g==1 && c.p.size()==2) {
+                if (p0.x==p1.x) { a->soort=1; a->o=terug({0,0,p0.z}); a->z=np(z); a->r=p0.x; }
+                else {
+                    const double t=(p1.x-p0.x)/(p1.z-p0.z);
+                    a->soort=2; a->o=terug({0,0,p0.z}); a->z=np(t>0?z:maal(z,-1)); a->r=p0.x; a->k=std::abs(t);
+                    if (!(a->k>0) || !std::isfinite(a->k)) return nullptr;
+                }
+            } else if (st.m) {
+                const NP m=*st.m;
+                if (!(st.r>0)) return nullptr;
+                if (m.x==0) { a->soort=3; a->o=terug({0,0,m.z}); a->z=np(z); a->r=st.r; }
+                else if (m.x>st.r) { a->soort=4; a->o=terug({0,0,m.z}); a->z=np(z); a->k=m.x; a->r=st.r; }
+                else return nullptr; // spiltorus: geen drager in STEP
+            } else return nullptr;
+            // Richting x naar het punt van de lap in het midden, zin: de normaal van de lap tegenover de uitwendige
+            // normaal van de drager (weg van de as, het middelpunt of de middencirkel).
+            const auto J=l(.5,.5);
+            const NP n=wkern::vrij11::kruis(J.du,J.dv);
+            const NP az=a->z/wkern::vrij11::norm(a->z);
+            NP w=J.p-a->o;
+            w=w-az*wkern::vrij11::dot(w,az);
+            if (!(wkern::vrij11::norm(w)>0) || !(wkern::vrij11::norm(n)>0)) return nullptr;
+            a->x=np(x);
+            NP buiten=w;
+            if (a->soort==3) buiten=J.p-a->o;
+            else if (a->soort==4) buiten=J.p-(a->o+w*(a->k/wkern::vrij11::norm(w)));
+            else if (a->soort==2) buiten=w-az*(wkern::vrij11::norm(w)*a->k);
+            a->zin=wkern::vrij11::dot(n,buiten)>0;
+            return a;
+        };
+        for (auto& st:lok) {
+            const auto& c=st.c;
             bool op_as=true;
             for (auto& q:c.p) op_as=op_as && q.x==0;
             auto b0=c;
             for (auto& q:b0.p) q=terug(q);
             if (op_as) { begin.push_back(b0); eind.push_back(b0); continue; } // een stuk op de as veegt niets
-            auto l=nurbs::draai(c,0,hoek);
-            for (auto& rij:l.p) for (auto& q:rij) q=terug(q);
+            // Een volle omwenteling in twee halve lappen (0 - 180 en 180 - 360 graden): geen lap loopt rond zijn as, zodat
+            // geen naad twee keer in één lus staat (de rand van een vlak blijft een veelhoek in zijn kaart).
+            std::vector<nurbs::Lap> laps;
+            if (kwarten==4) { laps.push_back(nurbs::draai_kwarten(c,0,2)); laps.push_back(nurbs::draai_kwarten(c,2,2)); }
+            else laps.push_back(kwarten?nurbs::draai_kwarten(c,0,kwarten):nurbs::draai(c,0,hoek));
+            for (auto& l:laps) for (auto& rij:l.p) for (auto& q:rij) q=terug(q);
+            const auto& l=laps.front();
             auto b1=c;
-            b1.p=l.p.back();
+            b1.p=laps.back().p.back();
             b1.w.clear();
-            for (std::size_t j2=0;j2<c.p.size();++j2) b1.w.push_back(l.w.back()[j2]);
+            for (std::size_t j2=0;j2<c.p.size();++j2) b1.w.push_back(laps.back().w.back()[j2]);
             b0.p=l.p.front();
             begin.push_back(b0); eind.push_back(b1);
-            g.voeg(l);
+            // Een lijnstuk loodrecht op de as veegt een vlak vlak (schijf, ring of sector): een vlak met zijn randen,
+            // geen lap. Zo herkent een booleaanse bewerking het samenvallen met een vlak van een ander lichaam exact.
+            if (c.g==1 && c.p.size()==2 && c.p.front().z==c.p.back().z) {
+                const NP r0=c.p.front(),r1=c.p.back();
+                if (kwarten==4) {
+                    // Volle omwenteling: de buitenste cirkel (twee halve) als buitenlus, de binnenste als gat.
+                    const nurbs::Lus k0{nurbs::rand(laps[0],0),nurbs::rand(laps[1],0)};
+                    const nurbs::Lus k2{nurbs::rand(laps[1],2),nurbs::rand(laps[0],2)};
+                    const bool nul0=r0.x==0,nul1=r1.x==0;
+                    std::vector<nurbs::Lus> gaten;
+                    if (!(r0.x>r1.x?nul1:nul0)) gaten.push_back(r0.x>r1.x?k2:k0);
+                    g.vlak(r0.x>r1.x?k0:k2,gaten);
+                } else g.vlak({nurbs::rand(l,0),nurbs::rand(l,1),nurbs::rand(l,2),nurbs::rand(l,3)});
+                auto a=std::make_shared<nurbs::Analytisch>();
+                // De normaal is de as (exact uit de invoer), met de zin van de lus.
+                a->soort=0; a->o=terug({0,0,r0.z}); a->x=np(x); a->zin=true;
+                a->z=np(wkern::vrij11::dot(g.velden.back().n,np(z))>0?z:maal(z,-1));
+                g.velden.back().analytisch=a;
+                continue;
+            }
+            for (auto& lap:laps) {
+                g.voeg(lap);
+                if (auto a=etiket(st,lap)) g.velden.back().analytisch=a;
+            }
         }
         eis(!g.velden.empty(),"omwenteling: de schets ligt op de as");
         if (graden<360) {
             g.vlak(begin);
             g.vlak(nurbs::keer(eind));
+            // Bij een veelvoud van 90 graden liggen de kappen exact in de halfvlakken op 0 en op de hoek: hun drager
+            // (normaal -y in het begin, (-sin, cos) maal -1 aan het eind) is exact.
+            if (kwarten) {
+                static const int cs[4][2]={{1,0},{0,1},{-1,0},{0,-1}};
+                const P nb=maal(y,-1),ne=plus(maal(x,-cs[kwarten%4][1]),maal(y,cs[kwarten%4][0]));
+                for (int z2=0;z2<2;++z2) {
+                    auto& v=g.velden[g.velden.size()-2+std::size_t(z2)];
+                    auto a=std::make_shared<nurbs::Analytisch>();
+                    const P n=z2?ne:nb;
+                    a->soort=0; a->o=np(o); a->x=np(z); a->zin=true;
+                    a->z=np(wkern::vrij11::dot(v.n,np(n))>0?n:maal(n,-1));
+                    v.analytisch=a;
+                }
+            }
         }
         eis(gerichte_inhoud(g)>0,"omwenteling: lichaam naar binnen gericht");
         return vrij_lichaam(std::move(g));

@@ -8,7 +8,6 @@
 //     (lappen::booleaans) en afronden/afschuinen met de rollende bol (rolbal::afronden/afschuinen);
 //   - veeg langs een pad (veeg10: veeg::bouw).
 // Overgangen tussen de voorstellingen lopen via de eigen STEP-uitvoer, zoals de route "rond" doet.
-#include "../src/proces.h"
 #include "concrete_intern.h"
 #include "concrete_pariteit.h"
 #include "../src/exact_ligging.h"
@@ -17,6 +16,7 @@
 #include "../src/meting.h"
 #include "../src/model9.h"
 #include "../src/rolbal.h"
+#include "../src/schetsboog.h"
 #include "../src/step.h"
 #include "../src/stl.h"
 #include "../src/uitvoer9.h"
@@ -84,22 +84,10 @@ template<class F> auto vang(const std::string& wat,F f) -> decltype(f()) {
     catch (const std::exception& e) { throw Fout(wat+": "+e.what()); }
 }
 
-std::filesystem::path tijdelijk(const char* soort) {
-    static std::atomic<unsigned> teller{0};
-    return std::filesystem::temp_directory_path()/
-        ("concrete_"+std::to_string(proces_id())+"_"+std::to_string(++teller)+soort);
-}
-// Schrijf met f naar een tijdelijk STEP-bestand en lees het als romp terug (zoals route "rond").
-template<class F> wkern::rolbal::Romp via_step(F schrijf,bool meerdere) {
-    const auto pad=tijdelijk(".step");
-    wkern::rolbal::Romp romp;
-    try {
-        schrijf(pad.u8string());
-        romp=wkern::rolbal::lees_step(pad.u8string(),meerdere);
-    } catch (...) { std::error_code e; std::filesystem::remove(pad,e); throw; }
-    std::error_code e;
-    std::filesystem::remove(pad,e);
-    return romp;
+// De eigen STEP-uitvoer (tekst van f) als romp terug (zoals route "rond"). In het geheugen: dezelfde tekst als in
+// een bestand, dezelfde lezer, zonder tijdelijk bestand (dat was bij een project het grootste deel van de tijd).
+template<class F> wkern::rolbal::Romp via_step(F tekst,bool meerdere) {
+    return wkern::rolbal::lees_step_tekst(tekst(),meerdere);
 }
 nurbs::Lichaam naar_schil(const wkern::rolbal::Romp& romp) {
     auto delen=wkern::rolbal::delen(romp);
@@ -189,8 +177,9 @@ nurbs::Lichaam beweeg(nurbs::Lichaam g,const Beweging& b) {
     return g;
 }
 
-// Krommen van een schets in de ruimte (zelfde bogen als rolbal::extrusie).
-std::vector<nurbs::Kromme> krommen(const Schets& s) {
+// Krommen van een schets in de ruimte (zelfde bogen als rolbal::extrusie). middelpunten: per kromme het middelpunt
+// van een boog (niets bij een lijnstuk), voor de drager van een omwenteling.
+std::vector<nurbs::Kromme> krommen(const Schets& s,std::vector<std::optional<NP>>* middelpunten=nullptr) {
     const auto& kn=s.knopen;
     const std::size_t n=kn.size();
     eis(n>=2,"schets: minstens twee knopen");
@@ -206,65 +195,21 @@ std::vector<nurbs::Kromme> krommen(const Schets& s) {
         const auto& b=kn[(i+1)%n];
         const double dx=b.x-a.x,dy=b.y-a.y,L=wkern::wis::hypot(dx,dy);
         eis(L>0,"schets: twee gelijke knopen");
+        if (middelpunten) middelpunten->emplace_back();
         if (a.r==0) { uit.push_back(nurbs::lijn(plaats(a.x,a.y),plaats(b.x,b.y))); continue; }
         const double r=std::abs(a.r);
-        // h² = r² - L²/4 exact op de invoer (gehele getallen, zoals exact_ligging.h): bij een halve cirkel precies
-        // nul (het middelpunt is het midden van de koorde). In double versterkte de wortel de afronding van L van
-        // 1e-16 tot 1,5e-8 en werd een cirkel uit twee halve bogen een ovaal. Een boog korter dan zijn koorde weigert
-        // exact (vroeger aanvaard tot 1e-12).
-        double h=0;
-        {
-            const double xs[5]={a.x,a.y,b.x,b.y,r};
-            algebra::Geheel g[5];
-            // Decimale invoer (een maat uit een script of een recept): het kortste decimale getal dat terugleest
-            // als dezelfde double, als het hoogstens 15 beduidende cijfers heeft (5.1 en 3.1 geven dan precies een
-            // koorde 2). Anders de binaire waarde zelf. Eén keer, deterministisch; daarna exact.
-            std::int64_t dm[5];
-            int de[5];
-            bool decimaal=true;
-            for (int q=0;q<5 && decimaal;++q) {
-                char t[64];
-                const auto rs=std::to_chars(t,t+sizeof t,xs[q]);
-                std::string w(t,rs.ptr);
-                int ex=0;
-                if (const auto pe=w.find_first_of("eE");pe!=std::string::npos) { ex=std::stoi(w.substr(pe+1)); w=w.substr(0,pe); }
-                const bool neg=!w.empty() && w[0]=='-';
-                if (neg) w=w.substr(1);
-                if (const auto pp=w.find('.');pp!=std::string::npos) { ex-=int(w.size()-pp-1); w.erase(pp,1); }
-                while (w.size()>1 && w[0]=='0') w.erase(0,1);
-                decimaal=w.size()<=15;
-                if (decimaal) { dm[q]=std::stoll(w)*(neg?-1:1); de[q]=ex; }
-            }
-            int laag=0;
-            if (decimaal) {
-                laag=de[0];
-                for (int q=1;q<5;++q) laag=std::min(laag,de[q]);
-                for (int q=0;q<5;++q) {
-                    g[q]=algebra::Geheel(dm[q]);
-                    for (int z=laag;z<de[q];++z) g[q]=g[q]*algebra::Geheel(10);
-                }
-            } else {
-                std::int64_t m[5];
-                int e[5];
-                bool eerste=true;
-                for (int q=0;q<5;++q) {
-                    wkern::exact::detail::splits(xs[q],m[q],e[q]);
-                    if (m[q] && (eerste || e[q]<laag)) { laag=e[q]; eerste=false; }
-                }
-                for (int q=0;q<5;++q) g[q]=m[q]?algebra::Geheel(m[q]).schuif(std::size_t(e[q]-laag)):algebra::Geheel(0);
-            }
-            const algebra::Geheel ex=g[2]-g[0],ey=g[3]-g[1];
-            const algebra::Geheel D=algebra::Geheel(4)*g[4]*g[4]-(ex*ex+ey*ey);
-            eis(D.teken()>=0,"schets: boog korter dan zijn koorde");
-            if (D.teken()>0) {
-                const double d=D.benadering();
-                h=std::sqrt(decimaal?d*std::pow(10.,2*laag):std::ldexp(d,2*laag))/2;
-            }
-        }
+        // Het middelpunt exact op de invoer (src/schetsboog.h): D = 4 r² - L² met gehele getallen, bij een halve
+        // cirkel precies nul (het middelpunt is het midden van de koorde), en een rationaal middelpunt als de dichtste
+        // double. In double versterkte de wortel de afronding van L van 1e-16 tot 1,5e-8 en werd een cirkel uit twee
+        // halve bogen een ovaal; een kwart cirkel kreeg een middelpunt 9e-16 naast het bedoelde. Een boog korter dan
+        // zijn koorde weigert exact (vroeger aanvaard tot 1e-12).
         const double links=(a.r>0)!=a.groot?1:-1;
-        const double mx=(a.x+b.x)/2-dy/L*h*links,my=(a.y+b.y)/2+dx/L*h*links;
+        const auto m=wkern::schetsboog::middelpunt(a.x,a.y,b.x,b.y,r,links);
+        eis(!m.korter,"schets: boog korter dan zijn koorde");
+        const double mx=m.mx,my=m.my;
+        if (middelpunten) middelpunten->back()=plaats(mx,my);
         const NP as=wkern::vrij11::kruis(u,v)*(a.r>0?1.:-1.);
-        auto k=wkern::rolbal::boog(plaats(mx,my),as,plaats(a.x,a.y),plaats(b.x,b.y));
+        auto k=wkern::rolbal::schetsboog(plaats(mx,my),as,plaats(a.x,a.y),plaats(b.x,b.y));
         k.p.front()=plaats(a.x,a.y); k.p.back()=plaats(b.x,b.y);
         uit.push_back(k);
     }
@@ -359,9 +304,16 @@ Lichaam booleaans(const Lichaam& a,const Lichaam& b,const char* soort,char teken
         // Losse delen en holten mogen (een vereniging van losse lichamen, een verschil dat splitst).
         wkern::lappen::Opties o;
         o.delen=true;
+        bool op_b=false;
+        o.op_b=&op_b;
         auto g=wkern::lappen::booleaans(schil_van(x),schil_van(y),teken,o);
+        // Bij een verschil: elk vlak van A ligt (exact) op de rand van B en valt weg: A is een deel van B.
+        if (g.velden.empty() && teken=='-' && op_b) return Lichaam();
         // Houdt de algemene B-rep niets over, dan is dat niet bewezen: een gemiste snijlijn geeft ook niets (een
         // doorsnede van twee cilinders die elkaar wel snijden, gaf zo stil 0). Alleen de exacte kern beslist leeg.
+        // Wel bewezen: bij een doorsnede een vlak dat beide lichamen scheidt (exact, lappen::gescheiden): ze raken
+        // elkaar hoogstens (een kubus op een hoekpunt op een blok, kruisende staven die elkaar raken).
+        if (g.velden.empty() && teken=='*' && wkern::lappen::gescheiden(schil_van(x),schil_van(y))) return Lichaam();
         if (g.velden.empty()) throw Fout(std::string(wat)+": leeg lichaam in de algemene B-rep (niet bewezen leeg)");
         Lichaam r(vrij(pariteit::pak_samen(g,wat)));
         // Vangnet tegen een stil foute uitkomst: de inhoud van de uitkomst moet bij die van de operanden passen
@@ -427,7 +379,7 @@ Lichaam randbewerking(const Lichaam& l,const std::vector<int>& ribben,double maa
         catch (const std::exception& e) { reden=e.what(); }
     }
     try {
-        auto romp=via_step([&](const std::string& p){ wkern::schrijf_step(g,p); },false);
+        auto romp=via_step([&]{ return wkern::step_tekst(g); },false);
         std::vector<wkern::rolbal::Keuze> k;
         for (int r:ribben) {
             const NP m=g.ribben[r].kromme(.5);
@@ -474,6 +426,10 @@ void net_massa(const wkern::Net& net,double schaal,Massa& m) {
 } // namespace
 
 std::vector<nurbs::Kromme> pariteit::schets_krommen(const Schets& s) { return krommen(s); }
+std::vector<nurbs::Kromme> pariteit::schets_krommen(const Schets& s,std::vector<std::optional<NP>>& middelpunten) {
+    middelpunten.clear();
+    return krommen(s,&middelpunten);
+}
 std::shared_ptr<Toestand> pariteit::exact_recept(std::vector<ExactOp> ops) { return exact(std::move(ops)); }
 
 std::string ExactOp::json() const {
@@ -499,10 +455,10 @@ std::string ExactOp::json() const {
 const nurbs::Lichaam& schil_van(const Toestand& t) {
     if (!t.schil) {
         auto romp=vang("omzetting naar de algemene B-rep",[&]{
-            return via_step([&](const std::string& p) {
-                if (t.brep) wkern::schrijf_step(*t.brep,p);
-                else if (t.model) wkern::bew::step(wkern::bew::Huid(*t.model),p);
-                else throw Fout("leeg lichaam");
+            return via_step([&]() -> std::string {
+                if (t.brep) return wkern::step_tekst(*t.brep);
+                if (t.model) return wkern::bew::step_tekst(wkern::bew::Huid(*t.model));
+                throw Fout("leeg lichaam");
             },true);
         });
         t.schil=std::make_shared<const nurbs::Lichaam>(vang("omzetting naar de algemene B-rep",[&]{ return naar_schil(romp); }));
@@ -794,6 +750,8 @@ P Lichaam::midden_van_ribbe(int r) const {
 }
 
 Massa Lichaam::massa() const {
+    // Het lege lichaam (een bewezen lege uitkomst, zie booleaans): inhoud en oppervlakte 0, exact.
+    if (!t_) return Massa{};
     const auto& t=vol(t_,"massa");
     if (t.massa) return *t.massa;
     Massa m;

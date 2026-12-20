@@ -111,13 +111,14 @@ inline bool bollen_raken(const double m1[3],double r1,const double m2[3],double 
     if (!dd.teken()) return false;
     return !(dd-detail::kw(g[3]+g[7])).teken() || !(dd-detail::kw(g[3]-g[7])).teken();
 }
-// Bol en cilinder: afstand van het middelpunt tot de as rc + rs (buiten), of rc - rs met rs < rc (binnen).
+// Bol en cilinder: afstand van het middelpunt tot de as rc + rs (buiten), of rc - rs met rs <= rc (binnen; bij
+// rs = rc ligt het middelpunt op de as en raakt de bol de mantel langs een grote cirkel).
 inline bool bol_raakt_cilinder(const double m[3],double rs,const double o[3],const double z[3],double rc) {
     const auto g=detail::geheel<11>({m[0],m[1],m[2],rs,o[0],o[1],o[2],z[0],z[1],z[2],rc});
     const algebra::Geheel w[3]={g[0]-g[4],g[1]-g[5],g[2]-g[6]},zz[3]={g[7],g[8],g[9]};
     const auto d=detail::kruis_kw(w,zz),n=detail::kw3(zz);
     if (!(d-detail::kw(g[10]+g[3])*n).teken()) return true;
-    return vergelijk(g[3],g[10])<0 && !(d-detail::kw(g[10]-g[3])*n).teken();
+    return vergelijk(g[3],g[10])<=0 && !(d-detail::kw(g[10]-g[3])*n).teken();
 }
 // Twee cilinders: evenwijdige assen op afstand r1 + r2 of |r1 - r2| (niet dezelfde cilinder), of kruisende
 // assen op afstand r1 + r2 (raken in één punt).
@@ -134,6 +135,46 @@ inline bool cilinders_raken(const double o1[3],const double z1[3],double r1,cons
     const algebra::Geheel t=m[0]*w[0]+m[1]*w[1]+m[2]*w[2];
     return !(t*t-detail::kw(g[6]+g[13])*detail::kw3(m)).teken();
 }
+// De rechte door a en b raakt de bol (middelpunt m, straal r): haar afstand tot m is precies r, |d x (m - a)|² =
+// r² |d|² met d = b - a (a != b). Ze raakt de bol dan in één punt, de voet van de loodlijn uit m.
+inline bool lijn_raakt_bol(const double a[3],const double b[3],const double m[3],double r) {
+    const auto g=detail::geheel<10>({a[0],a[1],a[2],b[0],b[1],b[2],m[0],m[1],m[2],r});
+    const algebra::Geheel d[3]={g[3]-g[0],g[4]-g[1],g[5]-g[2]},w[3]={g[6]-g[0],g[7]-g[1],g[8]-g[2]};
+    const auto dd=detail::kw3(d);
+    return dd.teken() && !(detail::kruis_kw(d,w)-detail::kw(g[9])*dd).teken();
+}
+// De rechte door a en b raakt de cilinder (as o + t z, straal r) in één punt: ze is niet evenwijdig aan de as en
+// haar afstand tot de as is precies r, ((d x z).(a - o))² = r² |d x z|² met d = b - a.
+inline bool lijn_raakt_cilinder(const double a[3],const double b[3],const double o[3],const double z[3],double r) {
+    const auto g=detail::geheel<13>({a[0],a[1],a[2],b[0],b[1],b[2],o[0],o[1],o[2],z[0],z[1],z[2],r});
+    const algebra::Geheel d[3]={g[3]-g[0],g[4]-g[1],g[5]-g[2]},zz[3]={g[9],g[10],g[11]};
+    const algebra::Geheel n[3]={d[1]*zz[2]-d[2]*zz[1],d[2]*zz[0]-d[0]*zz[2],d[0]*zz[1]-d[1]*zz[0]};
+    const auto nn=detail::kw3(n);
+    if (!nn.teken()) return false;
+    const algebra::Geheel t=n[0]*(g[0]-g[6])+n[1]*(g[1]-g[7])+n[2]*(g[2]-g[8]);
+    return !(t*t-detail::kw(g[12])*nn).teken();
+}
+// Teken van ((b - a) x (c - a)) . ((q1 - q0) x (q2 - q1)): de draaizin van de veelhoek q0 q1 q2 om de normaal van het
+// vlak door a, b en c (1 tegen de klok in, -1 met de klok mee, 0 op één rechte of het vlak ontaard).
+inline int draaizin(const double a[3],const double b[3],const double c[3],const double q0[3],const double q1[3],
+                    const double q2[3]) {
+    const auto g=detail::geheel<18>({a[0],a[1],a[2],b[0],b[1],b[2],c[0],c[1],c[2],q0[0],q0[1],q0[2],q1[0],q1[1],q1[2],
+                                     q2[0],q2[1],q2[2]});
+    const algebra::Geheel u[3]={g[3]-g[0],g[4]-g[1],g[5]-g[2]},v[3]={g[6]-g[0],g[7]-g[1],g[8]-g[2]};
+    const algebra::Geheel s[3]={g[12]-g[9],g[13]-g[10],g[14]-g[11]},t[3]={g[15]-g[12],g[16]-g[13],g[17]-g[14]};
+    const algebra::Geheel n[3]={u[1]*v[2]-u[2]*v[1],u[2]*v[0]-u[0]*v[2],u[0]*v[1]-u[1]*v[0]};
+    const algebra::Geheel m[3]={s[1]*t[2]-s[2]*t[1],s[2]*t[0]-s[0]*t[2],s[0]*t[1]-s[1]*t[0]};
+    return (n[0]*m[0]+n[1]*m[1]+n[2]*m[2]).teken();
+}
+// De tak van een spiltorus (middelpunt o, grote straal R > 0, buisstraal r) waar het punt p het dichtst bij ligt: het
+// teken van S = |p - o|² + R² - r². Op de buitenste tak ((rho - R)² + h² = r²) is S = 2 R rho > 0, op de binnenste
+// ((rho + R)² + h² = r²) is S = -2 R rho < 0; dichter bij de ene dan de andere tak betekent hetzelfde teken
+// (|S - 2 R rho| < |S + 2 R rho| precies als S rho > 0). 0: op de as of in een zelfsnijpunt, onbeslist.
+inline int torus_tak(const double p[3],const double o[3],double R,double r) {
+    const auto g=detail::geheel<8>({p[0],p[1],p[2],o[0],o[1],o[2],R,r});
+    const algebra::Geheel d[3]={g[0]-g[3],g[1]-g[4],g[2]-g[5]};
+    return (detail::kw3(d)+detail::kw(g[6])-detail::kw(g[7])).teken();
+}
 // Torus en cilinder met dezelfde as: rc = R - r (in het gat) of R + r (eromheen).
 inline bool torus_raakt_cilinder(const double o[3],const double z[3],double R,double r,const double oc[3],
                                  const double zc[3],double rc) {
@@ -141,6 +182,27 @@ inline bool torus_raakt_cilinder(const double o[3],const double z[3],double R,do
     const algebra::Geheel a[3]={g[3],g[4],g[5]},b[3]={g[11],g[12],g[13]},w[3]={g[8]-g[0],g[9]-g[1],g[10]-g[2]};
     if (detail::kruis_kw(a,b).teken() || detail::kruis_kw(w,a).teken()) return false;
     return !(g[14]-g[6]+g[7]).teken() || !(g[14]-g[6]-g[7]).teken();
+}
+// Torus en cilinder met dezelfde as en rc = R: ze snijden elkaar langs de twee cirkels op hoogte -r en r van het
+// middelpunt van de torus (de boven- en ondercirkel van de buis).
+inline bool torus_cilinder_middencirkel(const double o[3],const double z[3],double R,const double oc[3],const double zc[3],
+                                        double rc) {
+    const auto g=detail::geheel<14>({o[0],o[1],o[2],z[0],z[1],z[2],R,oc[0],oc[1],oc[2],zc[0],zc[1],zc[2],rc});
+    const algebra::Geheel a[3]={g[3],g[4],g[5]},b[3]={g[10],g[11],g[12]},w[3]={g[7]-g[0],g[8]-g[1],g[9]-g[2]};
+    if (detail::kruis_kw(a,b).teken() || detail::kruis_kw(w,a).teken()) return false;
+    return !(g[13]-g[6]).teken();
+}
+// Teken van de hoogte van p langs de as (o, z) min h: dot(p - o, z) - h |z|.
+inline int hoogte_min(const double p[3],const double o[3],const double z[3],double h) {
+    const auto g=detail::geheel<10>({p[0],p[1],p[2],o[0],o[1],o[2],z[0],z[1],z[2],h});
+    const algebra::Geheel w[3]={g[0]-g[3],g[1]-g[4],g[2]-g[5]},zz[3]={g[6],g[7],g[8]};
+    const auto t=w[0]*zz[0]+w[1]*zz[1]+w[2]*zz[2];
+    const int st=t.teken(),sh=g[9].teken();
+    if (st!=sh) return st>sh?1:-1;
+    if (st==0) return 0;
+    // Zelfde teken: vergelijk t^2 met h^2 |z|^2.
+    const int s=(detail::kw(t)-detail::kw(g[9])*detail::kw3(zz)).teken();
+    return st>0?s:-s;
 }
 // Torus en bol met het middelpunt op de as: rs = D - r of D + r, met D de afstand tot de middencirkel.
 inline bool torus_raakt_bol(const double o[3],const double z[3],double R,double r,const double m[3],double rs) {

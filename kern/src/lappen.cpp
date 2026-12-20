@@ -211,6 +211,31 @@ bool assen_exact(const Analytisch& a) {
     for (double c:{a.x.x,a.x.y,a.x.z,a.z.x,a.z.y,a.z.z}) if (c!=0 && c!=1 && c!=-1) return false;
     return true;
 }
+// Twee analytische dragers die hetzelfde oppervlak zijn (exact, gehele getallen; de voorstelling mag verschillen: een
+// ander punt op de as, de as omgekeerd, een andere x-richting). Cilinder: gelijke straal, de assen op één lijn; bol:
+// zelfde middelpunt en straal; torus: zelfde middelpunt, evenwijdige assen, gelijke stralen; kegel: alleen dezelfde
+// voorstelling (top en tophoek liggen niet exact in de gegevens).
+bool zelfde_oppervlak(const Analytisch& a,const Analytisch& b) {
+    if (a.soort!=b.soort || a.r!=b.r) return false;
+    const double za[3]={a.z.x,a.z.y,a.z.z},zb[3]={b.z.x,b.z.y,b.z.z};
+    switch (a.soort) {
+    case 1: {
+        if (!exact::evenwijdig(za,zb)) return false;
+        // o_b - o_a evenwijdig aan de as, exact op de coördinaten (het verschil zelf zou afronden).
+        const auto g=exact::detail::geheel<9>({a.o.x,a.o.y,a.o.z,b.o.x,b.o.y,b.o.z,za[0],za[1],za[2]});
+        const algebra::Geheel d[3]={g[3]-g[0],g[4]-g[1],g[5]-g[2]},z[3]={g[6],g[7],g[8]};
+        return !exact::detail::kruis_kw(d,z).teken();
+    }
+    case 3: return a.o==b.o;
+    case 4: return a.o==b.o && a.k==b.k && exact::evenwijdig(za,zb);
+    case 2: return a.o==b.o && a.z==b.z && a.k==b.k;
+    default: return false;
+    }
+}
+// Dezelfde lap (graden, knopen, polen en gewichten precies gelijk).
+bool zelfde_lap(const Lap& a,const Lap& b) {
+    return a.gu==b.gu && a.gv==b.gv && a.ku==b.ku && a.kv==b.kv && a.p==b.p && a.w==b.w;
+}
 // Bernstein-basis met afgeleide, ook buiten [0,1]: een Bézierlap loopt als veelterm door.
 void bernstein(int g,double t,double* b,double* d) {
     double c[16];
@@ -292,6 +317,29 @@ double projecteer(const Opp& o,P p,double& u,double& v) {
         }
     }
     return norm(p-o(u,v).p);
+}
+
+// Projectie met een tweede kans: liep Newton vanaf het dichtste roosterpunt weg (bij een ontaarde zijde van de lap, een
+// pool, is de eerste parameter daar onbepaald en de stap onbegrensd) of landde ze buiten de lap, dan opnieuw vanaf de
+// acht dichtste roosterpunten; de kleinste afstand blijft (bij gelijke afstand een punt binnen de lap). Deterministisch;
+// een geslaagde eerste projectie blijft ongewijzigd.
+double projecteer_zeker(const Opp& o,P p,double& u,double& v) {
+    startpunt(o,p,u,v);
+    double d=projecteer(o,p,u,v);
+    if (o.vlak) return d;
+    auto binnen=[](double a,double b){ return a>=-1e-9 && a<=1+1e-9 && b>=-1e-9 && b<=1+1e-9; };
+    const double klein=1e-12*(1+norm(p));
+    if (d<=klein && binnen(u,v)) return d;
+    std::vector<std::pair<double,int>> rij;
+    for (int i=0;i<=12;++i) for (int j=0;j<=12;++j) rij.push_back({norm(o.rooster[std::size_t(i*13+j)]-p),i*13+j});
+    std::stable_sort(rij.begin(),rij.end(),[](auto& a,auto& b){ return a.first<b.first; });
+    for (std::size_t k=0;k<8 && k<rij.size();++k) {
+        double a=(rij[k].second/13)/12.,b=(rij[k].second%13)/12.;
+        const double e=projecteer(o,p,a,b);
+        const bool beter=e<d-klein || (e<=d+klein && binnen(a,b) && !binnen(u,v));
+        if (beter) { d=e; u=a; v=b; }
+    }
+    return d;
 }
 
 bool los3(const P& a,const P& b,const P& c,const P& r,P& x) {
@@ -407,6 +455,8 @@ struct Vl {
     // Ligt q (kaartcoördinaten) in het vlak, of binnen tol van zijn rand? Getoetst tegen de echte randkrommen,
     // niet tegen de veelhoek van hun monsters: zie binnen_q.
     bool binnen_q(Q2 q,double tol) const;
+    // Ligt q binnen tol van de echte rand (met de lenzen van binnen_q)?
+    bool op_rand_q(Q2 q,double tol) const;
     // De randen in de parameterkaart en de dozen van de stukken van de drager: pas gemaakt als ze
     // nodig zijn (een vlak ver van het andere lichaam krijgt ze nooit).
     const std::vector<std::vector<Q2>>& poly() const;
@@ -591,6 +641,31 @@ bool Vl::binnen_q(Q2 q,double tol) const {
         }
     }
     return binnen;
+}
+
+bool Vl::op_rand_q(Q2 q,double tol) const {
+    const auto& p=poly();
+    if (!index_) index_=std::make_shared<const Veelhoekindex>(p);
+    const double klein=1e-13*(o.vlak?maat:1.);
+    int budget=256;
+    for (std::size_t li=0;li<p.size();++li) {
+        auto& l=p[li];
+        const std::size_t n=l.size();
+        for (std::size_t i=0;i<n;++i) {
+            const Q2 a=l[i],b=l[(i+1)%n];
+            const double d=afstand_zijde(q,a,b);
+            if (d<=tol) return true;
+            if (d>tol+langst_[li]) continue;
+            const Lens& L=lens(li,i);
+            if (L.dev>klein && L.dev<=wis::hypot(b[0]-a[0],b[1]-a[1]) && d<=1.5*L.dev+tol+klein) {
+                const auto& h=hoek_[li][i];
+                const auto [kruis,afstand]=verfijn(g->ribben[h.rib].kromme,h.t,t_eind(li,i),a,b,&L.m,q,tol,klein,0,budget);
+                (void)kruis;
+                if (afstand<=tol) return true;
+            }
+        }
+    }
+    return false;
 }
 
 // Een B-splinelap met de knopen tu en tv erbij (in homogene coördinaten, de vorm blijft).
@@ -831,8 +906,18 @@ std::vector<std::pair<double,double>> kruisingen(const Kromme& k1,const Kromme& 
         }
         if (t1<-1e-12 || t1>1+1e-12 || t2<-1e-12 || t2>1+1e-12) return;
         t1=std::clamp(t1,0.,1.); t2=std::clamp(t2,0.,1.);
-        if (norm(k1(t1)-k2(t2))<=tol) neem(t1,t2);
+        if (!(norm(k1(t1)-k2(t2))<=tol)) return;
+        // Binnen een samenvallend stuk (twee bogen op dezelfde cirkel, de gedeelde rand van samenvallende vlakken: k1
+        // ligt aan beide kanten van t1 op k2) is er geen kruising; de monsters kruisen elkaar daar overal. De einden
+        // van zo'n stuk zijn eindpunten van een van beide krommen (hieronder, eerst).
+        const double h=.5/n1;
+        if (op_kromme(k2,k1(std::max(0.,t1-h)),tol) && op_kromme(k2,k1(std::min(1.,t1+h)),tol)) return;
+        neem(t1,t2);
     };
+    for (int e=0;e<2;++e) {
+        if (auto t=op_kromme(k2,k1(e),tol)) neem(e,*t);
+        if (auto t=op_kromme(k1,k2(e),tol)) neem(*t,e);
+    }
     for (int i=0;i<n1;++i) for (int j=0;j<n2;++j) {
         const Q2 p=m1[i],r={m1[i+1][0]-p[0],m1[i+1][1]-p[1]},q=m2[j],s={m2[j+1][0]-q[0],m2[j+1][1]-q[1]};
         const double d=r[0]*s[1]-r[1]*s[0];
@@ -841,9 +926,56 @@ std::vector<std::pair<double,double>> kruisingen(const Kromme& k1,const Kromme& 
         const double u=(w0*s[1]-w1*s[0])/d,v=(w0*r[1]-w1*r[0])/d;
         if (u>-.25 && u<1.25 && v>-.25 && v<1.25) newton((i+std::clamp(u,0.,1.))/n1,(j+std::clamp(v,0.,1.))/n2);
     }
+    return uit;
+}
+
+// Kruisingen van twee krommen op hetzelfde oppervlak (de drager van f): bemonsterd in de kaart van f, daarna Newton
+// in de ruimte op beide parameters (kleinste kwadraten; de krommen liggen op één oppervlak en kruisen elkaar dwars),
+// en de eindpunten van de ene op de andere (eerst: die zijn exact). Binnen een samenvallend stuk geen punten.
+std::vector<std::pair<double,double>> kruisingen_op(const Vl& f,const Kromme& k1,const Kromme& k2,double tol,bool samenvallend) {
+    const int n1=std::max(64,32*vakken(k1)),n2=std::max(64,32*vakken(k2));
+    const auto m1=volg(f,k1,n1,false),m2=volg(f,k2,n2,false);
+    std::vector<std::pair<double,double>> uit;
+    auto neem=[&](double t1,double t2) {
+        for (auto& x:uit) if (norm(k1(x.first)-k1(t1))<=tol) return;
+        uit.push_back({t1,t2});
+    };
+    auto newton=[&](double t1,double t2) {
+        for (int it=0;it<60;++it) {
+            auto [p1,d1]=k1.raak(std::clamp(t1,0.,1.));
+            auto [p2,d2]=k2.raak(std::clamp(t2,0.,1.));
+            const P F=p1-p2;
+            const double a11=dot(d1,d1),a12=-dot(d1,d2),a22=dot(d2,d2),det=a11*a22-a12*a12;
+            if (!(std::abs(det)>1e-300)) return;
+            const double b1=-dot(d1,F),b2=dot(d2,F);
+            const double o1=t1,o2=t2;
+            t1+=(b1*a22-a12*b2)/det; t2+=(a11*b2-a12*b1)/det;
+            if (!(t1>-.5 && t1<1.5 && t2>-.5 && t2<1.5)) return;
+            if (t1==o1 && t2==o2) break;
+        }
+        if (t1<-1e-12 || t1>1+1e-12 || t2<-1e-12 || t2>1+1e-12) return;
+        t1=std::clamp(t1,0.,1.); t2=std::clamp(t2,0.,1.);
+        if (!(norm(k1(t1)-k2(t2))<=tol)) return;
+        // Binnen een samenvallend stuk (de gedeelde rand van twee partners op een cilinder: k1 ligt aan beide kanten
+        // van t1 op k2) is er geen kruising; de monsters van beide krommen kruisen elkaar daar overal. De einden van
+        // zo'n stuk zijn eindpunten van een van beide krommen (hierboven). Alleen op een cilinder (samenvallend): op
+        // een bol bleek het de indeling van samenvallende bollen te breken (ontaarding c22).
+        const double h=.5/n1;
+        if (samenvallend && op_kromme(k2,k1(std::max(0.,t1-h)),tol) && op_kromme(k2,k1(std::min(1.,t1+h)),tol)) return;
+        neem(t1,t2);
+    };
     for (int e=0;e<2;++e) {
         if (auto t=op_kromme(k2,k1(e),tol)) neem(e,*t);
         if (auto t=op_kromme(k1,k2(e),tol)) neem(*t,e);
+    }
+    for (int i=0;i<n1;++i) for (int j=0;j<n2;++j) {
+        const Q2 p=m1[std::size_t(i)],r={m1[std::size_t(i+1)][0]-p[0],m1[std::size_t(i+1)][1]-p[1]};
+        const Q2 q=m2[std::size_t(j)],s={m2[std::size_t(j+1)][0]-q[0],m2[std::size_t(j+1)][1]-q[1]};
+        const double d=r[0]*s[1]-r[1]*s[0];
+        if (!(std::abs(d)>1e-300)) continue;
+        const double w0=q[0]-p[0],w1=q[1]-p[1];
+        const double u=(w0*s[1]-w1*s[0])/d,v=(w0*r[1]-w1*r[0])/d;
+        if (u>-.25 && u<1.25 && v>-.25 && v<1.25) newton((i+std::clamp(u,0.,1.))/n1,(j+std::clamp(v,0.,1.))/n2);
     }
     return uit;
 }
@@ -1174,6 +1306,98 @@ Lichaam naai_lappen(const std::vector<Lap>& laps) {
 
 Lichaam booleaans(const Lichaam& A,const Lichaam& B,char soort) { return booleaans(A,B,soort,Opties{}); }
 
+// Een lap van graad 1 x 1 waarvan de vier polen exact in één vlak liggen (positieve gewichten) is een stuk van dat vlak:
+// een vlak van OCCT na nurbsconvert, de zijde van een extrusie langs een rechte. Liggen ook alle polen van zijn randen
+// exact in dat vlak (orient3d), dan wordt het een vlak vlak met dezelfde randen: samenvallen beslist de bewerking dan
+// exact (drie hoekpunten in het vlak van het andere), in plaats van te weigeren omdat één van beide een lap is. Geen
+// benadering: dezelfde punten, alleen de drager is het vlak zelf. Alleen een lap die (voorselectie in doubles, zoals bij
+// het samenvallen: evenwijdig tot op 1e-12, tot op 1e-9 van de maat in elkaars vlak, de dozen raken) met een vlak vlak
+// of een vlakke lap van het andere lichaam kan samenvallen: elders blijft de lap een lap (als vlak vlak gaf een snede
+// vlak naast een hoek van een extrusie een andere uitkomst, DE d_snijvlak_FOUT_03). Niets veranderd: niets.
+std::optional<Lichaam> vlakke_lappen(const Lichaam& g,const Lichaam& ander,double schaal,std::vector<char>& omgezet) {
+    omgezet.assign(g.velden.size(),0);
+    // De vlakke vlakken en vlakke lappen van het andere lichaam: normaal, punt en doos.
+    struct Vlak { P n,c,lo,hi; };
+    std::vector<Vlak> vlakken;
+    for (auto& w:ander.velden) {
+        Vlak x;
+        if (!w.lap.gu && !w.straal) { x.n=w.n; x.c=w.c; }
+        else if (w.lap.gu==1 && w.lap.gv==1 && w.lap.p.size()==2 && w.lap.p[0].size()==2) {
+            const P k=kruis(w.lap.p[1][0]-w.lap.p[0][0],w.lap.p[0][1]-w.lap.p[0][0]);
+            if (!(norm(k)>0)) continue;
+            x.n=k/norm(k); x.c=w.lap.p[0][0];
+        } else continue;
+        if (!(norm(x.n)>0)) continue;
+        x.n=x.n/norm(x.n);
+        x.lo={1e300,1e300,1e300}; x.hi=x.lo*-1.;
+        for (auto& l:w.lussen) for (int id:l) for (P q:ander.ribben[std::size_t(std::abs(id)-1)].kromme.p) {
+            x.lo={std::min(x.lo.x,q.x),std::min(x.lo.y,q.y),std::min(x.lo.z,q.z)};
+            x.hi={std::max(x.hi.x,q.x),std::max(x.hi.y,q.y),std::max(x.hi.z,q.z)};
+        }
+        vlakken.push_back(x);
+    }
+    std::optional<Lichaam> uit;
+    for (std::size_t i=0;i<g.velden.size();++i) {
+        const Veld& v=g.velden[i];
+        const Lap& l=v.lap;
+        if (l.gu!=1 || l.gv!=1 || l.p.size()!=2 || l.p[0].size()!=2 || l.p[1].size()!=2 || v.straal) continue;
+        bool pos=true;
+        for (auto& rij:l.w) for (double w:rij) pos=pos && w>0;
+        if (!pos) continue;
+        auto arr=[](P x){ return std::array<double,3>{x.x,x.y,x.z}; };
+        const auto a=arr(l.p[0][0]),b=arr(l.p[1][0]),c=arr(l.p[0][1]);
+        // Drie polen niet op één rechte: een punt ernaast ligt niet in hun 'vlak'.
+        bool ontaard=true;
+        for (P e:{P{1,0,0},P{0,1,0},P{0,0,1}}) {
+            const auto d=arr(l.p[0][0]+e);
+            ontaard=ontaard && exact::orient3d(a.data(),b.data(),c.data(),d.data())==0;
+        }
+        if (ontaard) continue;
+        bool in=true;
+        auto toets=[&](P x) { const auto q=arr(x); in=in && exact::orient3d(a.data(),b.data(),c.data(),q.data())==0; };
+        toets(l.p[1][1]);
+        for (auto& lus:v.lussen) for (int id:lus) for (P x:g.ribben[std::size_t(std::abs(id)-1)].kromme.p) toets(x);
+        if (!in) continue;
+        {
+            P k=kruis(l.p[1][0]-l.p[0][0],l.p[0][1]-l.p[0][0]);
+            k=k/norm(k);
+            P lo{1e300,1e300,1e300},hi=lo*-1.;
+            for (auto& lus:v.lussen) for (int id:lus) for (P q:g.ribben[std::size_t(std::abs(id)-1)].kromme.p) {
+                lo={std::min(lo.x,q.x),std::min(lo.y,q.y),std::min(lo.z,q.z)};
+                hi={std::max(hi.x,q.x),std::max(hi.y,q.y),std::max(hi.z,q.z)};
+            }
+            const double m=1e-9*schaal;
+            bool kan=false;
+            for (auto& x:vlakken)
+                kan=kan || (std::abs(std::abs(dot(k,x.n))-1)<=1e-12 && std::abs(dot(x.n,l.p[0][0]-x.c))<=m &&
+                            lo.x<=x.hi.x+m && x.lo.x<=hi.x+m && lo.y<=x.hi.y+m && x.lo.y<=hi.y+m && lo.z<=x.hi.z+m && x.lo.z<=hi.z+m);
+            if (!kan) continue;
+        }
+        // De normaal uit de buitenlus (tegen de klok in gezien van buiten, zoals Lichaam::vlak).
+        P n{};
+        const P o=g.ribben[std::size_t(std::abs(v.lussen.front().front())-1)].kromme.p.front();
+        for (int id:v.lussen.front()) {
+            const Kromme k=id>0?g.ribben[std::size_t(id-1)].kromme:keer(g.ribben[std::size_t(-id-1)].kromme);
+            P vorig=k.p.front()-o;
+            for (int j=1;j<=16;++j) { const P q=k(j/16.)-o; n=n+kruis(vorig,q); vorig=q; }
+        }
+        if (!(norm(n)>0)) continue;
+        if (!uit) uit=g;
+        omgezet[i]=1;
+        Veld& w=uit->velden[i];
+        w.lap=Lap{}; w.om=false; w.volledig=false; w.zijde={};
+        w.c=l.p[0][0]; w.n=n/norm(n);
+        if (!w.analytisch) {
+            auto x=std::make_shared<Analytisch>();
+            x->soort=0; x->o=w.c; x->z=w.n;
+            const P r=l.p[1][0]-l.p[0][0];
+            x->x=(r-w.n*dot(r,w.n))/norm(r-w.n*dot(r,w.n));
+            w.analytisch=x;
+        }
+    }
+    return uit;
+}
+
 Lichaam booleaans(const Lichaam& A0,const Lichaam& B0,char soort,const Opties& opties) {
     eis(soort=='+' || soort=='-' || soort=='*',"onbekende booleaanse bewerking");
     const bool spoor=omgeving_gezet("WKERN_ROND_SPOOR"),tijd=omgeving_gezet("WKERN_KLOK");
@@ -1186,6 +1410,7 @@ Lichaam booleaans(const Lichaam& A0,const Lichaam& B0,char soort,const Opties& o
     // Naden van omwentelingsdragers (een keuze van de kern) die bijna in een vlak van het andere lichaam liggen,
     // eerst verleggen (lappen_naden.cpp): de snijlijn zou anders langs een rand lopen.
     std::optional<Lichaam> A1,B1;
+    std::vector<char> omgezet[2];  // per vlak: een vlakke lap die hier een vlak vlak werd (vlakke_lappen)
     {
         P lo{1e300,1e300,1e300},hi=lo*-1.;
         for (const Lichaam* g:{&A0,&B0}) for (auto& r:g->ribben) for (P p:r.kromme.p) {
@@ -1198,6 +1423,18 @@ Lichaam booleaans(const Lichaam& A0,const Lichaam& B0,char soort,const Opties& o
         if (!opties.open_b) B1=als_lappen(B0);
         if (opties.vlakken_a.empty()) if (auto x=verleg_naden(A1?*A1:A0,B1?*B1:B0,s)) A1=std::move(x);
         if (!opties.open_b) if (auto x=verleg_naden(B1?*B1:B0,A1?*A1:A0,s)) B1=std::move(x);
+        // Vlakke lappen van graad 1 x 1 als vlak vlak (exact in hun vlak), waar ze met een vlak van de ander kunnen samenvallen
+        // (na het verleggen van naden: de nummers van de vlakken blijven dan die van omgezet).
+        {
+            const Lichaam& a0=A1?*A1:A0;
+            const Lichaam& b0=B1?*B1:B0;
+            auto a2=opties.vlakken_a.empty()?vlakke_lappen(a0,b0,s,omgezet[0]):std::nullopt;
+            auto b2=vlakke_lappen(b0,a0,s,omgezet[1]);
+            if (!a2) omgezet[0].clear();
+            if (!b2) omgezet[1].clear();
+            if (a2) A1=std::move(a2);
+            if (b2) B1=std::move(b2);
+        }
     }
     const Lichaam& A=A1?*A1:A0;
     const Lichaam& B=B1?*B1:B0;
@@ -1240,12 +1477,22 @@ Lichaam booleaans(const Lichaam& A0,const Lichaam& B0,char soort,const Opties& o
             for (std::size_t j:boomB.alle(vl[i].doos(),1e-9*schaal)) kandidaten[i].push_back(nA+j);
     }
     // Samenvallende vlakke vlakken met tegengestelde normaal: het ene ligt in het andere. Met dezelfde
-    // normaal bij de vereniging: partner (zie verder).
-    std::vector<long> partner(vl.size(),-1);
+    // normaal bij de vereniging: partners (zie verder). Een vlak kan meer vlakke partners hebben (een vlak van het
+    // ene lichaam dat met twee vlakke stroken van het andere samenvalt), zoals de gekromde (mantel); alle paren van
+    // één vlak zijn van dezelfde soort.
+    std::vector<std::vector<std::size_t>> partners(vl.size());
     // Algemeen samenvallend paar (niet de klassieke vereniging met dezelfde normaal): beide vlakken worden langs
     // elkaars rand gesplitst; het stuk van A dat B bedekt blijft of valt weg volgens de bewerking en de zin
     // (zelfde: aan dezelfde kant; anders tegen elkaar), het stuk van B daar valt altijd weg (A draagt het).
     std::vector<char> algemeen(vl.size(),0),zelfde_zin(vl.size(),0);
+    auto koppel=[&](std::size_t i,std::size_t j,char alg,char zelfde) {
+        for (std::size_t x:{i,j})
+            if (!partners[x].empty() && (algemeen[x]!=alg || zelfde_zin[x]!=zelfde))
+                throw NietOndersteund("vlak met samenvallende vlakke vlakken van verschillende soort");
+        partners[i].push_back(j); partners[j].push_back(i);
+        algemeen[i]=algemeen[j]=alg;
+        zelfde_zin[i]=zelfde_zin[j]=zelfde;
+    };
     std::set<std::pair<std::size_t,std::size_t>> naast_elkaar;  // vlak en vlakke lap naast elkaar in één vlak
     for (std::size_t i=0;i<nA;++i) for (std::size_t j:kandidaten[i]) {
         auto& a=vl[i];
@@ -1298,18 +1545,21 @@ Lichaam booleaans(const Lichaam& A0,const Lichaam& B0,char soort,const Opties& o
         // gelijk zijn (de mond van een kamer in het vlak waar ze begint).
         const bool tegen=dot(na,nb)<0;
         if (soort=='+' && !tegen && a.o.vlak && b.o.vlak) {
-            if (partner[i]>=0 || partner[j]>=0) throw NietOndersteund("vlak met meer dan één samenvallend vlak");
-            partner[i]=long(j); partner[j]=long(i);
+            koppel(i,j,0,1);
             continue;
         }
         // Samenvallen exact: drie punten van het ene vlak liggen precies in het vlak van het andere (de toets hierboven
         // is alleen een voorselectie). Anders is het geen samenvallen; de snijlogica beslist verder.
+        // nood: de drager had exacte assen maar geen x-richting (een drager uit gegevens met alleen een normaal); dan de
+        // polen van de randen. Zo'n paar weigerde vroeger altijd ("deels samenvallende vlakke vlakken").
+        bool nood=false;
         auto drie_van=[&](const Vl& f,std::array<P,3>& d)->bool {
             const Veld& v=bron[f.s]->velden[f.i];
             if (v.analytisch && v.analytisch->soort==0 && assen_exact(*v.analytisch)) {
                 const auto& x=*v.analytisch;
                 d={x.o,x.o+x.x,x.o+kruis(x.z,x.x)};
-                return norm(kruis(d[1]-d[0],d[2]-d[0]))>0;
+                if (norm(kruis(d[1]-d[0],d[2]-d[0]))>0) return true;
+                nood=true;
             }
             // Alle polen van de randen (ook de tussenpolen van een veelhoekige rand liggen in het vlak).
             std::vector<P> q;
@@ -1330,6 +1580,20 @@ Lichaam booleaans(const Lichaam& A0,const Lichaam& B0,char soort,const Opties& o
                 const auto a0=arr(da[0]),a1=arr(da[1]),a2=arr(da[2]);
                 exact_samen=true;
                 for (auto& x:db) { const auto q=arr(x); exact_samen=exact_samen && exact::orient3d(a0.data(),a1.data(),a2.data(),q.data())==0; }
+                // Exact niet in één vlak: geen samenvallen, de snijlogica beslist verder. Langs de noodweg (zie nood) is dat
+                // invoer die door afronding net naast een samenvallen ligt (gegevens van OCCT: twee vlakken 3e-13 mm uit
+                // elkaar, evenwijdig, overlappend): daar weigeren, zoals vroeger, nu met de afstand. Door naar de
+                // snijlogica gaf daar twee schillen met een spleet van 3e-13 mm in plaats van één lichaam.
+                // Zo ook als een van beide een vlakke lap was (vlakke_lappen): zo'n paar weigerde vroeger ("deels
+                // samenvallende vlakke vlakken"), en naar de snijlogica gaf een prisma 4e-16 mm naast het voorvlak van een
+                // blok stil een verkeerde vereniging (OCCT bfuse_simple/I6, 8 %).
+                const bool was_lap=(a.i<omgezet[a.s].size() && omgezet[a.s][a.i]) || (b.i<omgezet[b.s].size() && omgezet[b.s][b.i]);
+                if (!exact_samen && (nood || was_lap)) {
+                    char b[200];
+                    std::snprintf(b,sizeof b,"bijna samenvallende vlakke vlakken (%.1e mm uit elkaar: door afronding, exact niet)",
+                                  std::abs(dot(nb,ca-cb)));
+                    throw NietOndersteund(b);
+                }
                 if (!exact_samen) continue;
             }
         }
@@ -1338,10 +1602,7 @@ Lichaam booleaans(const Lichaam& A0,const Lichaam& B0,char soort,const Opties& o
         // De algemene weg voor twee vlakke vlakken die exact samenvallen: doorsnede, verschil tegen elkaar, of
         // een vereniging of verschil waarbij geen van beide het andere bevat.
         if (exact_samen && (soort=='*' || (soort=='-' && tegen) || (!b_in_a && !a_in_b))) {
-            if (partner[i]>=0 || partner[j]>=0) throw NietOndersteund("vlak met meer dan één samenvallend vlak");
-            partner[i]=long(j); partner[j]=long(i);
-            algemeen[i]=algemeen[j]=1;
-            zelfde_zin[i]=zelfde_zin[j]=!tegen;
+            koppel(i,j,1,!tegen);
             continue;
         }
         eis(soort=='+' ? tegen : true,"samenvallende vlakke vlakken met dezelfde normaal");
@@ -1360,6 +1621,26 @@ Lichaam booleaans(const Lichaam& A0,const Lichaam& B0,char soort,const Opties& o
         else throw NietOndersteund("deels samenvallende vlakke vlakken");
     }
 
+    // Samenvallende gekromde vlakken: op hetzelfde oppervlak (dezelfde analytische drager, exact: zelfde_oppervlak, of
+    // dezelfde lap). Zoals de vlakke in het algemene geval: elk vlak wordt langs de rand van zijn partners gesplitst;
+    // in de overlap blijft alleen het stuk van A (volgens de bewerking en de zin), het stuk van B valt weg; de rest volgt
+    // het windingsgetal. Eén vlak kan meer partners hebben (de naden van beide liggen elders). Zo'n paar krijgt geen
+    // snijlijn (de dragers raken elkaar overal).
+    std::vector<std::vector<std::size_t>> mantel(vl.size());
+    std::map<std::pair<std::size_t,std::size_t>,char> mantel_zin; // (i, j), i in A: 1 dezelfde zin, 0 tegengesteld
+    for (std::size_t i=0;i<nA;++i) for (std::size_t j:kandidaten[i]) {
+        if (vl[i].o.vlak || vl[j].o.vlak || weg[i] || weg[j] || !overlap(vl[i],vl[j],1e-9*schaal)) continue;
+        const Veld& vi=bron[vl[i].s]->velden[vl[i].i];
+        const Veld& vj=bron[vl[j].s]->velden[vl[j].i];
+        char zin=-1;
+        if (vi.analytisch && vj.analytisch) {
+            if (zelfde_oppervlak(*vi.analytisch,*vj.analytisch)) zin=vi.analytisch->zin==vj.analytisch->zin;
+        } else if (!vi.analytisch && !vj.analytisch && zelfde_lap(vi.lap,vj.lap)) zin=vi.om==vj.om;
+        if (zin<0) continue;
+        mantel[i].push_back(j); mantel[j].push_back(i);
+        mantel_zin[{i,j}]=zin;
+        if (spoor) std::fprintf(stderr,"boolean: samenvallende lappen %zu %zu, zelfde zin %d\n",i,j-nA,int(zin));
+    }
     // Randpunten: ribben van de ene schil op de vlakken van de andere.
     std::map<std::pair<int,int>,std::vector<double>> knip_op;
     // Snijpunten van een ribbe met een vlak: elke ribbe grenst aan twee vlakken, één keer rekenen.
@@ -1393,8 +1674,7 @@ Lichaam booleaans(const Lichaam& A0,const Lichaam& B0,char soort,const Opties& o
         }
         return lo>=-1e-9*schaal || hi<=1e-9*schaal;
     };
-    for (std::size_t i=0;i<nA;++i) if (partner[i]>=0) {
-        const std::size_t j=std::size_t(partner[i]);
+    for (std::size_t i=0;i<nA;++i) for (std::size_t j:partners[i]) {
         const P n=kruis(vl[i].o.x,vl[i].o.y),c=vl[i].o.c;
         for (std::size_t x:kandidaten[i]) if (x!=j && een_kant(vl[x],c,n)) raakt_alleen.insert({i,x});
         for (std::size_t y=0;y<nA;++y)
@@ -1412,24 +1692,92 @@ Lichaam booleaans(const Lichaam& A0,const Lichaam& B0,char soort,const Opties& o
             }
         }
     }
+    for (auto& m:mantel_zin) {
+        const std::size_t i=m.first.first,j=m.first.second;
+        const Veld& vi=bron[vl[i].s]->velden[vl[i].i];
+        for (auto& la:vl[i].lussen) for (int ida:la) for (auto& lb:vl[j].lussen) for (int idb:lb) {
+            const int ra=std::abs(ida)-1,rb=std::abs(idb)-1;
+            for (auto [t1,t2]:kruisingen_op(vl[i],A.ribben[std::size_t(ra)].kromme,B.ribben[std::size_t(rb)].kromme,1e-9*schaal,
+                                            vi.analytisch && vi.analytisch->soort==1)) {
+                if (t1>1e-12 && t1<1-1e-12) knip_op[{0,ra}].push_back(t1);
+                if (t2>1e-12 && t2<1-1e-12) knip_op[{1,rb}].push_back(t2);
+            }
+        }
+    }
     // Ligt p in het vlakke vlak f (strikt: niet op de rand), of in of op het vlak.
+    auto in_vlak_q=[&](const Vl& f,Q2 q,bool strikt) {
+        const double tol=1e-7*f.maat;
+        // In of op het vlak: tegenover de echte rand (binnen_q), niet de veelhoek van haar monsters. Een punt op een
+        // cirkelrand ligt tot de pijl van een koorde buiten die veelhoek: een deelribbe op de rand van een samenvallend
+        // vlak telde dan niet als 'op de andere schil' en gaf haar ligging door aan het buurvlak (een gladde bocht op
+        // een buis verdween zo helemaal uit de vereniging).
+        if (!strikt) return f.binnen_q(q,tol);
+        // Strikt binnen: niet binnen tol van de echte rand (een punt op een cirkelrand ligt tot de pijl van een koorde
+        // van de veelhoek af: een samenvallende rand werd zo een koorde binnen het vlak, dubbel met de rand zelf).
+        if (f.op_rand_q(q,tol)) return false;
+        return f.binnen_q(q,0);
+    };
     auto in_vlak=[&](const Vl& f,P p,bool strikt) {
         double u=0,v=0;
         projecteer(f.o,p,u,v);
-        const Q2 q=f.q(u,v);
-        const double tol=1e-7*f.maat;
-        if (!strikt) return in_veelhoek(f.poly(),q,tol);
-        for (auto& l:f.poly()) for (std::size_t k=0;k<l.size();++k) {
-            const Q2 a=l[k],b=l[(k+1)%l.size()];
-            const double ex=b[0]-a[0],ey=b[1]-a[1],L=ex*ex+ey*ey;
-            const double t=L>0?std::clamp(((q[0]-a[0])*ex+(q[1]-a[1])*ey)/L,0.,1.):0.;
-            if (wis::hypot(a[0]+t*ex-q[0],a[1]+t*ey-q[1])<=tol) return false;
+        return in_vlak_q(f,f.q(u,v),strikt);
+    };
+    // Zoals in_vlak voor een samenvallend vlak op hetzelfde oppervlak: alleen als p ook op de drager van f ligt (een
+    // punt buiten het gebied van een lap projecteert op haar rand), en met een beginpunt uit het rooster van de lap
+    // (Newton vanaf een hoek van een bollap liep naar de verkeerde kant).
+    auto op_partner=[&](const Vl& f,P p,bool strikt) {
+        double u=.5,v=.5;
+        startpunt(f.o,p,u,v);
+        if (projecteer(f.o,p,u,v)>1e-9*schaal) return false;
+        // Een volledige lap is haar hele gebied [0, 1]²: haar rand in de kaart is geen veelhoek als een naad twee keer in
+        // de lus staat (een volle omwenteling), daar zou de veelhoek ontaarden.
+        if (f.volledig && !f.o.vlak) {
+            const double m=strikt?1e-9:-1e-9;
+            return u>=m && u<=1-m && v>=m && v<=1-m;
         }
-        return in_veelhoek(f.poly(),q,-1);
+        return in_vlak_q(f,f.q(u,v),strikt);
     };
     // Ribben die exact in het vlak van een vlak vlak van de andere schil liggen (schil, ribbe, dat vlak): ze snijden
     // dat vlak niet maar liggen erin; alleen hun eindpunten zijn randpunten (zie het paar hieronder).
     std::set<std::tuple<int,int,std::size_t>> in_vlak_rib;
+    // Een rechte ribbe die de bol of cilinder van het andere vlak raakt (exact beslist op de dragers, gehele getallen)
+    // raakt die drager in één punt T: bij de bol de voet van de loodlijn uit het middelpunt, bij de cilinder het punt
+    // van de rechte het dichtst bij de as. Daar heeft de wortelzoeker een dubbele wortel: de afstand groeit
+    // kwadratisch, en een punt tot sqrt(2 r 1e-11 schaal) van T telt als wortel. Een tweede wortel 6e-7 mm naast de
+    // pool van een bol knipte zo de meridianen vlak bij de pool (generator c68). Alle treffers in die buurt worden T;
+    // ligt T buiten de ribbe, dan raakt de ribbe de drager niet en blijft er geen.
+    auto raakpunt_rechte=[&](const Kromme& k,const Vl& f,std::vector<Treffer>& tr) {
+        if (tr.empty() || f.o.vlak || k.p.size()!=2 || k.g!=1) return;
+        const Veld& vf=bron[f.s]->velden[f.i];
+        if (!vf.analytisch) return;
+        const Analytisch& A=*vf.analytisch;
+        const double a[3]={k.p[0].x,k.p[0].y,k.p[0].z},b[3]={k.p[1].x,k.p[1].y,k.p[1].z};
+        const double o[3]={A.o.x,A.o.y,A.o.z},z[3]={A.z.x,A.z.y,A.z.z};
+        const P d=k.p[1]-k.p[0];
+        double s=0;
+        if (A.soort==3 && exact::lijn_raakt_bol(a,b,o,A.r)) s=dot(A.o-k.p[0],d)/dot(d,d);
+        else if (A.soort==1 && exact::lijn_raakt_cilinder(a,b,o,z,A.r)) {
+            const P w=k.p[0]-A.o;
+            const double a11=dot(d,d),a12=dot(d,A.z),a22=dot(A.z,A.z),b1=dot(d,w),b2=dot(A.z,w);
+            s=(a12*b2-a22*b1)/(a11*a22-a12*a12);
+        } else return;
+        P T=k.p[0]+d*s;
+        const double ruis=4*std::sqrt(2*A.r*1e-11*schaal)+1e-9*schaal;
+        for (auto& x:tr) if (norm(x.p-T)>ruis) return; // een treffer ver van T: niet van de raking, niets veranderd
+        // Een raakpunt in een eindpunt van de ribbe is dat eindpunt (de voet als double ligt er hoogstens een afronding
+        // naast).
+        double t;
+        if (norm(T-k.p[0])<=1e-9*schaal) { T=k.p[0]; t=0; }
+        else if (norm(T-k.p[1])<=1e-9*schaal) { T=k.p[1]; t=1; }
+        else if (s>0 && s<1) {
+            const auto x=op_kromme(k,T,1e-9*schaal);
+            if (!x) return;
+            t=*x;
+        } else { tr.clear(); return; }
+        double u=tr.front().u,v=tr.front().v;
+        projecteer(f.o,T,u,v);
+        tr.assign(1,Treffer{t,u,v,T});
+    };
     auto randpunten=[&](std::size_t fi,std::size_t fj,std::vector<Punt4>& uit) {
         const Vl& rib_vlak=vl[fi];
         const Vl& ander=vl[fj];
@@ -1467,7 +1815,10 @@ Lichaam booleaans(const Lichaam& A0,const Lichaam& B0,char soort,const Opties& o
                 if (!ander.o.vlak && !ander.boom().raakt(doosboom::Doos{lo,hi},ruim)) continue;
             }
             auto [it,nieuw]=treffers.try_emplace({rib_vlak.s,r,fj});
-            if (nieuw) it->second=kromme_op_vlak(g.ribben[r].kromme,ander,schaal);
+            if (nieuw) {
+                it->second=kromme_op_vlak(g.ribben[r].kromme,ander,schaal);
+                raakpunt_rechte(g.ribben[r].kromme,ander,it->second);
+            }
             for (auto& t:it->second) {
                 Punt4 x{t.p,0,0,0,0,{}};
                 double u=.5,v=.5;
@@ -1600,6 +1951,53 @@ Lichaam booleaans(const Lichaam& A0,const Lichaam& B0,char soort,const Opties& o
             // Exact: de as staat loodrecht op het vlak als ze loodrecht staat op twee richtingen in het vlak.
             langs_as=exact::loodrecht(z,d.a.data(),d.b.data()) && exact::loodrecht(z,d.a.data(),d.c.data());
         }
+        // Een cilindervlak waarvan de rand aan één kant van het vlak ligt: het deel van de (onbegrensde) cilinder aan
+        // de andere kant is samenhangend en onbegrensd, het vlak begrensd, en de rand komt er niet in; dus ligt het vlak
+        // er helemaal buiten. Zo ook een vlak dat het vlak alleen langs een naad (een beschrijvende) raakt.
+        if (v.lap.gu && !langs_as && v.analytisch && v.analytisch->soort==1) {
+            int rb=0,ro=0;
+            bool pos=true;
+            for (auto& l:F.lussen) for (int id:l) {
+                const auto& k=gf.ribben[std::size_t(std::abs(id)-1)].kromme;
+                for (P q:k.p) { const int z=zijde_van(d,q); rb+=z>0; ro+=z<0; }
+                for (double w:k.w) pos=pos && w>0;
+            }
+            if (pos && (rb>0)!=(ro>0)) return rb>0?1:-1;
+        }
+        // Een bolvlak waarvan de rand (polen van de randkrommen, positieve gewichten) aan één kant van het vlak ligt
+        // en met een ribbe helemaal in het vlak (de eindboog van een afronding op het vlak van haar eindstrook). De
+        // open kap aan de andere kant is samenhangend en de rand komt er niet in: ze ligt helemaal in het bolvlak of
+        // er helemaal buiten. Ze ligt erbuiten als het bolvlak naast die ribbe naar de kant van de rand loopt
+        // (het vlak ligt links van zijn rand om de uitwendige normaal). De lap zelf steekt een marge buiten het
+        // vlak uit en beslist niets.
+        if (v.lap.gu && !langs_as && v.analytisch && v.analytisch->soort==3) {
+            int rb=0,ro=0;
+            bool pos=true;
+            int in=0;
+            for (auto& l:F.lussen) for (int id:l) {
+                const auto& k=gf.ribben[std::size_t(std::abs(id)-1)].kromme;
+                bool alle_nul=true;
+                for (P q:k.p) { const int z=zijde_van(d,q); rb+=z>0; ro+=z<0; alle_nul=alle_nul && z==0; }
+                for (double w:k.w) pos=pos && w>0;
+                if (alle_nul && !in) in=id;
+            }
+            if (pos && in && (rb>0)!=(ro>0)) {
+                // Exact: de ribbe is een boog van de snijcirkel van het vlak met de bol; naast haar loopt het bolvlak
+                // (links van de ribbe om de uitwendige normaal nb) in de richting nb x t. Met t = k n x (q - o) (de
+                // raaklijn aan de cirkel, n de normaal van het vlak) is n.(nb x t) = zin k |n x (q - o)|²: het teken
+                // is de zin van het bolvlak maal de draaizin van de boog om n, en die volgt uit de eerste drie polen
+                // (positieve gewichten, een boog van een cirkel: de veelhoek draait mee). Vroeger op een punt 1e-3 r
+                // naast de ribbe getoetst.
+                const auto& a=*v.analytisch;
+                const Kromme e=in>0?gf.ribben[std::size_t(in-1)].kromme:nurbs::keer(gf.ribben[std::size_t(-in-1)].kromme);
+                if (e.g==2 && e.p.size()>=3) {
+                    const double q0[3]={e.p[0].x,e.p[0].y,e.p[0].z},q1[3]={e.p[1].x,e.p[1].y,e.p[1].z},
+                                 q2[3]={e.p[2].x,e.p[2].y,e.p[2].z};
+                    const int z=exact::draaizin(d.a.data(),d.b.data(),d.c.data(),q0,q1,q2)*(a.zin?1:-1);
+                    if (z!=0) return (z>0)==(rb>0)?(rb>0?1:-1):0;
+                }
+            }
+        }
         if (v.lap.gu && !langs_as) {
             for (auto& rij:v.lap.p) for (P q:rij) neem(q);
             for (auto& rij:v.lap.w) for (double w:rij) positief=positief && w>0;
@@ -1695,10 +2093,44 @@ Lichaam booleaans(const Lichaam& A0,const Lichaam& B0,char soort,const Opties& o
             if (sf==4 && sh==3) return exact::torus_raakt_bol(oa,za,a.k,a.r,ob,b.r);
             return false;
         };
-        if (!raken(i,vi,si,j,vj,sj) && !raken(j,vj,sj,i,vi,si)) continue;
+        // Een cilinder en een torus met dezelfde as en de straal van de middencirkel snijden elkaar alleen in de boven-
+        // en ondercirkel van de buis (hoogte -r en r). Ligt de rand van het cilindervlak (polen, positieve gewichten)
+        // tussen die hoogtes, dan raakt het vlak die cirkels hoogstens op zijn rand (de hoogte is lineair op de
+        // cilinder, haar uitersten liggen op de rand): geen snijlijn. Zo een strook van een veeg langs een cirkelribbe
+        // tegen de torus om die ribbe.
+        auto langs_rand=[&](std::size_t f,const Veld& v,int sf,const Veld& w,int sh)->bool {
+            if (sf!=1 || sh!=4) return false;
+            const auto& a=*v.analytisch;
+            const auto& b=*w.analytisch;
+            const double oa[3]={a.o.x,a.o.y,a.o.z},za[3]={a.z.x,a.z.y,a.z.z};
+            const double ob[3]={b.o.x,b.o.y,b.o.z},zb[3]={b.z.x,b.z.y,b.z.z};
+            if (!exact::torus_cilinder_middencirkel(ob,zb,b.k,oa,za,a.r)) return false;
+            // Bij een spiltorus met 2R <= r snijdt de cilinder ook de binnenste tak (afstand tot de as -(R + r cos v)), op
+            // hoogte sqrt(r^2 - 4R^2). Een torusvlak op de buitenste tak (een kap tot de top) raakt die niet. De tak van
+            // het vlak: het exacte teken van |p - o|² + R² - r² in een punt p van de lap (exact::torus_tak: 2 R rho op de
+            // buitenste tak, -2 R rho op de binnenste). Vroeger: de residuen van beide takken, met een factor 4 ertussen.
+            if (!(2*b.k>b.r)) {
+                if (!w.lap.gu || !(b.k>0)) return false;
+                const P q=w.lap(.5,.5).p;
+                const double qq[3]={q.x,q.y,q.z};
+                if (exact::torus_tak(qq,ob,b.k,b.r)<=0) return false;
+            }
+            const Lichaam& g=*bron[vl[f].s];
+            for (auto& l:vl[f].lussen) for (int id:l) {
+                const auto& k=g.ribben[std::size_t(std::abs(id)-1)].kromme;
+                for (double x:k.w) if (!(x>0)) return false;
+                for (P q:k.p) {
+                    const double qq[3]={q.x,q.y,q.z};
+                    if (exact::hoogte_min(qq,ob,zb,b.r)>0 || exact::hoogte_min(qq,ob,zb,-b.r)<0) return false;
+                }
+            }
+            return true;
+        };
+        const bool rand=langs_rand(i,vi,si,vj,sj) || langs_rand(j,vj,sj,vi,si);
+        if (!rand && !raken(i,vi,si,j,vj,sj) && !raken(j,vj,sj,i,vi,si)) continue;
         raakt_vlak.insert({i,j});
-        if (spoor) std::fprintf(stderr,"boolean: vlakken %zu en %zu raken elkaar exact (dragers %d en %d), geen snijlijn\n",
-                                i,j-nA,si,sj);
+        if (spoor) std::fprintf(stderr,"boolean: vlakken %zu en %zu %s (dragers %d en %d), geen snijlijn\n",
+                                i,j-nA,rand?"snijden elkaar alleen op de rand van het cilindervlak":"raken elkaar exact",si,sj);
     }
     std::set<std::tuple<std::size_t,int,int>> rand_gedaan;
     std::vector<std::tuple<int,int,std::size_t>> rand_in;  // (schil, ribbe, vlak): deelribben in dat vlak
@@ -1810,15 +2242,72 @@ Lichaam booleaans(const Lichaam& A0,const Lichaam& B0,char soort,const Opties& o
             std::fprintf(stderr,"boolean: %zu randen van vlak %zu in vlak %zu, geen snijlijn gemarcheerd\n",randen.size(),fi,gi);
         return true;
     };
+    // Een vlak vlak G met één lus waarvan elke ribbe ook een ribbe is van een vlak op hetzelfde oppervlak als F (een
+    // cilinder, kegel of bol, exact: zelfde_oppervlak): F en G snijden elkaar alleen in die rand (het vlak snijdt het
+    // oppervlak in één kegelsnede, en die is de rand van G), en die ligt al als koorde in F (de rand van zijn
+    // samenvallende partners). Geen tweede snijlijn erover.
+    auto rand_op_partners=[&](std::size_t fi,std::size_t gi) {
+        if (!vl[gi].o.vlak || vl[fi].o.vlak || mantel[fi].empty() || vl[gi].lussen.size()!=1) return false;
+        const Veld& vf=bron[vl[fi].s]->velden[vl[fi].i];
+        if (!vf.analytisch || vf.analytisch->soort<1 || vf.analytisch->soort>3) return false;
+        const Lichaam& gg=*bron[vl[gi].s];
+        for (int id:vl[gi].lussen.front()) {
+            const int r=std::abs(id);
+            bool gevonden=false;
+            for (std::size_t k=0;k<gg.velden.size() && !gevonden;++k) {
+                const Veld& w=gg.velden[k];
+                if (k==vl[gi].i || !w.analytisch || !zelfde_oppervlak(*vf.analytisch,*w.analytisch)) continue;
+                for (auto& l:w.lussen) for (int q:l) gevonden=gevonden || std::abs(q)==r;
+            }
+            if (!gevonden) return false;
+        }
+        return true;
+    };
+    // Twee vlakken aan weerszijden van een vlak P (exact: kant, alle polen met positieve gewichten, of de rand bij een
+    // mantel met de as loodrecht op P) snijden elkaar niet dwars: alles wat ze gemeen hebben ligt in P, op hun rand of
+    // waar ze P raken (een gladde aansluiting: een bocht op een rechte buis langs hun gemeenschappelijke eindcirkel, een
+    // halve bol op een cilinder). Zo'n paar krijgt geen snijlijn; marcheren langs die rand kan niet (de dragers raken
+    // elkaar er) en de lusvinder vindt er een kritiek punt. P: het vlak van een vlak vlak naast een van beide.
+    std::map<std::pair<std::size_t,std::size_t>,int> kant_van;
+    auto kant_c=[&](std::size_t f,std::size_t vlak)->int {
+        auto [it,nieuw]=kant_van.try_emplace({f,vlak},0);
+        if (nieuw) it->second=kant(f,drie(vlak));
+        return it->second;
+    };
+    std::map<std::size_t,std::vector<std::size_t>> vlakke_buren;
+    auto buren=[&](std::size_t f)->const std::vector<std::size_t>& {
+        auto [it,nieuw]=vlakke_buren.try_emplace(f);
+        if (!nieuw) return it->second;
+        for (auto& l:vl[f].lussen) for (int id:l) if (auto b=buur(f,std::abs(id)-1))
+            if (vl[*b].o.vlak && drie(*b).ok && std::find(it->second.begin(),it->second.end(),*b)==it->second.end())
+                it->second.push_back(*b);
+        return it->second;
+    };
+    auto gescheiden=[&](std::size_t i,std::size_t j) {
+        if (vl[i].o.vlak && vl[j].o.vlak) return false;
+        for (std::size_t f:{i,j}) for (std::size_t b:buren(f)) {
+            const int ki=kant_c(i,b);
+            if (ki!=1 && ki!=-1) continue;
+            if (kant_c(j,b)==-ki) return true;
+        }
+        return false;
+    };
     // Tijd per deel (alleen met WKERN_KLOK).
     double t_rand=0,t_knip=0,t_mar=0;
     auto nu=[]{ return std::chrono::steady_clock::now(); };
     auto sinds=[&](auto a){ return std::chrono::duration<double>(nu()-a).count(); };
     for (std::size_t i=0;i<nA;++i) for (std::size_t j:kandidaten[i]) {
         if (weg[i] || weg[j] || !overlap(vl[i],vl[j],1e-9*schaal)) continue;
-        if (!extra[i].empty() || !extra[j].empty()) continue;
         if (naast_elkaar.count({i,j})) continue;
-        if (!raakt_alleen.empty() && raakt_alleen.count({i,j})) continue;
+        // Een vlak naast een samenvallend vlak (of tegenover een vlak met gaten uit de andere schil) raakt het andere vlak
+        // alleen langs de rand: niet snijden. Ligt er wel een ribbe van dat vlak in het vlak met haar buurvlak aan de
+        // andere kant (een gladde aansluiting in het vlak: een bocht op een buis, gesneden in hun gemeenschappelijke
+        // eindcirkel), dan ligt die ribbe op de andere schil (rand_in_vlak): de ligging mag er niet overheen naar het
+        // buurvlak.
+        if (!extra[i].empty() || !extra[j].empty() || (!raakt_alleen.empty() && raakt_alleen.count({i,j}))) {
+            if (!rand_in_vlak(i,j)) rand_in_vlak(j,i);
+            continue;
+        }
         if (vl[i].o.vlak && vl[j].o.vlak) {
             const P na=kruis(vl[i].o.x,vl[i].o.y),nb=kruis(vl[j].o.x,vl[j].o.y);
             if (norm(kruis(na,nb))<1e-12) continue;
@@ -1826,7 +2315,13 @@ Lichaam booleaans(const Lichaam& A0,const Lichaam& B0,char soort,const Opties& o
         // Geen stuk van de ene drager raakt een stuk van de andere: geen snijpunten.
         else if (!vl[i].boom().raakt(vl[j].boom(),ruim)) continue;
         if (raakt_vlak.count({i,j})) continue;
+        if (mantel_zin.count({i,j})) continue;
+        if (rand_op_partners(i,j) || rand_op_partners(j,i)) continue;
         if (rand_in_vlak(i,j) || rand_in_vlak(j,i)) continue;
+        if (gescheiden(i,j)) {
+            if (spoor) std::fprintf(stderr,"boolean: paar %zu %zu aan weerszijden van een vlak, geen snijlijn\n",i,j-nA);
+            continue;
+        }
         // Een ribbe precies in het vlak van het andere (vlakke) vlak, terwijl haar vlak aan beide kanten ligt (anders
         // nam rand_in_vlak het paar al): ze ligt in de snijlijn. Geen wortels langs haar (ze raakt het vlak overal),
         // alleen haar eindpunten; het marcheren loopt van daar verder over de rest van de snijlijn.
@@ -1894,6 +2389,10 @@ Lichaam booleaans(const Lichaam& A0,const Lichaam& B0,char soort,const Opties& o
                 }
             }
         }
+        // Een vlak tegen een kegelsnede in gesloten vorm: ook zonder randpunt verder (een gesloten kegelsnede helemaal
+        // binnen beide vlakken, zie hieronder). Vroeger stopte zo'n paar hier: een bol die onder een vlak uitsteekt,
+        // kreeg zijn snijcirkel niet als die geen rand van de bollap kruiste (stil fout).
+        bool kegel_eigen=false;
         {
             std::size_t fi=nA+vl.size(),gi=fi; // fi: de lap, gi: het impliciete vlak
             std::optional<Impliciet> f;
@@ -1905,6 +2404,7 @@ Lichaam booleaans(const Lichaam& A0,const Lichaam& B0,char soort,const Opties& o
                 const Veld& vf=bron[vl[f2].s]->velden[vl[f2].i];
                 eigen=vf.analytisch && vf.analytisch->soort>=1 && vf.analytisch->soort<=3 &&
                       vlak_snede(*vf.analytisch,vl[g2].o.c,kruis(vl[g2].o.x,vl[g2].o.y)).has_value();
+                kegel_eigen=eigen;
             }
             eigen=eigen || gelijke_cilinders(vl[i],vl[j]).has_value();
             if (eigen) {}
@@ -1944,7 +2444,7 @@ Lichaam booleaans(const Lichaam& A0,const Lichaam& B0,char soort,const Opties& o
                 if (spoor && !lusp.empty()) std::fprintf(stderr,"boolean: paar %zu %zu: %zu punten op mogelijke gesloten lussen\n",i,j-nA,lusp.size());
             }
         }
-        if (uniek.empty() && lusp.empty()) continue;
+        if (uniek.empty() && lusp.empty() && !kegel_eigen) continue;
         // Een randpunt op een ribbe van een van beide vlakken knipt die ribbe (ook waar
         // twee randen elkaar kruisen).
         ta=nu();
@@ -2109,8 +2609,8 @@ Lichaam booleaans(const Lichaam& A0,const Lichaam& B0,char soort,const Opties& o
                 // Binnen: twee bogen tussen t = 0 en t = pi (exact), met die punten als hoekpunten.
                 const P a=K->punt(0),b=K->punt(wkern::pi_d),mid=K->punt(wkern::pi_d/2);
                 double u=.5,v=.5,su=.5,sv=.5;
-                startpunt(vl[i].o,mid,u,v); projecteer(vl[i].o,mid,u,v);
-                startpunt(vl[j].o,mid,su,sv); projecteer(vl[j].o,mid,su,sv);
+                projecteer_zeker(vl[i].o,mid,u,v);
+                projecteer_zeker(vl[j].o,mid,su,sv);
                 if (vl[i].binnen(u,v,1e-9) && vl[j].binnen(su,sv,1e-9)) {
                     for (int h=0;h<2;++h) {
                         Kromme stuk=K->boog(h*wkern::pi_d,(h+1)*wkern::pi_d);
@@ -2137,6 +2637,29 @@ Lichaam booleaans(const Lichaam& A0,const Lichaam& B0,char soort,const Opties& o
                 t_mar+=sinds(ta);
                 continue;
             }
+            // Eén randpunt: de gesloten kegelsnede raakt de rand van een vlak daar (een cirkel door de pool van een bol,
+            // naast een vlak dat daar met een ribbe op de bol rust). Dan twee bogen, tot het tegenoverliggende punt en
+            // terug, elk binnen beide vlakken of erbuiten; verschillen ze, dan snijdt de kegelsnede de rand ergens
+            // zonder randpunt, en dat is niet beslist. Vroeger ging zo'n paar naar het marcheren, dat in de pool niet
+            // kan ("rakende dragers langs een snijlijn": het raakvlak van de lap is daar singulier).
+            if (K && ts.size()==1) {
+                const double t2=ts[0].first+wkern::pi_d;
+                bool in[2];
+                for (int h=0;h<2;++h) {
+                    const P mid=K->punt(ts[0].first+(2*h+1)*wkern::pi_d/2);
+                    double u=.5,v=.5,su=.5,sv=.5;
+                    projecteer_zeker(vl[i].o,mid,u,v);
+                    projecteer_zeker(vl[j].o,mid,su,sv);
+                    in[h]=vl[i].binnen(u,v,1e-9) && vl[j].binnen(su,sv,1e-9);
+                }
+                if (in[0]!=in[1]) throw NietOndersteund("kegelsnede raakt de rand van een vlak in één punt, ligging onbeslist");
+                if (!in[0]) {
+                    if (spoor) std::fprintf(stderr,"boolean: paar %zu %zu kegelsnede raakt de rand in één punt, buiten de vlakken\n",i,j-nA);
+                    t_mar+=sinds(ta);
+                    continue;
+                }
+                ts.push_back({t2,K->punt(t2)});
+            }
             if (K && ts.size()>=2) {
                 std::stable_sort(ts.begin(),ts.end(),[](auto& a,auto& b){ return a.first<b.first; });
                 for (std::size_t m=0;m<ts.size();++m) {
@@ -2145,8 +2668,8 @@ Lichaam booleaans(const Lichaam& A0,const Lichaam& B0,char soort,const Opties& o
                     if (!(t1>t0)) continue;
                     const P mid=K->punt((t0+t1)/2);
                     double u=.5,v=.5,su=.5,sv=.5;
-                    startpunt(vl[i].o,mid,u,v); projecteer(vl[i].o,mid,u,v);
-                    startpunt(vl[j].o,mid,su,sv); projecteer(vl[j].o,mid,su,sv);
+                    projecteer_zeker(vl[i].o,mid,u,v);
+                    projecteer_zeker(vl[j].o,mid,su,sv);
                     if (!vl[i].binnen(u,v,1e-9) || !vl[j].binnen(su,sv,1e-9)) continue;
                     Kromme stuk=K->boog(t0,t1);
                     stuk.p.front()=ts[m].second;
@@ -2349,6 +2872,7 @@ Lichaam booleaans(const Lichaam& A0,const Lichaam& B0,char soort,const Opties& o
         std::vector<Lus> gaten;
         bool volledig=false;
         int ligging=-1;                         // 0 buiten de andere schil, 1 binnen
+        bool samen=false;                       // in de overlap met een samenvallend vlak (exact beslist)
         std::vector<std::array<int,3>> sleutels; // deelribben langs de rand
         std::function<std::optional<P>()> monster;
     };
@@ -2394,12 +2918,31 @@ Lichaam booleaans(const Lichaam& A0,const Lichaam& B0,char soort,const Opties& o
             h->push_back({l.va,l.vb,l.k,q,true,-1,-1,-1,int(li)});
             h->push_back({l.vb,l.va,keer(l.k),terug,true,-1,-1,-1,int(li)});
         }
-        // Vlak van B met een samenvallend vlak van A: de stukken van diens rand binnen dit vlak (in het algemene
-        // geval ook omgekeerd: de rand van B in het vlak van A).
-        if ((f.s==1 || algemeen[fi]) && partner[fi]>=0) {
-            const Vl& ander=vl[std::size_t(partner[fi])];
+        // Vlak van B met samenvallende vlakken van A: de stukken van hun rand binnen dit vlak (in het algemene
+        // geval ook omgekeerd: de rand van B in het vlak van A), elke deelribbe één keer (twee partners naast elkaar
+        // delen een ribbe).
+        std::set<std::pair<int,const void*>> vlak_koorde_gezien;
+        if (f.s==1 || algemeen[fi]) for (std::size_t pj:partners[fi]) {
+            const Vl& ander=vl[pj];
             for (auto& l:ander.lussen) for (int id:l) for (auto& d:deel(ander.s,std::abs(id)-1)) {
+                if (!vlak_koorde_gezien.insert({ander.s,&d}).second) continue;
                 if (!in_vlak(f,d.k(.5),true)) continue;
+                auto q=volg(f,d.k,std::max(24,8*vakken(d.k)),false);
+                auto terug=q;
+                std::reverse(terug.begin(),terug.end());
+                koorden=true;
+                h->push_back({d.a,d.b,d.k,q,true,-1,-1,-1,-2});
+                h->push_back({d.b,d.a,keer(d.k),terug,true,-1,-1,-1,-2});
+            }
+        }
+        // Samenvallende lappen: de stukken van de rand van elke partner binnen dit vlak, elke deelribbe één keer (twee
+        // partners naast elkaar delen hun naad).
+        std::set<std::pair<int,const void*>> koorde_gezien;
+        for (std::size_t pj:mantel[fi]) {
+            const Vl& ander=vl[pj];
+            for (auto& l:ander.lussen) for (int id:l) for (auto& d:deel(ander.s,std::abs(id)-1)) {
+                if (!koorde_gezien.insert({ander.s,&d}).second) continue;
+                if (!op_partner(f,d.k(.5),true)) continue;
                 auto q=volg(f,d.k,std::max(24,8*vakken(d.k)),false);
                 auto terug=q;
                 std::reverse(terug.begin(),terug.end());
@@ -2496,6 +3039,14 @@ Lichaam booleaans(const Lichaam& A0,const Lichaam& B0,char soort,const Opties& o
             Cyclus c;
             std::size_t k=j;
             do {
+                if (spoor && (gebruikt[k] || c.h.size()>h->size())) {
+                    std::fprintf(stderr,"boolean: ongeldige gebiedsgrens in vlak %zu (schil %d), halfribben:\n",fi,f.s);
+                    for (std::size_t x=0;x<h->size();++x) {
+                        const auto& e=(*h)[x];
+                        std::fprintf(stderr,"   %zu: %u -> %u koorde %d lijn %d (%g,%g)->(%g,%g)\n",x,unsigned(e.van),unsigned(e.naar),int(e.koorde),e.lijn,
+                                     e.q.front()[0],e.q.front()[1],e.q.back()[0],e.q.back()[1]);
+                    }
+                }
                 eis(!gebruikt[k] && c.h.size()<=h->size(),"ongeldige gebiedsgrens");
                 gebruikt[k]=true;
                 c.h.push_back(k);
@@ -2554,18 +3105,23 @@ Lichaam booleaans(const Lichaam& A0,const Lichaam& B0,char soort,const Opties& o
     // Gebieden van samenvallende vlakken: een deelribbe in het andere vlak ligt op de andere schil
     // (geen buur erover). Wat van B in het vlak van A ligt, valt weg; het vlak van A blijft waar het
     // het andere vlak bedekt; de rest volgt het windingsgetal.
-    for (auto& gb:gebieden_alle) if (!opties.inprent && partner[gb.fi]>=0) {
+    for (auto& gb:gebieden_alle) if (!opties.inprent && !partners[gb.fi].empty()) {
         const Vl& f=vl[gb.fi];
-        const Vl& ander=vl[std::size_t(partner[gb.fi])];
+        // In (strikt) of in of op een van de samenvallende vlakken.
+        auto in_een=[&](P q,bool strikt) {
+            for (std::size_t pj:partners[gb.fi]) if (in_vlak(vl[pj],q,strikt)) return true;
+            return false;
+        };
         std::vector<std::array<int,3>> blijft;
-        for (auto& k:gb.sleutels) if (!in_vlak(ander,delen.at({k[0],k[1]})[std::size_t(k[2])].k(.5),false)) blijft.push_back(k);
+        for (auto& k:gb.sleutels) if (!in_een(delen.at({k[0],k[1]})[std::size_t(k[2])].k(.5),false)) blijft.push_back(k);
         gb.sleutels=std::move(blijft);
         auto p=gb.monster();
         eis(bool(p),"geen monsterpunt in gebied");
         if (algemeen[gb.fi]) {
             // In de overlap: alleen het stuk van A kan blijven (zelfde zin bij vereniging en doorsnede, tegen elkaar
             // bij het verschil). Buiten de overlap: het windingsgetal (het punt ligt niet op de andere schil).
-            if (in_vlak(ander,*p,true)) {
+            if (in_een(*p,true)) {
+                gb.samen=true;
                 const bool blijf=f.s==0 && (zelfde_zin[gb.fi]?soort!='-':soort=='-');
                 // ligging 0 = buiten; houd(s, b) met b = buiten.
                 bool b=blijf;
@@ -2574,8 +3130,41 @@ Lichaam booleaans(const Lichaam& A0,const Lichaam& B0,char soort,const Opties& o
             } else gb.ligging=buiten(f.s,*p)?0:1;
             continue;
         }
-        if (f.s==1 && in_vlak(ander,*p,true)) gb.ligging=1;
-        else if (gb.ligging<0) gb.ligging=(f.s==0 && in_vlak(ander,*p,false)) || buiten(f.s,*p)?0:1;
+        if (f.s==1 && in_een(*p,true)) gb.ligging=1;
+        else if (gb.ligging<0) gb.ligging=(f.s==0 && in_een(*p,false)) || buiten(f.s,*p)?0:1;
+    }
+    // Gebieden van samenvallende lappen: zoals de vlakke in het algemene geval. Een deelribbe op een partner ligt op de
+    // andere schil (geen buur erover); in de overlap met een partner beslist de bewerking en de zin, daarbuiten het
+    // windingsgetal.
+    for (auto& gb:gebieden_alle) if (!opties.inprent && !mantel[gb.fi].empty()) {
+        const Vl& f=vl[gb.fi];
+        auto op_een=[&](P q,bool strikt)->long {
+            for (std::size_t pj:mantel[gb.fi]) if (op_partner(vl[pj],q,strikt)) return long(pj);
+            return -1;
+        };
+        std::vector<std::array<int,3>> blijft;
+        for (auto& k:gb.sleutels) if (op_een(delen.at({k[0],k[1]})[std::size_t(k[2])].k(.5),false)<0) blijft.push_back(k);
+        gb.sleutels=std::move(blijft);
+        auto p=gb.monster();
+        eis(bool(p),"geen monsterpunt in gebied");
+        const long pj=op_een(*p,true);
+        if (spoor) {
+            std::fprintf(stderr,"boolean: gebied van lap %zu, monster (%.17g,%.17g,%.17g), partner %ld\n",gb.fi,p->x,p->y,p->z,pj);
+            for (std::size_t q:mantel[gb.fi]) {
+                double u=.5,v=.5;
+                startpunt(vl[q].o,*p,u,v);
+                const double d=projecteer(vl[q].o,*p,u,v);
+                std::fprintf(stderr,"   partner %zu: afstand %g, (u, v) (%g, %g), in %d op %d\n",q,d,u,v,int(in_vlak_q(vl[q],vl[q].q(u,v),true)),int(in_vlak_q(vl[q],vl[q].q(u,v),false)));
+            }
+        }
+        if (pj<0) { gb.ligging=buiten(f.s,*p)?0:1; continue; }
+        gb.samen=true;
+        const std::size_t a=f.s==0?gb.fi:std::size_t(pj),b=f.s==0?std::size_t(pj):gb.fi;
+        const bool zelfde=mantel_zin.at({a,b})!=0;
+        const bool blijf=f.s==0 && (zelfde?soort!='-':soort=='-');
+        bool bu=blijf;
+        if (soort=='*' || (soort=='-' && f.s==1)) bu=!blijf;
+        gb.ligging=bu?0:1;
     }
     // Onbesliste gebieden: een buur over een gedeelde deelribbe (die niet op de andere schil ligt)
     // ligt aan dezelfde kant.
@@ -2611,6 +3200,12 @@ Lichaam booleaans(const Lichaam& A0,const Lichaam& B0,char soort,const Opties& o
         }
     }
     klok("gebieden geklasseerd");
+    if (opties.op_b) {
+        bool op_b=true,iets=false;
+        for (auto& gb:gebieden_alle) if (vl[gb.fi].s==0) { op_b=op_b && gb.samen; iets=true; }
+        for (std::size_t i=0;i<nA;++i) iets=iets || weg[i];
+        *opties.op_b=op_b && iets;
+    }
     if (spoor) for (auto& gb:gebieden_alle) {
         const P m=gb.buiten.empty()?P{}:gb.buiten.front()(.5);
         std::fprintf(stderr,"boolean: gebied van vlak %zu (schil %d): %zu randen, %zu gaten, ligging %d, rand bij (%g,%g,%g)\n",
@@ -2618,15 +3213,23 @@ Lichaam booleaans(const Lichaam& A0,const Lichaam& B0,char soort,const Opties& o
     }
 
     Lichaam g;
-    // Gehouden gebieden van samenvallende vlakken: per vlak van A samen in één vlak (verderop).
+    // Gehouden gebieden van samenvallende vlakken: per groep samenvallende vlakken (samenhangend over de partners)
+    // samen in één vlak (verderop), onder het kleinste vlak van de groep.
+    std::vector<std::size_t> groep(vl.size());
+    for (std::size_t i=0;i<vl.size();++i) groep[i]=i;
+    auto wortel=[&](std::size_t x) { while (groep[x]!=x) x=groep[x]=groep[groep[x]]; return x; };
+    for (std::size_t i=0;i<vl.size();++i) for (std::size_t j:partners[i]) {
+        const std::size_t a=wortel(i),b=wortel(j);
+        if (a!=b) groep[std::max(a,b)]=std::min(a,b);
+    }
     std::map<std::size_t,std::vector<const Gebied*>> samen_vlak;
     for (auto& gb:gebieden_alle) {
         const Vl& f=vl[gb.fi];
         if (!houd(f.s,gb.ligging==0)) continue;
         // Samenvoegen in één vlak alleen bij dezelfde normaal: in het algemene geval met tegengestelde zin houdt elk
         // vlak zijn eigen gehouden stukken (die van B omgekeerd bij het verschil).
-        if (partner[gb.fi]>=0 && (!algemeen[gb.fi] || zelfde_zin[gb.fi] || f.s==0)) {
-            samen_vlak[f.s==0?gb.fi:std::size_t(partner[gb.fi])].push_back(&gb); continue;
+        if (!partners[gb.fi].empty() && (!algemeen[gb.fi] || zelfde_zin[gb.fi] || f.s==0)) {
+            samen_vlak[wortel(gb.fi)].push_back(&gb); continue;
         }
         const Veld& v=bron[f.s]->velden[f.i];
         const bool omkeren=soort=='-' && f.s==1;
@@ -2725,6 +3328,93 @@ Lichaam booleaans(const Lichaam& A0,const Lichaam& B0,char soort,const Opties& o
 }
 
 Lichaam verenig(const Lichaam& A,const Lichaam& B) { return booleaans(A,B,'+'); }
+
+bool gescheiden(const Lichaam& a,const Lichaam& b) {
+    using D3=std::array<double,3>;
+    auto arr=[](P x){ return D3{x.x,x.y,x.z}; };
+    // Alle polen die een lichaam omvatten (de convexe omhulling van elke rand en lap, bij positieve gewichten).
+    auto polen=[&](const Lichaam& g,std::vector<D3>& uit)->bool {
+        for (auto& r:g.ribben) {
+            for (double w:r.kromme.w) if (!(w>0)) return false;
+            for (P q:r.kromme.p) uit.push_back(arr(q));
+        }
+        for (auto& v:g.velden) if (v.lap.gu) {
+            for (auto& rij:v.lap.w) for (double w:rij) if (!(w>0)) return false;
+            for (auto& rij:v.lap.p) for (P q:rij) uit.push_back(arr(q));
+        }
+        std::stable_sort(uit.begin(),uit.end());
+        uit.erase(std::unique(uit.begin(),uit.end()),uit.end());
+        return !uit.empty();
+    };
+    std::vector<D3> pa,pb;
+    if (!polen(a,pa) || !polen(b,pb)) return false;
+    // Een vlak loodrecht op een coördinaatas: de polen van a hoogstens waar die van b beginnen (exact vergeleken).
+    for (int k=0;k<3;++k) {
+        double ha=-1e300,la=1e300,hb=-1e300,lb=1e300;
+        for (auto& q:pa) { ha=std::max(ha,q[std::size_t(k)]); la=std::min(la,q[std::size_t(k)]); }
+        for (auto& q:pb) { hb=std::max(hb,q[std::size_t(k)]); lb=std::min(lb,q[std::size_t(k)]); }
+        if (ha<=lb || hb<=la) return true;
+    }
+    // Alle polen aan één kant (of op het vlak): 1 of -1, 2 allemaal op het vlak, 0 aan beide kanten.
+    auto kant=[](const D3& x,const D3& y,const D3& z,const std::vector<D3>& q)->int {
+        int boven=0,onder=0;
+        for (auto& p:q) {
+            const int s=exact::orient3d(x.data(),y.data(),z.data(),p.data());
+            boven+=s>0; onder+=s<0;
+            if (boven && onder) return 0;
+        }
+        return boven?1:onder?-1:2;
+    };
+    auto scheidt=[&](const D3& x,const D3& y,const D3& z) {
+        const int ka=kant(x,y,z,pa);
+        if (ka!=1 && ka!=-1) return false;
+        return kant(x,y,z,pb)==-ka;
+    };
+    // Drie exacte punten van een vlak vlak: zijn drager als zijn assen langs de coördinaatassen liggen, anders de
+    // polen van zijn randen (het verste punt en het punt met de grootste oppervlakte).
+    auto drie=[&](const Lichaam& g,const Veld& v,std::array<D3,3>& d)->bool {
+        if (v.analytisch && v.analytisch->soort==0 && assen_exact(*v.analytisch)) {
+            const auto& x=*v.analytisch;
+            d={arr(x.o),arr(x.o+x.x),arr(x.o+kruis(x.z,x.x))};
+            return norm(kruis(x.x,kruis(x.z,x.x)))>0;
+        }
+        std::vector<P> q;
+        for (auto& l:v.lussen) for (int id:l) for (P x:g.ribben[std::size_t(std::abs(id)-1)].kromme.p) q.push_back(x);
+        if (q.size()<3) return false;
+        std::size_t i=0,j=0;
+        double li=0,lj=0;
+        for (std::size_t k=1;k<q.size();++k) if (norm(q[k]-q[0])>li) { li=norm(q[k]-q[0]); i=k; }
+        for (std::size_t k=1;k<q.size();++k) if (norm(kruis(q[i]-q[0],q[k]-q[0]))>lj) { lj=norm(kruis(q[i]-q[0],q[k]-q[0])); j=k; }
+        if (!(lj>0)) return false;
+        d={arr(q[0]),arr(q[i]),arr(q[j])};
+        // Alle randpolen in dat vlak (exact), anders is het geen vlak dat we kennen.
+        for (P x:q) if (exact::orient3d(d[0].data(),d[1].data(),d[2].data(),arr(x).data())!=0) return false;
+        return true;
+    };
+    for (const Lichaam* g:{&a,&b}) for (auto& v:g->velden) if (!v.lap.gu) {
+        std::array<D3,3> d;
+        if (drie(*g,v,d) && scheidt(d[0],d[1],d[2])) return true;
+    }
+    // Twee rechte ribben die in één vlak liggen (bv. kruisende ribben die elkaar raken): het vlak door beide.
+    for (auto& ra:a.ribben) {
+        if (ra.kromme.p.size()!=2 || ra.kromme.g!=1) continue;
+        const D3 a0=arr(ra.kromme.p[0]),a1=arr(ra.kromme.p[1]);
+        for (auto& rb:b.ribben) {
+            if (rb.kromme.p.size()!=2 || rb.kromme.g!=1) continue;
+            const D3 b0=arr(rb.kromme.p[0]),b1=arr(rb.kromme.p[1]);
+            if (exact::orient3d(a0.data(),a1.data(),b0.data(),b1.data())!=0) continue;
+            for (const D3& c:{b0,b1}) {
+                const double u[3]={a1[0]-a0[0],a1[1]-a0[1],a1[2]-a0[2]};
+                // c niet op de lijn a0 a1: het vlak (a0, a1, c) is bepaald.
+                const double w[3]={c[0]-a0[0],c[1]-a0[1],c[2]-a0[2]};
+                if (!(std::abs(u[1]*w[2]-u[2]*w[1])+std::abs(u[2]*w[0]-u[0]*w[2])+std::abs(u[0]*w[1]-u[1]*w[0])>0)) continue;
+                if (scheidt(a0,a1,c)) return true;
+                break;
+            }
+        }
+    }
+    return false;
+}
 
 Lichaam samen(const std::vector<Lichaam>& delen) {
     Lichaam g;
