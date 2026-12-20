@@ -34,4 +34,17 @@ rolbal::Romp bolle_offset(const rolbal::Romp&,double afstand);
 rolbal::Romp schil(const rolbal::Romp&,const std::vector<vrij11::P>& open,double dikte);
 rolbal::Romp lossing(const rolbal::Romp&,const std::vector<vrij11::P>& vlakken,vrij11::P trek,
                      vrij11::P neutraal,double graden);
+// Directe vlakbewerkingen op een 2,5D-lichaam (de API, Allplan FaceOffset en DeleteFace):
+// verschuif_vlakken: gekozen wanden evenwijdig over d naar buiten (vlak blijft vlak, cilinder krijgt straal
+//   r +- d), de buren snijden opnieuw; gekozen kappen schuiven langs de as (de wanden volgen);
+// verwijder_vlakken: gekozen wanden weg, de buren verlengd tot ze elkaar snijden (een gat sluit).
+rolbal::Romp verschuif_vlakken(const rolbal::Romp&,const std::vector<vrij11::P>& vlakken,double afstand);
+rolbal::Romp verwijder_vlakken(const rolbal::Romp&,const std::vector<vrij11::P>& vlakken);
+// De vlakken door de punten, aangevuld met buren op dezelfde drager (vlak of cilinder): per vlak 1 = gekozen.
+std::vector<char> kies_vlakken(const rolbal::Romp&,const std::vector<vrij11::P>& punten,const char* wat);
+// Vlakken verwijderen op een algemene romp (nverwijder.cpp): elke ribbe tussen een gekozen en een vrij vlak ligt in een
+// lus van het vrije vlak die alleen uit zulke ribben bestaat (een gat of de voet van een uitsteeksel); die lus valt
+// weg en het vrije vlak loopt over zijn eigen drager door. Moeten buren verlengd en opnieuw gesneden worden, dan
+// verwijder_vlakken (2,5D). Anders een weigering met de reden.
+rolbal::Romp verwijder_algemeen(const rolbal::Romp&,const std::vector<vrij11::P>& vlakken);
 }

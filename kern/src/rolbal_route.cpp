@@ -1,4 +1,3 @@
-#include "proces.h"
 #include "rolbal.h"
 #include "noffset.h"
 #include "lappen.h"
@@ -6,10 +5,8 @@
 #include "invoertoets.h"
 #include "parameters.h"
 #include "step.h"
-#include <atomic>
 #include <chrono>
 #include <cstdio>
-#include <filesystem>
 #include <string>
 
 // De route "rond": het lichaam uit de exacte kern, dan de afrondingen in volgorde.
@@ -48,22 +45,9 @@ P punt(const parameters::W& w) {
     return {getal(w.a[0]),getal(w.a[1]),getal(w.a[2])};
 }
 
-std::filesystem::path tijdelijk() {
-    static std::atomic<int> teller{0};
-    return std::filesystem::temp_directory_path()/
-        ("wkern_rond_"+std::to_string(proces_id())+"_"+std::to_string(++teller)+".step");
-}
-// Een lichaam (exacte B-rep of nurbs-schil) via zijn eigen STEP als romp.
+// Een lichaam (exacte B-rep of nurbs-schil) via zijn eigen STEP als romp (als tekst, zonder bestand).
 template<class L> Romp als_romp(const L& b,bool meerdere=false) {
-    auto pad=tijdelijk();
-    Romp romp;
-    try {
-        schrijf_step(b,pad.u8string());
-        romp=lees_step(pad.u8string(),meerdere);
-    } catch (...) { std::error_code e; std::filesystem::remove(pad,e); throw; }
-    std::error_code e;
-    std::filesystem::remove(pad,e);
-    return romp;
+    return lees_step_tekst(step_tekst(b),meerdere);
 }
 // Lichaam uit gewone bewerkingen in de exacte kern.
 Romp csg(const parameters::W& l,bool meerdere=false) {
@@ -193,6 +177,15 @@ nurbs::Lichaam bouw_route(const parameters::W& ops) {
             for (auto& q:pt->a) vl.push_back(punt(q));
             romp=op[0].s=="schil"?noffset::schil(romp,vl,getal(op[2]))
                                  :noffset::lossing(romp,vl,punt(op[2]),punt(op[3]),getal(op[4]));
+            continue;
+        }
+        // Vlakken verwijderen (DeleteFace): ["verwijder", {"soort": "vlakken", "punten": [p, ...]}] (nverwijder.cpp).
+        if (op.size()==2 && op[0].s=="verwijder") {
+            std::vector<P> vl;
+            const auto* pt=op[1].veld("punten");
+            eis(pt && pt->soort=='[',"vlakken verwijderen: vlakkeuze met punten verwacht");
+            for (auto& q:pt->a) vl.push_back(punt(q));
+            romp=noffset::verwijder_algemeen(romp,vl);
             continue;
         }
         eis(op.size()==3 && (op[0].s=="afrond" || op[0].s=="afschuin"),

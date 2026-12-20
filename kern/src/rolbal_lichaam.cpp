@@ -29,7 +29,8 @@ void voeg_knoop(Kromme& k,double t) {
         if (i>s) { p.push_back(k.p[i-1]); w.push_back(k.w[i-1]); continue; }
         double a=(t-k.k[i])/(k.k[i+g]-k.k[i]);
         double wi=(1-a)*k.w[i-1]+a*k.w[i];
-        p.push_back((k.p[i-1]*((1-a)*k.w[i-1])+k.p[i]*(a*k.w[i]))/wi);
+        // Ten opzichte van de vorige pool: een coördinaat die beide polen delen blijft exact.
+        p.push_back(k.p[i-1]+(k.p[i]-k.p[i-1])*(a*k.w[i]/wi));
         w.push_back(wi);
     }
     k.k.insert(k.k.begin()+s+1,t);
@@ -144,8 +145,8 @@ bool cirkelboog(const Kromme& k,P& c,P& n) {
     c=a+u*al+w*be;
     double R=norm(a-c);
     for (int i=1;i<16;++i) if (std::abs(norm(k(i/16.)-c)-R)>1e-9*(1+R)) return false;
-    n=een(kruis(a-c,m-c));
-    if (!(norm(kruis(a-c,m-c))>1e-12*R*R)) n=een(kruis(a-c,k(.25)-c));
+    // Een volle cirkel (ringribbe): a en m liggen tegenover elkaar, dan de normaal uit het kwart.
+    n=norm(kruis(a-c,m-c))>1e-12*R*R?een(kruis(a-c,m-c)):een(kruis(a-c,k(.25)-c));
     return true;
 }
 }
@@ -160,6 +161,7 @@ Kromme deelrand(const Kromme& k,double t0,double t1) {
     }
     return deelkromme(k,t0,t1);
 }
+bool is_cirkelboog(const Kromme& k) { P c,n; return cirkelboog(k,c,n); }
 
 double dichtst(const Kromme& k,P q) {
     double best=1e300,t=0;
@@ -377,7 +379,7 @@ P Drager::voet(P q,P& n,P hint) const {
                 P e=q-s;
                 double du=dot(kruis(e,sv),m)/mm,dv=dot(kruis(su,e),m)/mm;
                 double nu=std::clamp(bu+du,-.25,1.25),nv=std::clamp(bv+dv,-.25,1.25);
-                bool klaar=std::abs(nu-bu)+std::abs(nv-bv)<1e-15;
+                bool klaar=std::abs(nu-bu)+std::abs(nv-bv)<1e-14;
                 bu=nu; bv=nv;
                 if (klaar) { rust=true; break; }
             }
@@ -405,6 +407,8 @@ P Drager::voet(P q,P& n,P hint) const {
         const int k=dichtste_roosterpunt(*rooster,q);
         double bu=(k/17)/16.,bv=(k%17)/16.;
         bool rust=false;
+        // Tot rust als de stap onder 1e-14 valt (zoals de projectie in de boolean; 1e-15 lag in de
+        // ruis van de stap en kostte de laatste stappen).
         for (int i=0;i<60;++i) {
             auto jt=lap(bu,bv);
             P m=kruis(jt.du,jt.dv);
@@ -413,7 +417,7 @@ P Drager::voet(P q,P& n,P hint) const {
             P e=q-jt.p;
             double du=dot(kruis(e,jt.dv),m)/mm,dv=dot(kruis(jt.du,e),m)/mm;
             double nu=std::clamp(bu+du,0.,1.),nv=std::clamp(bv+dv,0.,1.);
-            bool klaar=std::abs(nu-bu)+std::abs(nv-bv)<1e-15;
+            bool klaar=std::abs(nu-bu)+std::abs(nv-bv)<1e-14;
             bu=nu; bv=nv;
             if (klaar) { rust=true; break; }
         }
@@ -437,7 +441,7 @@ P Drager::voet(P q,P& n,P hint) const {
                 P e=q-jt.p;
                 double du=dot(kruis(e,jt.dv),m)/mm,dv=dot(kruis(jt.du,e),m)/mm;
                 double nu=std::clamp(au+du,-.25,1.25),nv=std::clamp(av+dv,-.25,1.25);
-                klaar=std::abs(nu-au)+std::abs(nv-av)<1e-15;
+                klaar=std::abs(nu-au)+std::abs(nv-av)<1e-14;
                 au=nu; av=nv;
             }
             if (!klaar) { au=bu; av=bv; klaar=voet_newton(buiten,q,au,av,-.25,1.25); }
@@ -664,10 +668,43 @@ Lap dek(const Drager& d,double u0,double u1,double v0,double v1,bool enkel) {
     return l;
 }
 
+// Vlakken waarin geen naad mag komen te liggen (zie lichaam(romp, vermijd)): punt en eenheidsnormaal.
+using Vermijd=std::vector<std::pair<P,P>>;
+// Ligt de meridiaan u van de drager (tussen de hoogtes v0 en v1) in of vlak bij een te vermijden vlak? Drie
+// punten van de meridiaan binnen 2 % van de straal van het vlak. Alleen een keuze van een vrije parameter (waar
+// de kern een band deelt), geen beslissing over de vorm: ruim genomen, zodat de naad in algemene ligging komt.
+bool meridiaan_vermeden(const Drager& d,double u,double v0,double v1,const Vermijd* vm) {
+    if (!vm || vm->empty()) return false;
+    const P er=d.x*wis::cos(u)+lokaal_y(d)*wis::sin(u);
+    auto punt=[&](double v) {
+        switch (d.soort) {
+        case Drager::cilinder: return d.o+d.z*v+er*d.r;
+        case Drager::kegel: return d.o+d.z*v+er*std::max(0.,d.r+v*wis::tan(d.hoek));
+        case Drager::bol: return d.o+d.z*(d.r*wis::sin(v))+er*(d.r*wis::cos(v));
+        default: return d.o+d.z*(d.r*wis::sin(v))+er*(d.R+d.r*wis::cos(v));
+        }
+    };
+    const double grens=.02*(std::abs(d.r)+std::abs(d.R))+1e-9;
+    for (auto& [c,n]:*vm) {
+        bool in=true;
+        for (double v:{v0,(v0+v1)/2,v1}) in=in && std::abs(dot(punt(v)-c,n))<=grens;
+        if (in) return true;
+    }
+    return false;
+}
+// Hoogtebereik van een stuk op zijn drager (zoals gebied()).
+std::pair<double,double> hoogtes(const Stuk& s) {
+    double v0=1e300,v1=-1e300;
+    const double ref=param(s.d,s.lussen.front().front().p.front()).u;
+    for (auto& l:s.lussen) for (auto& q:uitrol(s.d,l,ref,24)) { v0=std::min(v0,q.v); v1=std::max(v1,q.v); }
+    return {v0,v1};
+}
+
 // Deel een band langs N meridianen u + j 2pi/N: twee helften tussen twee omlopende lussen, vier
 // kwarten rond een top of pool (een kegel met zijn top of een bolkap met haar pool in het vlak).
-// Snijpunten op bestaande hoekpunten hebben de voorkeur: dan blijft elke zijde één rand.
-std::vector<Stuk> deel_band(const Stuk& s) {
+// Snijpunten op bestaande hoekpunten hebben de voorkeur: dan blijft elke zijde één rand. Geen meridiaan in
+// een te vermijden vlak (vm).
+std::vector<Stuk> deel_band(const Stuk& s,const Vermijd* vm=nullptr) {
     const auto& d=s.d;
     std::vector<int> band;
     for (std::size_t i=0;i<s.lussen.size();++i)
@@ -729,10 +766,16 @@ std::vector<Stuk> deel_band(const Stuk& s) {
         }
         return false;
     };
+    std::pair<double,double> vb{0,0};
+    if (vm && !vm->empty()) vb=hoogtes(s);
+    auto vermeden=[&](double u) {
+        for (int j=0;j<N;++j) if (meridiaan_vermeden(d,u+j*stap,vb.first,vb.second,vm)) return true;
+        return false;
+    };
     double beste=0; int bs=-1;
-    for (double u:kandidaten) if (vrij_van_gaten(u) && !langs_rand(u) && score(u)>bs) { bs=score(u); beste=u; }
+    for (double u:kandidaten) if (vrij_van_gaten(u) && !langs_rand(u) && !vermeden(u) && score(u)>bs) { bs=score(u); beste=u; }
     if (bs<0) {
-        for (int i=0;i<64 && bs<0;++i) { double u=-pi+2*pi*(i+.5)/64; if (vrij_van_gaten(u) && !langs_rand(u)) { bs=0; beste=u; } }
+        for (int i=0;i<64 && bs<0;++i) { double u=-pi+2*pi*(i+.5)/64; if (vrij_van_gaten(u) && !langs_rand(u) && !vermeden(u)) { bs=0; beste=u; } }
         eis(bs>=0,"afronden: geen vrije meridiaan om de band te delen");
     }
     // Snij elke bandlus op beide meridianen.
@@ -941,7 +984,9 @@ bool rechthoek(const Stuk& s,const Gebied& g) {
 bool volledige_lap(const Stuk& s,const Gebied& gb) {
     if (!rechthoek(s,gb)) return false;
     Lap lap=dek(s.d,gb.u0,gb.u1,gb.v0,gb.v1,false);
-    double sch=1e-9*std::max(1.,norm(s.d.o)+s.d.r+s.d.R);
+    // Niet ruimer dan de afstand waarop de schil twee hoekpunten als één ziet (1e-8 mm): een volledige lap neemt de
+    // zijden van de lap als randen, en een buur die de eigen rand houdt, moet in dezelfde hoekpunten eindigen.
+    double sch=std::min(1e-8,1e-9*std::max(1.,norm(s.d.o)+s.d.r+s.d.R));
     for (auto& k:s.lussen.front()) {
         bool gevonden=false;
         for (int i=0;i<4 && !gevonden;++i) {
@@ -1119,8 +1164,9 @@ std::vector<Stuk> deel_meridiaan(const Stuk& s,double mid,double uc) {
 }
 
 namespace {
-// Deel een omwentelingsvlak tot elk stuk binnen 170 graden ligt of een volledige lap is.
-void deel_breed(std::vector<Stuk> werk,std::vector<Stuk>& alle) {
+// Deel een omwentelingsvlak tot elk stuk binnen 170 graden ligt of een volledige lap is. Geen meridiaan in een
+// te vermijden vlak (vm).
+void deel_breed(std::vector<Stuk> werk,std::vector<Stuk>& alle,const Vermijd* vm=nullptr) {
     while (!werk.empty()) {
         Stuk t=werk.back(); werk.pop_back();
         auto gb=gebied(t);
@@ -1129,11 +1175,23 @@ void deel_breed(std::vector<Stuk> werk,std::vector<Stuk>& alle) {
             std::fprintf(stderr,"breed: soort %d u %g..%g v %g..%g lussen %zu krommen %zu o=(%g,%g,%g)\n",int(t.d.soort),
                          gb.u0,gb.u1,gb.v0,gb.v1,t.lussen.size(),t.lussen.front().size(),t.d.o.x,t.d.o.y,t.d.o.z);
         double mid=(gb.u0+gb.u1)/2,uc=mid;
-        // Weg van hoekpunten.
+        // Weg van hoekpunten, en van de naden tussen de stukken van een rand die geen cirkelboog is: die
+        // wordt door knoopinvoeging geknipt (deelkromme), en een knip vlak naast een bestaande knoop laat
+        // een vak van lengte nul achter (een cirkelboog wordt uit zijn eindpunten opnieuw opgebouwd). De
+        // meridiaan is een vrije keuze: hij komt in algemene ligging tegenover de rand.
+        std::vector<double> naden;
+        for (auto& l:t.lussen) for (auto& k:l) {
+            P c,n;
+            if (cirkelboog(k,c,n)) continue;
+            for (std::size_t i=1;i+1<k.k.size();++i)
+                if (k.k[i]>0 && k.k[i]<1 && k.k[i]!=k.k[i-1]) naden.push_back(param(t.d,k(k.k[i])).u);
+        }
         for (int poging=0;poging<20;++poging) {
             bool vrij=true;
             for (auto& l:t.lussen) for (auto& k:l)
                 vrij=vrij && std::abs(draai_bij(param(t.d,k.p.front()).u,mid)-uc)>1e-4;
+            for (double u:naden) vrij=vrij && std::abs(draai_bij(u,mid)-uc)>1e-4;
+            vrij=vrij && !meridiaan_vermeden(t.d,uc,gb.v0,gb.v1,vm);
             if (vrij) break;
             uc=mid+(gb.u1-gb.u0)*0.0123*(poging+1)*(poging%2?1:-1);
         }
@@ -1145,6 +1203,44 @@ void deel_breed(std::vector<Stuk> werk,std::vector<Stuk>& alle) {
 // Een splinevlak met een samengevallen rand (een driezijdig vlak met een top) waarvan de lus precies
 // uit de overige randen van zijn lap bestaat: de volledige lap, want de top is een singulier punt van
 // de parametrisering en kan niet in een trimlus liggen.
+// Een volle torus: één vlak dat alleen door zijn twee naden begrensd is (een parallel om de as en een meridiaan om
+// de buis, elk heen en terug, alle vier gesloten in hetzelfde punt). Het loopt in beide richtingen rond en past in
+// geen lap; het wordt een rooster van 4 x 4 rechthoeken in (u, v) met cirkelbogen als randen (elk 90 graden om de
+// as en 90 graden om de buis). De hoekpunten liggen op de drager, het eerste is het punt van de naden zelf; elke
+// rand wordt één keer gemaakt en door beide buren gebruikt.
+bool deel_volle_torus(const Stuk& s,std::vector<Stuk>& uit) {
+    const auto& d=s.d;
+    if (d.soort!=Drager::torus || !(d.R>d.r) || !(d.r>0) || s.lussen.size()!=1 || s.lussen[0].size()!=4) return false;
+    const double maat=d.R+d.r;
+    for (auto& k:s.lussen[0]) if (norm(k.p.front()-k.p.back())>1e-9*maat) return false;
+    for (auto& k:s.lussen[0]) if (norm(k.p.front()-s.lussen[0][0].p.front())>1e-9*maat) return false;
+    constexpr int N=4;
+    const P q=s.lussen[0][0].p.front();
+    const UV a=param(d,q);
+    const P y=lokaal_y(d);
+    std::array<std::array<P,N>,N> p;
+    for (int i=0;i<N;++i) for (int j=0;j<N;++j) {
+        if (!i && !j) { p[0][0]=q; continue; }
+        const double u=a.u+2*pi*i/N,v=a.v+2*pi*j/N;
+        const P er=d.x*wis::cos(u)+y*wis::sin(u);
+        p[i][j]=d.o+er*(d.R+d.r*wis::cos(v))+d.z*(d.r*wis::sin(v));
+    }
+    // par[i][j]: parallel op v_j van u_i naar u_i+1; mer[i][j]: meridiaan op u_i van v_j naar v_j+1.
+    std::array<std::array<Kromme,N>,N> par,mer;
+    for (int i=0;i<N;++i) for (int j=0;j<N;++j) {
+        const double v=a.v+2*pi*j/N,u=a.u+2*pi*i/N;
+        par[i][j]=boog(d.o+d.z*(d.r*wis::sin(v)),d.z,p[i][j],p[(i+1)%N][j]);
+        const P er=d.x*wis::cos(u)+y*wis::sin(u);
+        mer[i][j]=boog(d.o+er*d.R,kruis(er,d.z),p[i][j],p[i][(j+1)%N]);
+    }
+    for (int i=0;i<N;++i) for (int j=0;j<N;++j) {
+        nurbs::Lus l{par[i][j],mer[(i+1)%N][j],nurbs::keer(par[i][(j+1)%N]),nurbs::keer(mer[i][j])};
+        if (!s.zin) l=nurbs::keer(l);
+        uit.push_back(Stuk{d,s.zin,{l}});
+    }
+    return true;
+}
+
 bool lap_met_top(const Stuk& s) {
     if (s.d.soort!=Drager::spline || s.lussen.size()!=1) return false;
     const auto& lap=s.d.lap;
@@ -1207,6 +1303,7 @@ bool deel_top(const Stuk& s,std::vector<Stuk>& uit) {
     return true;
 }
 
+}
 // Een gedeelde rand die in één vlak geknipt is, ook in zijn buren knippen.
 void knip_gedeeld(std::vector<Stuk>& alle) {
     std::vector<P> knopen;
@@ -1245,9 +1342,11 @@ void knip_gedeeld(std::vector<Stuk>& alle) {
         l=uit;
     }
 }
-}
 
-nurbs::Lichaam lichaam(const Romp& romp) {
+nurbs::Lichaam lichaam(const Romp& romp) { return lichaam(romp,{}); }
+
+nurbs::Lichaam lichaam(const Romp& romp,const std::vector<std::pair<P,P>>& vermijd) {
+    const Vermijd* vm=vermijd.empty()?nullptr:&vermijd;
     std::vector<Stuk> alle;
     for (auto& s:stukken(romp,true)) {
         if (s.d.soort==Drager::torus) {
@@ -1261,7 +1360,8 @@ nurbs::Lichaam lichaam(const Romp& romp) {
             }
             if (wis::hypot(c,sn)>1e-9) s.d.v0=wis::atan2(sn,c);
         }
-        if (omwenteling(s.d)) deel_breed(deel_band(s),alle);
+        if (deel_volle_torus(s,alle)) continue;
+        if (omwenteling(s.d)) deel_breed(deel_band(s,vm),alle,vm);
         else alle.push_back(s);
     }
     // Knippen in de buren kan een volledige lap breken: dan alsnog delen, en opnieuw knippen.
@@ -1273,7 +1373,7 @@ nurbs::Lichaam lichaam(const Romp& romp) {
             if (omwenteling(t.d) && deel_top(t,nieuw)) { meer=true; continue; }
             if (omwenteling(t.d)) {
                 auto gb=gebied(t);
-                if (!(gb.u1-gb.u0<groot_stuk-1e-3) && !volledige_lap(t,gb)) { deel_breed({t},nieuw); meer=true; continue; }
+                if (!(gb.u1-gb.u0<groot_stuk-1e-3) && !volledige_lap(t,gb)) { deel_breed({t},nieuw,vm); meer=true; continue; }
             }
             nieuw.push_back(t);
         }
@@ -1298,6 +1398,11 @@ nurbs::Lichaam lichaam(const Romp& romp) {
             std::vector<nurbs::Lus> gaten;
             for (std::size_t i=0;i<s.lussen.size();++i) if (i!=buiten) gaten.push_back(s.lussen[i]);
             g.vlak(s.lussen[buiten],gaten);
+            // De drager zelf (punt, normaal en richting uit STEP, exact) blijft bij het vlak: een beslissing over
+            // ligging in dat vlak gebeurt later op de drager, niet op de afgeronde punten van zijn randen.
+            auto a=std::make_shared<nurbs::Analytisch>();
+            a->soort=0; a->o=d.o; a->z=d.z; a->x=d.x; a->zin=s.zin;
+            g.velden.back().analytisch=a;
             continue;
         }
         Lap lap;

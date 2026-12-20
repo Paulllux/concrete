@@ -71,6 +71,40 @@ void buisnet(const Schroef& b, bool bol, Net& net) {
     for (auto& p:net.monsters) for (double& coord:p) coord*=1000;
 }
 
+// Ligt geen punt in twee normaalschijven (straal r) van de schroeflijn g(t) = (R cos t, R sin t, h t), 0 <= t <= T?
+// Snijden de schijven op t en s = t + d elkaar in x, dan heeft f(tau) = |x - g(tau)|^2 / 2 een kritiek punt in t en
+// in s. f'' = L^2 - (x - g).g'' >= L^2 - R |x - g(tau)| (L = |g'|, |g''| = R) en |x - g(tau)| <= r + L d / 2 tussen
+// t en s: voor r + L d / 2 < rho = L^2 / R is f strikt bol en kan dat niet. Dus d >= d0 = 2 (rho - r) / L, en ook
+// |g(t) - g(s)| <= 2r: k(d) = 2 R^2 (1 - cos d) + h^2 d^2 <= 4 r^2, dus d <= 2r / h. Bewijs dat k(d) > 4 r^2 op
+// [d0, min(T, 2r/h)] door halveren met een ondergrens per deelinterval (1 - cos is daar minstens 1 - het grootste
+// cos van het interval, h^2 d^2 minstens die in het begin). Doubles met een marge van 1e-9 van 4 r^2 (ver boven de
+// afrondingsfout van deze uitdrukkingen); lukt het niet binnen 2^20 deelintervallen, dan onbewezen.
+bool schijven_vrij(double R, double h, double r, double T) {
+    if (!(R>0 && h>0 && r>0 && T>0)) return false;
+    const double L2=R*R+h*h, L=wis::hypot(R,h), rho=L2/R;
+    if (!(r<rho*(1-1e-9))) return false;
+    const double d0=2*(rho-r)/L, d1=std::min(T,2*r/h);
+    if (d0>=d1) return true;
+    const double grens=4*r*r*(1+1e-9);
+    const double tweepi=6.283185307179586;
+    std::vector<std::pair<double,double>> stapel{{d0,d1}};
+    long long werk=0;
+    while (!stapel.empty()) {
+        auto [a,b]=stapel.back();
+        stapel.pop_back();
+        if (++werk>(1<<20)) return false;
+        // het grootste cos op [a, b]: 1 als er een veelvoud van 2 pi in ligt
+        const double k=std::ceil(a/tweepi);
+        const double maxcos=k*tweepi<=b?1.:std::max(wis::cos(a),wis::cos(b));
+        if (2*R*R*(1-maxcos)+h*h*a*a>grens) continue;
+        if (!(b-a>1e-12*d1)) return false;
+        const double m=(a+b)/2;
+        stapel.push_back({m,b});
+        stapel.push_back({a,m});
+    }
+    return true;
+}
+
 struct Snede {
     P c, raaklijn;
     std::array<P,4> rand;
@@ -148,7 +182,9 @@ void schroeflijn(const Recept& o, Model& m, Net& net, bool met_step) {
     // positief geprojecteerd op beide radiale richtingen en dus ook
     // op alle tussenliggende. Dan f''=h²+straal*(x.u)>0, h=spoed/2pi.
     // Neem ook ruimte voor de omstraal van de STL-veelhoek.
-    if (100*straal<=101*r || 100*abs(o.spoed)<=404*r)
+    // Anders het algemene bewijs voor de normaalschijven (schijven_vrij), met 1% ruimte voor de STL-veelhoek.
+    if ((100*straal<=101*r || 100*abs(o.spoed)<=404*r) &&
+        !schijven_vrij(ben(straal),std::abs(ben(o.spoed))/6.283185307179586,1.01*ben(r),6.283185307179586*ben(o.windingen)))
         throw NietOndersteund("vrije windingen van de schroeflijn niet bewezen");
     const R omtrek=2*pi()*straal, lengte=wortel(omtrek*omtrek+o.spoed*o.spoed);
     const R padlengte=o.windingen*lengte, schijf=pi()*r*r;

@@ -40,9 +40,7 @@ struct Lezer {
         if (c=='(') { a.t='l'; a.l=lijst(); return a; }
         if (c=='#') {
             ++i; a.t='r';
-            std::size_t b=i;
-            while (i<t.size() && std::isdigit((unsigned char)t[i])) ++i;
-            a.r=std::stoi(t.substr(b,i-b));
+            a.r=geheel();
             return a;
         }
         if (c=='\'') {
@@ -68,13 +66,19 @@ struct Lezer {
         a.t='n';
         std::size_t b=i;
         while (i<t.size() && (std::isdigit((unsigned char)t[i]) || t[i]=='.' || t[i]=='-' || t[i]=='+' || t[i]=='E' || t[i]=='e')) ++i;
-        std::string g=t.substr(b,i-b);
-        if (!g.empty() && g.back()=='.') g.pop_back();
-        auto e=g.find_first_of("Ee");
-        if (e!=std::string::npos && e>0 && g[e-1]=='.') g.erase(e-1,1);
-        auto res=std::from_chars(g.data(),g.data()+g.size(),a.n);
-        eis(res.ec==std::errc() && !g.empty(),"STEP: ongeldig getal");
+        // Rechtstreeks uit de tekst (zonder kopie): from_chars leest "1." en "1.E-9" zoals strtod, met
+        // dezelfde waarde als zonder de punt.
+        auto res=std::from_chars(t.data()+b,t.data()+i,a.n);
+        eis(res.ec==std::errc() && i>b,"STEP: ongeldig getal");
         return a;
+    }
+    // Een niet-negatief geheel getal (een entiteitnummer).
+    int geheel() {
+        std::size_t b=i;
+        long long n=0;
+        while (i<t.size() && std::isdigit((unsigned char)t[i])) { n=n*10+(t[i]-'0'); eis(n<=2147483647,"STEP: nummer te groot"); ++i; }
+        eis(i>b,"STEP: nummer verwacht");
+        return int(n);
     }
     std::vector<Arg> lijst() {
         spatie();
@@ -102,11 +106,11 @@ P een(P a) { double l=norm(a); eis(l>0,"STEP: nulrichting"); return a/l; }
 P dwars(P z) { return een(kruis(z,std::abs(z.z)<0.7?P{0,0,1}:P{1,0,0})); }
 
 struct Bestand {
-    std::map<int,Ent> e;
+    std::vector<Ent> e;       // op nummer
+    std::vector<char> heeft;
     const Ent& at(int id) const {
-        auto it=e.find(id);
-        eis(it!=e.end(),"STEP: ontbrekende entiteit");
-        return it->second;
+        eis(id>=0 && std::size_t(id)<e.size() && heeft[std::size_t(id)],"STEP: ontbrekende entiteit");
+        return e[std::size_t(id)];
     }
     const Ent& at(const Arg& a) const { eis(a.t=='r',"STEP: verwijzing verwacht"); return at(a.r); }
     P punt(const Arg& a) const {
@@ -129,11 +133,7 @@ struct Bestand {
     }
 };
 
-Bestand lees(const std::string& pad) {
-    std::ifstream in(pad,std::ios::binary);
-    eis(bool(in),"STEP: bestand niet leesbaar");
-    std::stringstream ss; ss<<in.rdbuf();
-    std::string t=ss.str();
+Bestand lees_tekst(const std::string& t) {
     Bestand b;
     auto d=t.find("DATA;");
     eis(d!=std::string::npos,"STEP: geen DATA");
@@ -143,9 +143,7 @@ Bestand lees(const std::string& pad) {
         if (l.i>=t.size() || t.compare(l.i,6,"ENDSEC")==0) break;
         eis(t[l.i]=='#',"STEP: entiteit verwacht");
         ++l.i;
-        std::size_t s=l.i;
-        while (std::isdigit((unsigned char)t[l.i])) ++l.i;
-        int id=std::stoi(t.substr(s,l.i-s));
+        const int id=l.geheel();
         l.spatie(); eis(t[l.i]=='=',"STEP: = verwacht"); ++l.i; l.spatie();
         Ent e;
         if (t[l.i]=='(') {
@@ -162,7 +160,8 @@ Bestand lees(const std::string& pad) {
             e.a=l.lijst();
         }
         l.spatie(); eis(t[l.i]==';',"STEP: ; verwacht"); ++l.i;
-        b.e.emplace(id,std::move(e));
+        if (std::size_t(id)>=b.e.size()) { b.e.resize(std::size_t(id)+1); b.heeft.resize(std::size_t(id)+1,0); }
+        if (!b.heeft[std::size_t(id)]) { b.e[std::size_t(id)]=std::move(e); b.heeft[std::size_t(id)]=1; }
     }
     return b;
 }
@@ -280,7 +279,13 @@ Drager drager(const Bestand& b,const Arg& ref) {
 }
 
 Romp lees_step(const std::string& pad,bool meerdere) {
-    auto b=lees(pad);
+    std::ifstream in(pad,std::ios::binary);
+    eis(bool(in),"STEP: bestand niet leesbaar");
+    std::stringstream ss; ss<<in.rdbuf();
+    return lees_step_tekst(ss.str(),meerdere);
+}
+Romp lees_step_tekst(const std::string& tekst,bool meerdere) {
+    auto b=lees_tekst(tekst);
     Romp r;
     std::map<int,int> knoop,ribbe;
     auto punt=[&](int id) {
@@ -304,7 +309,9 @@ Romp lees_step(const std::string& pad,bool meerdere) {
         return it->second;
     };
     int schillen=0;
-    for (auto& [id,e]:b.e) {
+    for (std::size_t id=0;id<b.e.size();++id) {
+        if (!b.heeft[id]) continue;
+        auto& e=b.e[id];
         if (e.type=="BREP_WITH_VOIDS") throw NietOndersteund("afronden: lichaam met holten");
         if (e.type!="MANIFOLD_SOLID_BREP") continue;
         ++schillen;

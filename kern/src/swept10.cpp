@@ -2,6 +2,7 @@
 #include "swept10.h"
 #include "swept10in.h"
 #include "swept10fam.h"
+#include <algorithm>
 #include <cstdlib>
 
 namespace wkern::swept10 {
@@ -105,7 +106,14 @@ Beweging lees_beweging(const Json& j) {
     Beweging b;
     if (j.soort != Json::lijst || j.size() < 2 || j[0].soort != Json::tekst) weiger("recept: beweging");
     const auto& s = j[0].s;
-    if (s == "schuif") { b.soort = Beweging::schuif; b.d = j[1].v3(); return b; }
+    if (s == "schuif") {
+        b.soort = Beweging::schuif; b.d = j[1].v3();
+        // Invoer één keer op het rooster van de richtingen (zoals de API): een component onder 1e-12 van de grootste
+        // is de ruis van een hoekfunctie bij een rechte hoek (cos 90° = 6e-17) en wordt exact nul.
+        const double m = std::max({std::abs(b.d[0]), std::abs(b.d[1]), std::abs(b.d[2])});
+        for (int i = 0; i < 3; ++i) if (std::abs(b.d[i]) <= 1e-12*m) b.d[i] = 0;
+        return b;
+    }
     if (s == "draai" || s == "schroef") {
         const Json& o = j[1];
         const Json* as = o.veld("as");

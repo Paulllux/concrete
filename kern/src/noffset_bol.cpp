@@ -342,6 +342,34 @@ Romp Bol::maak() {
         P z=kruis(m,P{0,0,1});
         if (norm(z)<.5) z=kruis(m,P{1,0,0});
         bol.z=een(z);
+        // Een bolstuk dat langs de meridianen meer dan 169 graden beslaat (een spitse hoek: de waaier van normalen
+        // reikt bijna of meer dan 90 graden van m), past niet in één rationaal stuk per richting. Het wordt dan een
+        // waaier van sectoren vanuit m (dat binnen het bolle stuk ligt: m is een som van zijn hoekrichtingen), één per
+        // rand: de rand en twee spaken (grote cirkels) naar m. Elke sector krijgt zijn eigen
+        // ligging van de bol: de evenaar door zijn rand, de polen aan weerszijden ervan, zodat de sector binnen
+        // 90 graden van de evenaar blijft (de spaken zijn grote cirkels, kleiner dan 90 graden).
+        double hoogste=0;
+        for (auto& k:rij) for (int j=0;j<=16;++j) hoogste=std::max(hoogste,std::abs(dot(k(j/16.)-bol.o,bol.z))/d);
+        if (hoogste>wis::sin(84.5*3.14159265358979323846/180)) {
+            const P c=bol.o+m*d;
+            auto spaak=[&](P a,P b) { return rolbal::boog(bol.o,een(kruis(a-bol.o,b-bol.o)),a,b); };
+            for (auto& k:rij) {
+                const P a=k.p.front(),b=k.p.back();
+                // De evenaar van de sector door a en het midden van de rand (een boog korter dan een halve cirkel).
+                const P kn0=kruis(a-bol.o,k(.5)-bol.o);
+                eis(norm(kn0)>0,"offset: rand van een bolstuk van lengte nul");
+                const P kn=een(kn0);
+                eis(norm(kruis(a-bol.o,c-bol.o))>1e-9*d*d && norm(kruis(b-bol.o,c-bol.o))>1e-9*d*d,
+                    "offset: spaak van een bolstuk ontaardt");
+                Drager s=bol;
+                s.z=dot(kn,m)>0?kn:kn*-1.;
+                P x=m-s.z*dot(m,s.z);
+                eis(norm(x)>1e-9,"offset: sector van een bolstuk ontaardt");
+                s.x=een(x);
+                uit.push_back({s,true,{nurbs::Lus{k,spaak(b,c),spaak(c,a)}}});
+            }
+            continue;
+        }
         uit.push_back({bol,true,{rij}});
     }
     Romp romp=rolbal::naai(uit);

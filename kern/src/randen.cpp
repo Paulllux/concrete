@@ -201,16 +201,20 @@ bool profielkeuze(const BRep& b, const std::vector<Punt3>& p, Id i,
 // Loopt het zijvlak tot een boring, volg dan die mantel over de volle
 // latbreedte. De middenlijn scheidt de beide takken buiten de cirkel.
 Maat einde(const BRep& b, Id i, const Wortel& x,
-           int k, int naar, std::vector<Begrenzing>& grenzen) {
+           int k, int naar, std::vector<Begrenzing>& grenzen, std::vector<Drager>& schuin) {
     if (i != geen) for (const auto& h : b.halfribben) {
         if (h.begin != i) continue;
         const auto d = drager(b.vlakken[b.lussen[h.lus].vlak].drager);
         // Een eindvlak dat schuin op de rand staat (bv. een eerdere
-        // afschuining) vraagt een lat die doorloopt tot ze dat vlak snijdt.
-        // De lat stopt hier recht in de knoop: weiger dan.
+        // afschuining) vraagt een lat die doorloopt tot ze dat vlak snijdt
+        // (maak verlengt haar over de hele latdoorsnede).
         if (d.as == 4 && d.normaal[k] != 0 &&
-            (d.normaal[(k+1)%3] != 0 || d.normaal[(k+2)%3] != 0))
-            throw NietOndersteund("lat eindigt op een schuin vlak");
+            (d.normaal[(k+1)%3] != 0 || d.normaal[(k+2)%3] != 0)) {
+            if (std::find_if(schuin.begin(),schuin.end(),[&](const Drager& e) {
+                    return e.normaal == d.normaal && e.peil == d.peil; }) == schuin.end())
+                schuin.push_back(d);
+            continue;
+        }
         if (d.as < 5 || d.as-5 == k) continue;
         const auto& c = d.cirkel;
         const Maat centrum = k == (d.as-5+1)%3 ? c.x : c.z;
@@ -316,9 +320,29 @@ void maak(Model& m, std::size_t aantal, const Bewerking& op, const Stuk& s, cons
     const auto [richting,x,z,sx,sz,hol] = s.hoek;
     const int k = int(richting), u = k == 0 ? 1 : 0, v = k == 2 ? 1 : 2;
     std::vector<Begrenzing> grenzen;
-    const Maat a = einde(b,s.begin,s.a,k,1,grenzen);
-    const Maat t = einde(b,s.eind,s.b,k,-1,grenzen);
+    std::vector<Drager> schuin_a, schuin_t;
+    Maat a = einde(b,s.begin,s.a,k,1,grenzen,schuin_a);
+    Maat t = einde(b,s.eind,s.b,k,-1,grenzen,schuin_t);
     const Maat h = x+sx*op.straal, y = z+sz*op.straal;
+    // Eindigt de rand op een schuin vlak (een eerdere afschuining), dan loopt de lat door tot ze dat vlak
+    // over haar hele doorsnede voorbij is: de afronding (of afschuining) wordt verlengd en door het schuine
+    // vlak afgesneden, zoals OCCT en Parasolid een afronding aan een schuin eindvlak afwerken. Het punt van het
+    // vlak boven een hoek (cu, cv) van de doorsnede: n_k q_k = peil - n_u cu - n_v cv, exact, naar buiten
+    // afgerond op het µm-rooster.
+    auto verleng = [&](const std::vector<Drager>& vlakken, Maat grens, int naar) {
+        for (const auto& d : vlakken) for (Maat cu : {x,h}) for (Maat cv : {z,y}) {
+            const Geheel teller = Geheel(d.peil)-Geheel(d.normaal[u])*Geheel(cu)-Geheel(d.normaal[v])*Geheel(cv);
+            Geheel noemer(d.normaal[k]), boven = teller;
+            if (noemer.teken() < 0) { noemer = -noemer; boven = -boven; }
+            // naar = 1: begin (lager), vloer; naar = -1: einde (hoger), plafond.
+            const Geheel q = naar > 0 ? boven.deel_vloer(noemer) : -((-boven).deel_vloer(noemer));
+            const Maat m = Maat(q.benadering());
+            grens = naar > 0 ? std::min(grens,m) : std::max(grens,m);
+        }
+        return grens;
+    };
+    a = verleng(schuin_a,a,1);
+    t = verleng(schuin_t,t,-1);
     if (std::abs(h) > 1000000000 || std::abs(y) > 1000000000)
         throw NietOndersteund("lat buiten lokaal bereik van 1 km");
     Doos vak{};

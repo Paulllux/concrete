@@ -74,6 +74,51 @@ target_link_libraries(concrete PUBLIC kernbron)
 add_executable(concrete_proef api/proef_concrete.cpp)
 set_target_properties(concrete_proef PROPERTIES OUTPUT_NAME wkern_concrete_proef)
 target_link_libraries(concrete_proef PRIVATE concrete)
+# Allplan-pariteit (concrete.h, laatste sectie; docs/ALLPLAN_API.md): elke functie tegen een onafhankelijke controle.
+add_executable(pariteit_proef api/proef_pariteit.cpp)
+set_target_properties(pariteit_proef PROPERTIES OUTPUT_NAME wkern_pariteit_proef)
+target_link_libraries(pariteit_proef PRIVATE concrete)
+# Bewerkbaar model (api/model.h): bouwboom met stabiele namen; proef met de put (docs/BEWERKBAAR.md).
+target_sources(concrete PRIVATE api/model.cpp)
+add_executable(model_proef api/proef_model.cpp)
+set_target_properties(model_proef PROPERTIES OUTPUT_NAME wkern_model_proef)
+target_link_libraries(model_proef PRIVATE concrete)
+# Python-module concrete (api/python_concrete.cpp + api/python/concrete): stabiele C-API van Python (abi3),
+# zonder afhankelijkheid. KERN_PYTHON = python.exe waarvan de koppen en python3.lib gebruikt worden (leeg:
+# niet bouwen). Uitvoer: bin/python/concrete/ (_concrete.pyd en __init__.py).
+set(KERN_PYTHON "" CACHE FILEPATH "python.exe voor de module concrete (leeg: niet bouwen)")
+if(KERN_PYTHON)
+    execute_process(COMMAND "${KERN_PYTHON}" -I -c
+        "import sysconfig,sys;print(sysconfig.get_paths()['include']);print(sys.base_prefix)"
+        OUTPUT_VARIABLE PY_UIT OUTPUT_STRIP_TRAILING_WHITESPACE RESULT_VARIABLE PY_FOUT)
+    if(PY_FOUT EQUAL 0)
+        string(REPLACE "\n" ";" PY_UIT "${PY_UIT}")
+        list(GET PY_UIT 0 PY_KOPPEN)
+        list(GET PY_UIT 1 PY_BASIS)
+        # Zonder CMAKE_RUNTIME_OUTPUT_DIRECTORY in de bouwmap (anders kwam de module in de wortel van de schijf).
+        if(CMAKE_RUNTIME_OUTPUT_DIRECTORY)
+            set(PY_UITMAP ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/python/concrete)
+        else()
+            set(PY_UITMAP ${CMAKE_CURRENT_BINARY_DIR}/python/concrete)
+        endif()
+        add_library(concrete_python MODULE api/python_concrete.cpp api/python_lichaam.cpp)
+        target_include_directories(concrete_python PRIVATE "${PY_KOPPEN}")
+        target_link_directories(concrete_python PRIVATE "${PY_BASIS}/libs")
+        target_compile_definitions(concrete_python PRIVATE Py_LIMITED_API=0x030C0000)
+        target_link_libraries(concrete_python PRIVATE concrete)
+        set_target_properties(concrete_python PROPERTIES OUTPUT_NAME _concrete PREFIX ""
+            LIBRARY_OUTPUT_DIRECTORY ${PY_UITMAP})
+        if(WIN32)
+            set_target_properties(concrete_python PROPERTIES SUFFIX ".pyd")
+        else()
+            set_target_properties(concrete_python PROPERTIES SUFFIX ".abi3.so")
+        endif()
+        add_custom_target(concrete_python_bron ALL
+            COMMAND ${CMAKE_COMMAND} -E make_directory ${PY_UITMAP}
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different ${CMAKE_CURRENT_SOURCE_DIR}/api/python/concrete/__init__.py
+                    ${PY_UITMAP}/__init__.py)
+    endif()
+endif()
 
 if(NOT KERN_PROEVEN)
     return()

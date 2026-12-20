@@ -6,6 +6,15 @@
 namespace wkern::vrij::rand {
 #include "gauss.inc"
 
+// Werk van de meting (aantal kwadraturen over deelintervallen), over alle randintegralen van één meting (meet()):
+// een vaste grens maakt van een meting die eindeloos blijft delen (een heel klein stuk rand) een snelle weigering.
+// Telt deterministisch (geen klok). grens 0: geen grens.
+inline thread_local std::size_t werk=0,werk_grens=0;
+inline void tel_werk() {
+    if (werk_grens && ++werk>werk_grens) throw NietOndersteund("te veel werk in de randintegraal (een heel klein stuk rand)");
+    if (!werk_grens) ++werk;
+}
+
 // De Bernstein-ellips met parameter 3,5 ligt binnen de schijf |z|<=2.
 // De Chebyshev-coëfficiënten zijn dus <=2 M/3,5^j. De integraal en
 // de positieve kwadratuur hebben beide norm 2 en komen overeen t/m
@@ -13,6 +22,7 @@ namespace wkern::vrij::rand {
 // Bij een afrondtwijfel gebruiken we |z|<=4 en rho=7,5. Ook het
 // intervalmidden blijft ingesloten bij meer dan 52 halveringen.
 template<class F> auto kwadratuur(const F& f,bool fijn,S midden,double h,int diepte) {
+    tel_werk();
     double M=f(midden.ruim((fijn?4:2)*h)).norm();
     if (!std::isfinite(M) || (M>64 && diepte<7)) throw Splits{};
     decltype(f(midden)) som;

@@ -85,10 +85,13 @@ struct Stuk {
     std::vector<nurbs::Lus> lussen;
 };
 Romp lees_step(const std::string& pad,bool meerdere=false); // meerdere: ook meer dan één schil
+Romp lees_step_tekst(const std::string& tekst,bool meerdere=false); // idem, de inhoud van het bestand
 std::vector<Romp> delen(const Romp&);                     // samenhangende delen
 Romp naai(const std::vector<Stuk>&);
 std::vector<Stuk> stukken(const Romp&);
 std::vector<Stuk> stukken(const Romp&,bool kleef); // kleef: eindpolen op de gedeelde hoekpunten
+// Een gedeelde rand die in één vlak geknipt is (een hoekpunt van een ander vlak ligt erop), ook in de buren knippen.
+void knip_gedeeld(std::vector<Stuk>&);
 // Een ribbe gekozen op haar omhullende doos (laag, hoog) of, met punt, als de ribbe door laag.
 // straal > 0: eigen straal voor deze ribbe (en haar raaklijnketen), anders die van de bewerking.
 struct Keuze { P laag,hoog; bool punt=false; double straal=0; };
@@ -120,6 +123,9 @@ Romp kamer(const Romp&,const Kamer&);
 // van de route; als gereedschap nog zonder, zodat bestaande uitkomsten gelijk blijven).
 nurbs::Lichaam extrusie(const parameters::W&,bool etiketten=false);
 nurbs::Lichaam lichaam(const Romp&);
+// Idem, met vlakken (punt, eenheidsnormaal) waarin geen naad mag komen te liggen: de meridianen waarlangs een band
+// of een breed vlak gedeeld wordt, komen er buiten (een vrije keuze van de kern, de vorm blijft dezelfde).
+nurbs::Lichaam lichaam(const Romp&,const std::vector<std::pair<P,P>>& vermijd);
 // Een gebied van een vlak verdikken langs zijn normaal (rolbal_verdik.cpp): het gereedschap (bovenvlak = offset
 // van het gebied, zijwand = regelvlak langs de normaal) en in soort de bewerking ('+' verdikken, '-' verdiepen).
 //   ["verdik", {"gebieden": [{"vlak": punt, "o": punt, "as": richting, "straal": r}, ...], "afstand": d}]
@@ -137,6 +143,9 @@ Romp plak(const Romp& lichaam,const Romp& gereedschap);
 // in gelijke rationale kwartstukken zoals nurbs::draai. Bij a == b een volle cirkel.
 Kromme boog(P c,P n,P a,P b);
 Kromme deelkromme(const Kromme&,double t0,double t1);
+// Een deel van een ribbe: een cirkelboog opnieuw uit zijn eindpunten (boog), anders deelkromme.
+Kromme deelrand(const Kromme&,double t0,double t1);
+bool is_cirkelboog(const Kromme&); // rationaal kwadratisch en op één cirkel
 Kromme verleng_begin(const Kromme&,P q); // langs haar eerste vak verlengd tot het punt het dichtst bij q
 double dichtst(const Kromme&,P q); // parameter van het dichtstbijzijnde punt
 

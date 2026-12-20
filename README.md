@@ -1,73 +1,116 @@
 # Concrete
 
-A boundary-representation (B-rep) solid modeling kernel in C++17, built to be exact and fast.
+**An exact, deterministic B-rep solid modeling kernel in C++17.**
+On the [brep-bench leaderboard](https://brepbench.org) it builds 650 of the 651 cases (December 2026), with
+the same result bit for bit on Windows and Linux.
 
-- **Exact where it can be:** planes, quadrics and tori, and their intersections in closed form
-  (the quadric intersection follows Dupont, Lazard, Lazard and Petitjean); sign decisions go
-  through semi-static filters with proven error bounds (Melquiond and Pion), then interval
-  arithmetic, then exact arithmetic.
-- **Measured where it cannot be:** sweeps along rigid motions, rolling-ball blends, offsets, lofts
-  and free-form patches become rational B-spline faces whose distance to the true surface is
+Concrete is the 3D kernel of my own drafting software for precast concrete, and it is open (MIT), so that
+others can use it and improve it.
+
+## Why another kernel
+
+- **Exact where it can be.** Planes, quadrics and tori meet in closed form, following Dupont, Lazard,
+  Lazard and Petitjean for the quadric intersection. Every yes/no decision (is this point on that face, do
+  these two faces touch, do they coincide) goes through floating-point filters with proven error bounds
+  (Melquiond and Pion, Shewchuk-style orientation predicates). Only when the filter cannot decide does it
+  fall back to interval and then exact arithmetic.
+- **No tolerant modeling.** Many kernels absorb near-tangent and near-coincident cases with per-edge
+  tolerances. Concrete decides them exactly, or refuses with a reason. Input from floating-point scripts is
+  put on a grid once, and everything after that is exact.
+- **Certified where it cannot be exact.** Sweeps along rigid motions, rolling-ball blends, offsets, lofts
+  and free-form patches become rational B-spline faces, and their distance to the true surface is
   measured, not assumed.
-- **The same bits on every platform:** strict IEEE arithmetic (no FMA contraction, no fast-math),
-  its own deterministic elementary functions (`kern/src/wis.cpp`, after fdlibm), stable ordering
-  everywhere. Windows (MSVC) and Linux (gcc) produce identical results, bit for bit.
-- **Mass properties from the faces themselves:** volume, area, centroid and inertia by exact
-  formulas or adaptive quadrature over the trimmed faces, independent of any mesh.
-- **Output:** closed, oriented STL and STEP (AP214, advanced B-rep).
-
-On [brep-bench](https://github.com/bmander/brep-bench) it builds 629 of the 630 cases as exact,
-valid B-rep solids.
+- **The same bits everywhere.** The kernel uses strict IEEE arithmetic (no FMA contraction, no
+  fast-math), its own deterministic elementary functions (after fdlibm), and stable ordering throughout.
+  MSVC on Windows and gcc on Linux give identical results.
+- **Mass properties from the faces themselves.** Volume, area, centroid and inertia come from exact
+  formulas or adaptive quadrature over the trimmed faces, not from a mesh.
+- **Honest failure.** An operation the kernel cannot do correctly throws with the reason. It never
+  returns a body it knows to be wrong.
 
 ## Building
 
 ```
-cmake -S kern -B build -DCMAKE_BUILD_TYPE=Release -DKERN_NAAM=Concrete -DKERN_BINAIR=brep-bench-concrete
+cmake -S kern -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j
 ```
 
-This builds the library with its C++ API (`kern/api/concrete.h`), the brep-bench runner
-`brep-bench-concrete`, and two small test programs. Any C++17 compiler: MSVC, gcc or clang.
+Any C++17 compiler works: MSVC, gcc or clang. With `-DKERN_PYTHON=<path to python.exe>` (Python 3.12 or
+later), the build also makes the Python module `concrete`. It uses the stable C API and has no other
+dependencies. To get the brep-bench runner, add
+`-DKERN_NAAM=Concrete -DKERN_BINAIR=brep-bench-concrete`.
 
 ## Using it
 
-From C++, through `kern/api/concrete.h`: a body is a value (`concrete::Lichaam`); primitives, sketches
-extruded or revolved, booleans, fillets and chamfers, shells and offsets, sweeps and lofts are
-functions on it; it gives its mass properties, a triangle mesh with a fixed id per face and edge, and
-STEP or STL. An error throws `concrete::Fout` with the reason; the kernel never returns a body it
-knows to be wrong.
+### C++ (`kern/api/concrete.h`)
 
-From the command line, the brep-bench runner reads a recipe — the solid as a sequence of the kernel's operations — and writes the
-solid:
+```cpp
+#include "concrete.h"
+using namespace concrete;
+
+Lichaam put = Lichaam::blok({0,0,0},{2000,1500,1800})
+            - Lichaam::blok({150,150,150},{1700,1200,1800})
+            - Lichaam::cilinder({-10,750,900},{1,0,0},250,170);   // base, axis, radius, height
+Massa m = put.massa();          // volume, area (with error bound), centroid, inertia
+put.schrijf_step("put.step");
+```
+
+A body is an immutable value. Every operation returns a new body:
+- primitives, sketches extruded or revolved;
+- booleans, fillets and chamfers, shells and offsets;
+- sweeps and lofts;
+- cutting with a plane, imprinting;
+- a face-by-face builder.
+
+From a body you get its mass properties, a triangle mesh with a fixed id per face and edge, and STEP or STL
+output.
+
+### Python, with build123d names
+
+```python
+from concrete import *
+
+@parameters(L=(800, 6000), B=(800, 6000), H=(500, 5000), wand=(80, 400), bodem=(80, 400))
+def put(L=2000, B=1500, H=1800, wand=150, bodem=150, r1=250, z1=900, schuin=30):
+    deel = Box(L, B, H, align=(Align.MIN,) * 3, label="put")
+    deel -= Pos(wand, wand, bodem) * Box(L - 2*wand, B - 2*wand, H, align=(Align.MIN,) * 3, label="binnen")
+    deel -= Pos(-10, B/2, z1) * Rot(0, 90, 0) * Cylinder(r1, wand + 20, align=(Align.CENTER, Align.CENTER, Align.MIN), label="gat1")
+    return chamfer(deel.edges("put/boven|put/*"), schuin)   # the top edges of the box
+```
+
+- **build123d names:** the module follows build123d's names (`Box`, `Cylinder`, `Pos`, `Rot`, `fillet`,
+  `chamfer`, selectors), so simple build123d scripts run on Concrete.
+- **Stable names:** every face and edge gets a name (`put/boven` = top face of the body labelled `put`).
+  That name survives later changes, so a model built from parameters stays editable.
+- **Examples:** in `kern/api/voorbeelden`.
+
+### Recipes (brep-bench)
 
 ```
 brep-bench-concrete <category>/<case> out.stl [out.step]
 ```
 
-Recipes are JSON files in `cases/<category>/<case>.json`, in the directory `cases` next to the
-runner's own directory; the environment variable `WKERN_RECEPTEN` points elsewhere (a directory of
-recipe files, or one JSON list of recipes). `kern/tools/brepbench.cpp` and `kern/tools/invoer.cpp`
-define the format and the operations. The recipes for all brep-bench cases are in the brep-bench
-repository under `kernels/concrete/cases`.
+A recipe is the solid as a list of the kernel's operations, in JSON. The recipes for all brep-bench cases
+are in the brep-bench repository under `kernels/concrete/cases`.
 
 ## Layout
 
-- `kern/src` — the kernel: geometry, booleans, blends, sweeps, the NURBS shell, measurement,
-  STL and STEP writers.
-- `kern/api` — the C++ API.
-- `kern/tools` — the brep-bench runner and its recipe reader.
-- `algebra` — exact integer and rational arithmetic, polynomials, real algebraic numbers.
-- `torus` — torus intersections.
-- `frans` — semi-static floating-point filters.
+- `kern/src`: the kernel. Geometry, exact predicates, booleans, blends, sweeps, the NURBS shell,
+  measurement, STL and STEP.
+- `kern/api`: the C++ API, the editable model (`model.h`) and the Python module.
+- `kern/tools`: the brep-bench runner and its recipe reader.
+- `algebra`: exact integer and rational arithmetic, polynomials, real algebraic numbers.
+- `torus`: torus intersections.
+- `frans`: semi-static floating-point filters.
 
-The source and its comments are written in Dutch.
+The source and its comments are in Dutch. Issues and pull requests in English are welcome.
 
 ## Contributing
 
-Improvements are welcome: open an issue or a pull request. Keep the results deterministic
-(no platform math functions, no unordered iteration that decides an order, stable sorts).
+See [CONTRIBUTING.md](CONTRIBUTING.md). Good places to start are the issues labelled
+`good first issue`.
 
 ## License
 
-MIT, see [LICENSE](LICENSE). Third-party notices (fdlibm, and the inspiration from leancad) are
-in [NOTICE](NOTICE).
+MIT, see [LICENSE](LICENSE). Third-party notices (fdlibm, and the inspiration from leancad) are in
+[NOTICE](NOTICE).

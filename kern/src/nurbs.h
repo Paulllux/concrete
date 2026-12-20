@@ -59,6 +59,7 @@ struct Lichaam {
     void cilinder(P oorsprong,P as,double straal,const Lus& buiten,bool om=false);
     void toets() const;
     Bouw meet_en_trianguleer(bool met_net=true) const; // zonder net: alleen de kwadratuur
+    P moment() const; // eerste momenten (integraal van x, y, z over de inhoud), kwadratuur zoals de meting
 private:
     Id punt(P p);
     int randnummer(const Kromme& k);

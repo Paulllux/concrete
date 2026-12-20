@@ -1,6 +1,7 @@
 #include "instructie.h"
 #include "nurbs.h"
 #include "wis.h"
+#include <emmintrin.h>
 
 namespace wkern::vrij11 {
 namespace {
@@ -18,28 +19,60 @@ void richting(int g,const Rij& k,std::size_t n) {
 
 // Lokale Cox-de Boor-basis. De laatste elevatiestap geeft tevens
 // de afgeleiden via de verschillen van twee bases van graad g-1.
+// Het vak: de eerste knoop in [0, n) groter dan t (zoals std::upper_bound), min één. Eerst het vak van
+// de vorige evaluatie met dezelfde knopen (Newton en kwadratuur blijven meestal in hetzelfde vak), dan
+// zonder sprongen halveren; beide geven precies hetzelfde vak.
+struct Vorig { const double* k=nullptr; std::size_t n=0; int s=-1; };
+thread_local Vorig vorig_vak[2]; // per richting (u, v) van de lap
+int vak_van(const Rij& k,std::size_t n,double t,int richting) {
+    Vorig& vorig=vorig_vak[richting];
+    const double* a=k.data();
+    if (vorig.k==a && vorig.n==n) {
+        const int s=vorig.s;
+        if (s>=0 && a[s]<=t && (std::size_t(s)+1==n || a[s+1]>t)) return s;
+    }
+    std::size_t lo=0,m=n;
+    while (m>1) {
+        const std::size_t half=m/2;
+        lo=a[lo+half]<=t?lo+half:lo;
+        m-=half;
+    }
+    const int s=int(lo+(a[lo]<=t))-1;
+    vorig.k=a; vorig.n=n; vorig.s=s;
+    return s;
+}
 struct Basis {
     int eerste;
     double b[16],d[16];   // alleen b[0..g] en d[0..g] worden gelezen (en hieronder gezet)
-    Basis(double t,int g,const Rij& k) {
+    Basis(double t,int g,const Rij& k,int richting=0) {
         b[0]=1; d[0]=0;
         eis(t>=-1e-14 && t<=1+1e-14,"buiten het parametergebied");
         t=std::clamp(t,0.,1.);
-        const int s=int(std::upper_bound(k.begin(),k.end()-g-1,t)-k.begin())-1;
+        const int s=vak_van(k,k.size()-std::size_t(g)-1,t,richting);
         eerste=s-g;
-        for (int h=1;h<=g;++h) {
-            double over=0,vorig=0;
+        if (g==0) return;
+        for (int h=1;h<g;++h) {
+            double over=0;
             for (int j=0;j<h;++j) {
                 const double a=k[s+j+1-h],z=k[s+j+1];
                 const double q=b[j]/(z-a);
                 b[j]=over+(z-t)*q;
                 over=(t-a)*q;
-                if (h==g) d[j]=g*(vorig-q);
-                vorig=q;
             }
             b[h]=over;
-            if (h==g) d[h]=g*vorig;
         }
+        // De laatste stap geeft ook de afgeleiden.
+        double over=0,vorig=0;
+        for (int j=0;j<g;++j) {
+            const double a=k[s+j+1-g],z=k[s+j+1];
+            const double q=b[j]/(z-a);
+            b[j]=over+(z-t)*q;
+            over=(t-a)*q;
+            d[j]=g*(vorig-q);
+            vorig=q;
+        }
+        b[g]=over;
+        d[g]=g*vorig;
     }
 };
 
@@ -129,25 +162,49 @@ void Lap::toets() const {
     }
 }
 
+// Dezelfde bewerkingen in dezelfde volgorde als
+//     t = k b[j], tv = k d[j];  z += t;  zv += tv;  r = r + q t;  rv = rv + q tv
+//     h += z a.b[i];  hu += z a.d[i];  hv += zv a.b[i];  s = s + r a.b[i];  su = su + r a.d[i];  sv = sv + rv a.b[i]
+//     s = s / h;  su = (su - s hu) / h;  sv = (sv - s hv) / h
+// maar twee getallen per SSE2-instructie: (x, y) en (z, gewicht), met 1 als vierde coördinaat van de pool
+// (1 t = t exact). IEEE 754 rondt elke baan apart af: bit voor bit dezelfde uitkomst.
 Jet Lap::operator()(double u,double v) const {
-    Basis a(u,gu,ku),b(v,gv,kv);
-    P s,su,sv;
-    double h=0,hu=0,hv=0;
+    Basis a(u,gu,ku,0),b(v,gv,kv,1);
+    const __m128d een=_mm_set_sd(1.0);
+    __m128d s_xy=_mm_setzero_pd(),s_zh=_mm_setzero_pd();
+    __m128d su_xy=_mm_setzero_pd(),su_zh=_mm_setzero_pd();
+    __m128d sv_xy=_mm_setzero_pd(),sv_zh=_mm_setzero_pd();
     for (int i=0;i<=gu;++i) {
-        P r,rv;
-        double z=0,zv=0;
+        const P* rij=p[std::size_t(a.eerste+i)].data()+b.eerste;
+        const double* wrij=w[std::size_t(a.eerste+i)].data()+b.eerste;
+        __m128d r_xy=_mm_setzero_pd(),r_zw=_mm_setzero_pd(),rv_xy=_mm_setzero_pd(),rv_zw=_mm_setzero_pd();
         for (int j=0;j<=gv;++j) {
-            const P q=p[a.eerste+i][b.eerste+j];
-            const double k=w[a.eerste+i][b.eerste+j];
-            const double t=k*b.b[j],tv=k*b.d[j];
-            z+=t; zv+=tv;
-            r=r+q*t; rv=rv+q*tv;
+            const __m128d q_xy=_mm_loadu_pd(&rij[j].x);
+            const __m128d q_z1=_mm_unpacklo_pd(_mm_load_sd(&rij[j].z),_mm_shuffle_pd(een,een,0));
+            const __m128d k=_mm_set1_pd(wrij[j]);
+            const __m128d ttv=_mm_mul_pd(k,_mm_set_pd(b.d[j],b.b[j]));   // (k b[j], k d[j])
+            const __m128d t=_mm_unpacklo_pd(ttv,ttv),tv=_mm_unpackhi_pd(ttv,ttv);
+            r_xy=_mm_add_pd(r_xy,_mm_mul_pd(q_xy,t));
+            r_zw=_mm_add_pd(r_zw,_mm_mul_pd(q_z1,t));
+            rv_xy=_mm_add_pd(rv_xy,_mm_mul_pd(q_xy,tv));
+            rv_zw=_mm_add_pd(rv_zw,_mm_mul_pd(q_z1,tv));
         }
-        h+=z*a.b[i]; hu+=z*a.d[i]; hv+=zv*a.b[i];
-        s=s+r*a.b[i]; su=su+r*a.d[i]; sv=sv+rv*a.b[i];
+        const __m128d ab=_mm_set1_pd(a.b[i]),ad=_mm_set1_pd(a.d[i]);
+        s_xy=_mm_add_pd(s_xy,_mm_mul_pd(r_xy,ab));   s_zh=_mm_add_pd(s_zh,_mm_mul_pd(r_zw,ab));
+        su_xy=_mm_add_pd(su_xy,_mm_mul_pd(r_xy,ad)); su_zh=_mm_add_pd(su_zh,_mm_mul_pd(r_zw,ad));
+        sv_xy=_mm_add_pd(sv_xy,_mm_mul_pd(rv_xy,ab)); sv_zh=_mm_add_pd(sv_zh,_mm_mul_pd(rv_zw,ab));
     }
-    s=s/h;
-    return {s,(su-s*hu)/h,(sv-s*hv)/h};
+    const __m128d h=_mm_unpackhi_pd(s_zh,s_zh),hu=_mm_unpackhi_pd(su_zh,su_zh),hv=_mm_unpackhi_pd(sv_zh,sv_zh);
+    s_xy=_mm_div_pd(s_xy,h); s_zh=_mm_div_pd(s_zh,h);
+    su_xy=_mm_div_pd(_mm_sub_pd(su_xy,_mm_mul_pd(s_xy,hu)),h);
+    su_zh=_mm_div_pd(_mm_sub_pd(su_zh,_mm_mul_pd(s_zh,hu)),h);
+    sv_xy=_mm_div_pd(_mm_sub_pd(sv_xy,_mm_mul_pd(s_xy,hv)),h);
+    sv_zh=_mm_div_pd(_mm_sub_pd(sv_zh,_mm_mul_pd(s_zh,hv)),h);
+    Jet j;
+    _mm_storeu_pd(&j.p.x,s_xy);   _mm_store_sd(&j.p.z,s_zh);
+    _mm_storeu_pd(&j.du.x,su_xy); _mm_store_sd(&j.du.z,su_zh);
+    _mm_storeu_pd(&j.dv.x,sv_xy); _mm_store_sd(&j.dv.z,sv_zh);
+    return j;
 }
 
 Lap deel(const Lap& l,double umin,double vmin) {
@@ -215,17 +272,21 @@ double Kromme::gewicht(double t) const {
     for (int i=0;i<=g;++i) h+=a.b[i]*w[a.eerste+i];
     return h;
 }
+// Ten opzichte van de eerste pool van het vak: een coördinaat die alle polen van het vak delen, komt er exact uit
+// (een rand in het vlak y = 730 blijft op 730; het gewogen gemiddelde van de polen zelf rondt af).
 std::pair<P,P> Kromme::raak(double t) const {
     vrij11::Basis a(t,g,k);
+    const P o=p[a.eerste];
     P s,d;
     double h=0,dh=0;
     for (int i=0;i<=g;++i) {
         int j=a.eerste+i;
         double b=w[j]*a.b[i],v=w[j]*a.d[i];
-        s=s+p[j]*b; d=d+p[j]*v;
+        const P q=p[j]-o;
+        s=s+q*b; d=d+q*v;
         h+=b; dh+=v;
     }
-    return {s/h,(d-s*(dh/h))/h};
+    return {o+s/h,(d-s*(dh/h))/h};
 }
 P Kromme::operator()(double t) const { return raak(t).first; }
 }

@@ -1935,7 +1935,12 @@ Romp bewerk(const Romp& r0,const std::vector<Keuze>& keuzes,double maat_in,bool 
                 for (int it=0;it<60;++it) {
                     if (!std::isfinite(f1) || !std::isfinite(f2) || !(std::abs(f2-f1)>0)) break;
                     const double t3=t2-f2*(t2-t1)/(f2-f1);
-                    if (!std::isfinite(t3) || std::abs(t3-x.T[z])>.2) return false;
+                    if (!std::isfinite(t3) || std::abs(t3-x.T[z])>.2) {
+                        // Op het plateau van de ruis (f1 en f2 verschillen alleen in de laatste bits)
+                        // schiet de secant weg; ligt f2 dan al binnen de grens, dan is dat de wortel.
+                        if (std::abs(f2)<1e-9*x.schaal) break;
+                        return false;
+                    }
                     t1=t2; f1=f2; t2=t3; f2=phi(t2);
                     if (std::abs(t2-t1)<1e-15) break;
                 }

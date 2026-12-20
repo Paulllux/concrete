@@ -1,3 +1,4 @@
+#include <cstdio>
 // Meting van een B-rep: oppervlakte, inhoud, zwaartepunt en traagheid met foutgrens.
 #include "meting.h"
 #include "meetveld.h"
@@ -574,9 +575,21 @@ Massameting bereken(const BRep& grens,const Breuk* volume) {
 } // namespace meting
 
 Massameting meet(const BRep& b) try {
+    // Werk: 20 000 kwadraturen plus 4 000 per ribbe (de bank vraagt hoogstens 663 per ribbe, de golfbal 22 558 in
+    // totaal). Een meting die verder deelt (een heel klein bolkapje bij een ribbe: honderdduizenden deelintervallen,
+    // tientallen seconden) weigert zo binnen een seconde.
+    vrij::rand::werk=0;
+    vrij::rand::werk_grens=20000+4000*b.ribben.size();
+    struct Terug { ~Terug() { vrij::rand::werk_grens=0; } } terug;
     auto volume=inhoud(b);
-    return meting::bereken(b,&volume);
+    auto m=meting::bereken(b,&volume);
+    if (omgeving_gezet("WKERN_KWAD_TEL")) std::fprintf(stderr,"kwadraturen %zu\n",vrij::rand::werk);
+    return m;
 } catch (const vrij::rand::Splits&) { throw NietOndersteund("onbeslist momentinterval"); }
+  catch (const NietOndersteund&) {
+    if (omgeving_gezet("WKERN_KWAD_TEL")) std::fprintf(stderr,"kwadraturen %zu (geweigerd)\n",vrij::rand::werk);
+    throw;
+}
 
 Breuk oppervlakte(const BRep& b) try {
     return meting::bereken(b,nullptr).oppervlakte;

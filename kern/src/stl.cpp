@@ -10,6 +10,7 @@
 #include <limits>
 #include <iterator>
 #include <numeric>
+#include <set>
 #include "wis.h"
 
 namespace wkern {
@@ -161,9 +162,77 @@ void toets_contacten(const Net& stl) {
 
 // Een driehoek die pas na afronding naar binary32 omklapt, ligt in een strook die smaller is dan
 // de afronding (de punt van een spits, twee randmonsters vlak bij elkaar). Trek dan in het bronnet
-// elke kant samen die korter is dan acht floatstappen, als het net daarbij een gesloten variëteit
-// blijft (de twee knopen hebben precies de twee overstaande knopen als gemeenschappelijke buren).
+// een kant samen (de twee knopen naar hun midden), als het net daarbij een gesloten variëteit blijft
+// (de twee knopen hebben precies de twee overstaande knopen als gemeenschappelijke buren).
 struct Omgeklapt : NietOndersteund { using NietOndersteund::NietOndersteund; };
+struct Samentrekking {
+    Net& net;
+    std::vector<std::vector<Id>> bij;  // de levende driehoeken per knoop
+    std::vector<char> weg;
+    bool ooit = false;
+    explicit Samentrekking(Net& n) : net(n), bij(n.monsters.size()), weg(n.driehoeken.size(), 0) {
+        for (Id j = 0; j < n.driehoeken.size(); ++j) for (Id i : n.driehoeken[j]) bij[i].push_back(j);
+    }
+    std::vector<Id> buren(Id a) const {
+        std::vector<Id> b;
+        for (Id j : bij[a]) for (Id i : net.driehoeken[j]) if (i != a) b.push_back(i);
+        std::stable_sort(b.begin(), b.end());
+        b.erase(std::unique(b.begin(), b.end()), b.end());
+        return b;
+    }
+    bool mag(Id a, Id b) const {
+        const auto ba = buren(a), bb = buren(b);
+        std::vector<Id> samen;
+        std::set_intersection(ba.begin(), ba.end(), bb.begin(), bb.end(), std::back_inserter(samen));
+        int gedeeld = 0;
+        for (Id j : bij[a]) {
+            const auto& t = net.driehoeken[j];
+            if (t[0] == b || t[1] == b || t[2] == b) ++gedeeld;
+        }
+        return samen.size() == 2 && gedeeld == 2;
+    }
+    // b gaat op in a, beide naar hun midden; de twee driehoeken met kant ab vervallen.
+    void trek(Id a, Id b) {
+        auto& p = net.monsters;
+        for (int i = 0; i < 3; ++i) p[a][i] = (p[a][i] + p[b][i]) / 2;
+        auto haal = [&](Id v, Id j) { auto& l = bij[v]; l.erase(std::find(l.begin(), l.end(), j)); };
+        for (Id j : std::vector<Id>(bij[b])) {
+            auto& t = net.driehoeken[j];
+            if (t[0] == a || t[1] == a || t[2] == a) {
+                weg[j] = 1;
+                for (Id i : t) haal(i, j);
+            } else {
+                for (auto& i : t) if (i == b) i = a;
+                haal(b, j);
+                bij[a].push_back(j);
+            }
+        }
+        ooit = true;
+    }
+    // Vervallen driehoeken en ongebruikte knopen weg (de volgorde blijft).
+    void sluit() {
+        auto& p = net.monsters;
+        auto& d = net.driehoeken;
+        std::vector<std::array<Id,3>> blijft;
+        for (Id j = 0; j < d.size(); ++j) if (!weg[j]) blijft.push_back(d[j]);
+        d.swap(blijft);
+        std::vector<Id> nieuw(p.size(), geen);
+        Id aantal = 0;
+        for (const auto& t : d) for (Id i : t) if (nieuw[i] == geen) nieuw[i] = 0;
+        for (Id i = 0; i < p.size(); ++i) if (nieuw[i] != geen) { nieuw[i] = aantal; p[aantal++] = p[i]; }
+        p.resize(aantal);
+        for (auto& t : d) for (auto& i : t) i = nieuw[i];
+    }
+};
+struct Kant {
+    double l; Id a, b;
+    bool operator<(const Kant& y) const { return l < y.l || (l == y.l && (a < y.a || (a == y.a && b < y.b))); }
+};
+double lengte(Vec a, Vec b) { const auto e = verschil(a, b); return std::sqrt(dot(e, e)); }
+
+// Elke kant korter dan acht floatstappen, de kortste eerst (dan op knopen). De lijst van korte kanten
+// wordt bij elke samentrekking alleen rond de twee knopen bijgewerkt (vroeger per ronde voor het hele
+// net opnieuw: kwadratisch in het aantal samentrekkingen, een minuut op een boot); dezelfde keuzes.
 bool samen_kort(const Net& bron, Net& uit) {
     if (bron.monsters.empty()) return false;
     uit = bron;
@@ -172,63 +241,66 @@ bool samen_kort(const Net& bron, Net& uit) {
     double grootste = 0;
     for (const auto& q : p) for (double x : q) grootste = std::max(grootste, std::abs(x));
     const double eps = 8 * std::ldexp(1.0, -24) * grootste;
-    bool ooit = false;
-    for (;;) {
-        std::vector<std::vector<Id>> bij(p.size());
-        for (Id j = 0; j < d.size(); ++j) for (Id i : d[j]) bij[i].push_back(j);
-        auto buren = [&](Id a) {
-            std::vector<Id> b;
-            for (Id j : bij[a]) for (Id i : d[j]) if (i != a) b.push_back(i);
-            std::stable_sort(b.begin(), b.end());
-            b.erase(std::unique(b.begin(), b.end()), b.end());
-            return b;
-        };
-        struct Kant { double l; Id a, b; };
-        std::vector<Kant> kort;
-        for (const auto& t : d) for (int k = 0; k < 3; ++k) {
+    Samentrekking s(uit);
+    std::set<Kant> kort;
+    auto voeg_kanten = [&](Id j) {
+        const auto& t = d[j];
+        for (int k = 0; k < 3; ++k) {
             const Id a = t[k], b = t[(k+1)%3];
             if (a >= b) continue;
-            const auto e = verschil(p[a], p[b]);
-            const double l = std::sqrt(dot(e, e));
-            if (l < eps) kort.push_back({l, a, b});
+            const double l = lengte(p[a], p[b]);
+            if (l < eps) kort.insert({l, a, b});
         }
-        std::stable_sort(kort.begin(), kort.end(), [](const Kant& x, const Kant& y) {
-            return x.l < y.l || (x.l == y.l && (x.a < y.a || (x.a == y.a && x.b < y.b)));
-        });
-        bool klaar = true;
+    };
+    for (Id j = 0; j < d.size(); ++j) voeg_kanten(j);
+    for (bool verder = true; verder;) {
+        verder = false;
         for (const auto& k : kort) {
-            const auto ba = buren(k.a), bb = buren(k.b);
-            std::vector<Id> samen;
-            std::set_intersection(ba.begin(), ba.end(), bb.begin(), bb.end(), std::back_inserter(samen));
-            int gedeeld = 0;
-            for (Id j : bij[k.a]) {
-                const auto& t = d[j];
-                if (t[0] == k.b || t[1] == k.b || t[2] == k.b) ++gedeeld;
-            }
-            if (samen.size() != 2 || gedeeld != 2) continue;
-            for (int i = 0; i < 3; ++i) p[k.a][i] = (p[k.a][i] + p[k.b][i]) / 2;
-            std::vector<std::array<Id,3>> nieuw;
-            for (auto t : d) {
-                bool a = false, b = false;
-                for (auto& i : t) { if (i == k.b) { i = k.a; b = true; } else if (i == k.a) a = true; }
-                if (a && b) continue;
-                nieuw.push_back(t);
-            }
-            d.swap(nieuw);
-            klaar = false;
-            ooit = true;
+            if (!s.mag(k.a, k.b)) continue;
+            const Id a = k.a, b = k.b;
+            for (auto it = kort.begin(); it != kort.end();)
+                it = it->a == a || it->b == a || it->a == b || it->b == b ? kort.erase(it) : std::next(it);
+            s.trek(a, b);
+            for (Id j : s.bij[a]) voeg_kanten(j);
+            verder = true;
             break;
         }
-        if (klaar) break;
     }
-    if (!ooit) return false;
-    // ongebruikte knopen weg
-    std::vector<Id> nieuw(p.size(), geen);
-    Id aantal = 0;
-    for (const auto& t : d) for (Id i : t) if (nieuw[i] == geen) nieuw[i] = 0;
-    for (Id i = 0; i < p.size(); ++i) if (nieuw[i] != geen) { nieuw[i] = aantal; p[aantal++] = p[i]; }
-    p.resize(aantal);
-    for (auto& t : d) for (auto& i : t) i = nieuw[i];
+    if (!s.ooit) return false;
+    s.sluit();
+    return true;
+}
+
+// Wat daarna nog omklapt: een naald waarvan de hoogte onder de afronding ligt maar geen kant onder
+// acht floatstappen (een waaier van tientallen smalle driehoeken rond één knoop). Trek dan de kortste
+// kant van zo'n driehoek samen, de kortste eerst, tot niets meer omklapt of niets meer mag.
+bool samen_omgeklapt(const Net& bron, Net& uit) {
+    if (bron.monsters.empty()) return false;
+    uit = bron;
+    auto& p = uit.monsters;
+    auto& d = uit.driehoeken;
+    Samentrekking s(uit);
+    auto rond = [&](Id i) { Vec q = p[i]; for (auto& x : q) x = double(float(x / 1000)); return q; };
+    for (;;) {
+        std::set<Kant> klapt;
+        for (Id j = 0; j < d.size(); ++j) {
+            if (s.weg[j]) continue;
+            const auto& t = d[j];
+            if (dot(normaal(rond(t[0]),rond(t[1]),rond(t[2])),normaal(p[t[0]],p[t[1]],p[t[2]])) > 0) continue;
+            Kant beste{0, geen, geen};
+            for (int k = 0; k < 3; ++k) {
+                const Id a = std::min(t[k], t[(k+1)%3]), b = std::max(t[k], t[(k+1)%3]);
+                const Kant x{lengte(p[a], p[b]), a, b};
+                if (beste.a == geen || x < beste) beste = x;
+            }
+            klapt.insert(beste);
+        }
+        bool gedaan = false;
+        for (const auto& k : klapt) if (s.mag(k.a, k.b)) { s.trek(k.a, k.b); gedaan = true; break; }
+        if (!gedaan) break;
+    }
+    if (!s.ooit) return false;
+    s.sluit();
     return true;
 }
 } // namespace
@@ -321,8 +393,14 @@ void schrijf_stl(const Net& net, const std::string& pad, std::optional<double> v
         schrijf_stl_net(net, pad, volume);
     } catch (const Omgeklapt&) {
         Net kort;
-        if (!samen_kort(net, kort)) throw;
-        schrijf_stl_net(kort, pad, volume);
+        const bool k = samen_kort(net, kort);
+        if (k) {
+            try { schrijf_stl_net(kort, pad, volume); return; }
+            catch (const Omgeklapt&) {}
+        }
+        Net plat;
+        if (!samen_omgeklapt(k ? kort : net, plat)) throw;
+        schrijf_stl_net(plat, pad, volume);
     }
 }
 

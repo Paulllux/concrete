@@ -15,6 +15,14 @@ P eenheid(P p) {
     eis(norm(p)>0,"nulrichting van oppervlak");
     return p/norm(p);
 }
+// Op een ontaarde zijde van de lap (de pool van een bol, de top van een kegel: een hele zijde is één punt) is
+// het raakvlak singulier en de eerste parameter onbepaald. Ligt p daar, dan is dat punt het antwoord; anders
+// begint Newton een twaalfde van de zijde naar binnen. Alleen waar lokaal() anders zou weigeren.
+bool ontaard_punt(const Jet& j) { const P n=kruis(j.du,j.dv); return !(dot(n,n)>1e-30); }
+P van_de_zijde(P q) {
+    auto in=[](double x) { return x<=0?1./12:x>=1?11./12:x; };
+    return {in(q.x),in(q.y),0};
+}
 // Kleinste kwadraten in het raakvlak, ook voor een ruimtelijke trim.
 P lokaal(Jet j,P d) {
     auto n=kruis(j.du,j.dv);
@@ -57,6 +65,11 @@ P Kaart::uv(P p) const {
     }
     for (int i=0;i<24;++i) {
         auto j=v.lap(q.x,q.y);
+        if (ontaard_punt(j)) {
+            if (norm(p-j.p)<=1e-12*(1+norm(p))) break;
+            q=van_de_zijde(q);
+            continue;
+        }
         P d=lokaal(j,p-j.p);
         q.x=std::clamp(q.x+d.x,0.,1.);
         q.y=std::clamp(q.y+d.y,0.,1.);
@@ -98,6 +111,8 @@ P Kaart::uv(P p) const {
             if (norm(oppervlak(s.x,s.y).p-p)<1e-7) return s;
         }
     }
+    if (!(norm(v.lap(q.x,q.y).p-p)<tol) && omgeving_gezet("WKERN_KLOK"))
+        std::fprintf(stderr,"projectie: p (%.17g,%.17g,%.17g) q (%.17g,%.17g) afstand %g\n",p.x,p.y,p.z,q.x,q.y,norm(v.lap(q.x,q.y).p-p));
     eis(norm(v.lap(q.x,q.y).p-p)<tol,"projectie van trim op lap mislukt");
     return q;
 }
@@ -105,8 +120,18 @@ P Kaart::uv(P p) const {
 namespace {
 // Integreer op de georiënteerde grens van het lichaam. V = 1/3 ∫ p.n dA.
 // De tweede component is positief volgens de uitwendige oriëntatie.
+// Eerste momenten (Lichaam::moment): -1 = inhoud; 0, 1, 2 = de integraal van x, y of z over het lichaam,
+// als randintegraal van x_k^2 / 2 n_k (divergentie van (x_k^2 / 2) e_k = x_k). Alleen moment() zet het.
+int moment_as=-1;
 M flux(Jet j,bool om) {
     auto n=kruis(j.du,j.dv);
+    if (moment_as>=0) {
+        // De tweede component is alleen de maat voor de stopgrens van de kwadratuur: x_k^2 / 2 |n| (+ |n|), zodat
+        // afrondruis op een vlak waar n_k nul is (een cilinder om de x_k-as) niet als slechte convergentie telt.
+        const double x=moment_as==0?j.p.x:moment_as==1?j.p.y:j.p.z,nk=moment_as==0?n.x:moment_as==1?n.y:n.z;
+        const double a=(x*x/2+1)*norm(n);
+        return {x*x*nk/2,om?-a:a};
+    }
     return {dot(j.p,n)/3,om?-norm(n):norm(n)};
 }
 template<class F> M vakken(const Rij& k,const F& f) {
@@ -180,6 +205,8 @@ M randintegraal(double a,double b,const std::function<M(double)>& f,int diepte,d
         fijn.dv+=dv; fijn.da+=da;
         return fijn;
     }
+    if (diepte>=14 && omgeving_gezet("WKERN_KWAD_SPOOR"))
+        std::fprintf(stderr,"kwadratuur: [%.17g, %.17g] grof (%.17g, %.17g) fijn (%.17g, %.17g) ruis %g\n",a,b,grof.v,grof.a,fijn.v,fijn.a,ruis);
     eis(diepte<14,"trimkwadratuur convergeert onvoldoende");
     M l,r;
     if (schud::munt()) {
@@ -215,6 +242,11 @@ struct RandKaart {
         for (int i=0;i<24;++i) {
             // Een tabelpunt kan net buiten [0, 1] liggen (op de voortgezette lap): dan daar beginnen.
             auto j=kaart.oppervlak(r.x,r.y);
+            if (ontaard_punt(j)) {
+                if (norm(p-j.p)<=1e-12*(1+norm(p))) break;
+                r=van_de_zijde(r);
+                continue;
+            }
             P d=lokaal(j,p-j.p);
             r.x=std::clamp(r.x+d.x,0.,1.);
             r.y=std::clamp(r.y+d.y,0.,1.);
@@ -462,6 +494,74 @@ M begrensd_stroken(const Lichaam& g,const Veld& v) {
     }
     return s;
 }
+// Een lus door een ontaarde zijde van de lap (de pool van een bol of de top van een kegel, waar een hele
+// zijde van de lap één punt is): daar springt de kaart van de parameter waarmee de ene ribbe aankomt naar die
+// waarmee de volgende vertrekt. In de kaart loopt de rand van het gebied dan langs die zijde; dat stuk telt mee
+// in de waaier (de flux is er nul, de stralen ernaartoe niet). Zonder sprong verandert er niets.
+M langs_ontaarde_zijden(const Lichaam& g,const Veld& v,const Kaart& kaart,P o) {
+    const auto& l=v.lap;
+    const std::size_t nu=l.p.size(),nv=l.p.front().size();
+    double maat=1;
+    for (auto& rij:l.p) for (P q:rij) maat=std::max(maat,norm(q));
+    const double tol=1e-12*maat;
+    // zijde: vaste parameter (0: u, 1: v) en zijn waarde; ontaard als alle polen samenvallen
+    struct Zijde { int as; double w; P punt; };
+    std::vector<Zijde> ontaard;
+    auto toets=[&](int as,std::size_t vast,double w) {
+        const P a=as==0?l.p[vast][0]:l.p[0][vast];
+        const std::size_t n=as==0?nv:nu;
+        for (std::size_t i=1;i<n;++i) if (norm((as==0?l.p[vast][i]:l.p[i][vast])-a)>tol) return;
+        ontaard.push_back({as,w,a});
+    };
+    toets(0,0,0); toets(0,nu-1,1); toets(1,0,0); toets(1,nv-1,1);
+    M s;
+    if (ontaard.empty()) return s;
+    auto kromme=[&](int i)->const Kromme& {return g.ribben[std::abs(i)-1].kromme;};
+    // Parameter in de kaart waarmee een ribbe in haar eindpunt (eind) of beginpunt aankomt: lineair
+    // doorgetrokken uit twee punten vlak ervoor (in het punt zelf is de kaart onbepaald).
+    auto grens=[&](const Kromme& k,bool eind) {
+        const double h1=1e-5,h2=2e-5;
+        const P a=kaart.uv(k(eind?1-h1:h1)),b=kaart.uv(k(eind?1-h2:h2));
+        return a*2.-b;
+    };
+    for (auto& lus:v.lussen) for (std::size_t i=0;i<lus.size();++i) {
+        const int a=lus[i],b=lus[(i+1)%lus.size()];
+        const Kromme& ka=kromme(a);
+        const P p=a>0?ka.p.back():ka.p.front();
+        for (auto& z:ontaard) {
+            if (norm(p-z.punt)>1e-9*maat) continue;
+            P qa=grens(ka,a>0),qb=grens(kromme(b),b<0);
+            (z.as==0?qa.x:qa.y)=z.w;
+            (z.as==0?qb.x:qb.y)=z.w;
+            qa.z=qb.z=0;
+            const P r=qb-qa;
+            if (!(norm(r)>1e-9)) break;
+            s+=randintegraal(0,1,[&](double t) {
+                const P q=qa+r*t,u=q-o;
+                const double jac=kruis(u,r).z;
+                return randintegraal(0,1,[&](double h) {
+                    const P x=o+u*h;
+                    return flux(kaart.oppervlak(x.x,x.y),v.om)*(h*jac);
+                });
+            });
+            break;
+        }
+    }
+    return s;
+}
+// Eerste moment over een vlak vlak (moment_as >= 0) zonder waaier: X = c + x a + y b is lineair in de kaart, dus
+// de integrand X_k^2 / 2 n_k is een veelterm en heeft een primitieve in a, F(a, b) = n_k / 2 * a (B² + A a B +
+// A² a² / 3) met A = x_k, B = c_k + y_k b. Green: de integraal over het vlak is de kringintegraal van F db. Geen
+// middelpunt van een waaier: een rand door dat middelpunt (een hoekpunt van het vlak) gaf daar alleen afrondruis,
+// vermenigvuldigd met x_k^2, en de kwadratuur convergeerde niet. Tweede component: de maat (x_k^2 / 2 + 1) |n|.
+M vlak_moment(const Kaart& kaart,const Veld& v,P q,P r) {
+    const P n=kruis(kaart.x,kaart.y);
+    auto as=[](P p) { return moment_as==0?p.x:moment_as==1?p.y:p.z; };
+    const double A=as(kaart.x),B=as(v.c)+as(kaart.y)*q.y,a=q.x;
+    const double I=a*(B*B+A*a*B+A*A*a*a/3);
+    const double maat=(I/2+a)*norm(n);
+    return M{I*as(n)/2,v.om?-maat:maat}*r.y;
+}
 M begrensd(const Lichaam& g,const Veld& v) {
     auto kromme=[&](int i)->const Kromme& {return g.ribben[std::abs(i)-1].kromme;};
     Kaart kaart(v,kromme(v.lussen.front().front())(.5));
@@ -476,7 +576,8 @@ M begrensd(const Lichaam& g,const Veld& v) {
             auto q=kaart.uv(p),r=lokaal(kaart.oppervlak(q.x,q.y),d);
             auto u=q-o;
             double jac=kruis(u,r).z*(id>0?1:-1);
-            if (!v.lap.gu && !v.straal) return flux(kaart.oppervlak(q.x,q.y),v.om)*(jac*.5);
+            if (!v.lap.gu && !v.straal && moment_as<0) return flux(kaart.oppervlak(q.x,q.y),v.om)*(jac*.5);
+            if (!v.lap.gu && !v.straal) return vlak_moment(kaart,v,q,r)*(id>0?1.:-1.);
             return randintegraal(0,1,[&](double h) {
                 P a=o+u*h;
                 return flux(kaart.oppervlak(a.x,a.y),v.om)*(h*jac);
@@ -496,7 +597,8 @@ M begrensd(const Lichaam& g,const Veld& v) {
             auto q=kaart.uv(p),r=lokaal(kaart.oppervlak(q.x,q.y),d);
             auto u=q-o;
             double jac=kruis(u,r).z*(id>0?1:-1);
-            if (!v.lap.gu && !v.straal) return flux(kaart.oppervlak(q.x,q.y),v.om)*(jac*.5);
+            if (!v.lap.gu && !v.straal && moment_as<0) return flux(kaart.oppervlak(q.x,q.y),v.om)*(jac*.5);
+            if (!v.lap.gu && !v.straal) return vlak_moment(kaart,v,q,r)*(id>0?1.:-1.);
             std::vector<double> h{0,1};
             if (v.lap.gu) for (int as=0;as<2;++as) {
                 const double c=as?o.y:o.x,du=as?u.y:u.x;
@@ -537,19 +639,66 @@ M begrensd(const Lichaam& g,const Veld& v) {
             kaart.tol=1e-7;
             return m;
         };
+        // Eerste moment over een vlak vlak (vlak_moment): de integrand F(a, b) db/dt draagt de afronding van zijn
+        // termen: a en db/dt zijn verschillen van coördinaten en afgeleiden ter grootte van |q| en |r|. Langs een rand
+        // waar a of db/dt exact nul is (een rand door de oorsprong van de kaart, of evenwijdig aan a) is de integrand
+        // alleen die ruis, en de vaste ondergrens van de kwadratuur (1e-10 per eenheid van de parameter) ligt eronder.
+        // Ondergrens hier: 1e-13 van de grootte van de termen, (|B| + |A| w + 1)² w |r| met w = |a| + |b| + 1, per vak
+        // bemonsterd (de afronding van de integrand met ruime marge, geen tolerantie op de uitkomst).
+        const bool vlak_mom=!v.lap.gu && !v.straal && moment_as>=0;
         for (std::size_t j=1;j<k.k.size();++j)
             if (k.k[j-1]<k.k[j]) {
                 M m;
+                if (vlak_mom) {
+                    auto as=[](P p) { return moment_as==0?p.x:moment_as==1?p.y:p.z; };
+                    double grootte=0;
+                    for (int i=0;i<=16;++i) {
+                        auto [p,d]=k.raak(k.k[j-1]+(k.k[j]-k.k[j-1])*i/16);
+                        const P q=kaart.uv(p),r=lokaal(kaart.oppervlak(q.x,q.y),d);
+                        const double w=std::abs(q.x)+std::abs(q.y)+1;
+                        const double B=std::abs(as(v.c))+std::abs(as(kaart.y))*std::abs(q.y),A=std::abs(as(kaart.x));
+                        grootte=std::max(grootte,(B+A*w+1)*(B+A*w+1)*w*norm(r));
+                    }
+                    m=randintegraal(k.k[j-1],k.k[j],term,0,1e-13*grootte);
+                } else
                 try { m=randintegraal(k.k[j-1],k.k[j],term); }
                 catch (const NietOndersteund&) { m=tweede(k.k[j-1],k.k[j]); }
                 s+=m;
             }
     }
+    if (v.lap.gu) s+=langs_ontaarde_zijden(g,v,kaart,o);
     return s;
 }
 }
 namespace {
 const Kromme& ribben_kromme(const Lichaam& g,int id) { return g.ribben[std::abs(id)-1].kromme; }
+// Kruist een trimrand van v een binnenknoop van zijn lap binnen een vak van de rand (een tekenwissel van q - knoop
+// tussen twee monsters van hetzelfde vak)? Een knoop van de rand zelf op de knooplijn telt niet (daar breekt de
+// kwadratuur al).
+bool rand_kruist_knoop(const Lichaam& g,const Veld& v) {
+    const Rij ku=binnenknopen(v.lap.ku),kv=binnenknopen(v.lap.kv);
+    if (ku.empty() && kv.empty()) return false;
+    Kaart kaart(v,ribben_kromme(g,v.lussen.front().front())(.5));
+    for (auto& lus:v.lussen) for (int id:lus) {
+        const auto& k=ribben_kromme(g,id);
+        for (std::size_t j=1;j<k.k.size();++j) {
+            const double a=k.k[j-1],b=k.k[j];
+            if (!(a<b)) continue;
+            constexpr int n=16;
+            P vorig{};
+            for (int i=0;i<=n;++i) {
+                P q;
+                try { q=kaart.uv(k(a+(b-a)*i/n)); } catch (const NietOndersteund&) { return false; } // de gewone route beslist
+                if (i>0) {
+                    for (double x:ku) if ((vorig.x-x)*(q.x-x)<0) return true;
+                    for (double y:kv) if ((vorig.y-y)*(q.y-y)<0) return true;
+                }
+                vorig=q;
+            }
+        }
+    }
+    return false;
+}
 // Volgt de enige lus van een lap precies de rand van de lap (door de vier hoeken, elk randpunt op een
 // zijde)? Dan is het vlak de hele lap, ook als de randkrommen andere krommen zijn (exacte cirkels op een
 // gepast regelvlak). Alleen als terugval: een hoek met een keerpunt (de afgeleide van de lap nul) maakt
@@ -601,7 +750,9 @@ Bouw Lichaam::meet_en_trianguleer(bool met_net) const {
             // meteen stroken langs de andere richting (zie begrensd_stroken); de waaier verfijnt daar
             // lang over de knooplijnen voor ze opgeeft. Anders eerst de gewone waaier (bestaande
             // uitkomsten blijven gelijk), dan de gedeelde.
-            struct Grens { Grens() { rand_werk=0; rand_grens=20000; } ~Grens() { rand_grens=-1; } };
+            // Werkgrens van de gewone waaier: de gevallen van de bank die ermee slagen hebben er hoogstens
+            // enkele honderden deelintegralen nodig; daarboven geeft ze op (de gedeelde waaier volgt).
+            struct Grens { Grens() { rand_werk=0; rand_grens=2000; } ~Grens() { rand_grens=-1; } };
             bool gelukt=false;
             const std::size_t nu=binnenknopen(v.lap.ku).size(),nv=binnenknopen(v.lap.kv).size();
             if (std::max(nu,nv)>=12 && std::min(nu,nv)<=2) {
@@ -609,6 +760,14 @@ Bouw Lichaam::meet_en_trianguleer(bool met_net) const {
                 catch (const NietOndersteund& x) {
                     if (tijd) std::fprintf(stderr,"meting: vlak %zu stroken: %s\n",std::size_t(&v-&velden[0]),x.what());
                 }
+            }
+            // Kruist een trimrand een binnenknoop van de lap binnen een van zijn eigen vakken, dan heeft de integrand
+            // langs die rand daar een knik: de gewone waaier kan dan schijnbaar convergeren (twee Gaussregels die even
+            // fout zijn; een snede 5e-4 mm in een mantel: 4e-6 te veel oppervlakte). Dan meteen de gedeelde waaier.
+            if (!gelukt && rand_kruist_knoop(*this,v)) {
+                // Weigert de gedeelde waaier (een projectie van de rand), dan de gewone zoals voorheen.
+                try { m=begrensd_knopen(*this,v); gelukt=true; route[vi]="knopen"; }
+                catch (const NietOndersteund&) {}
             }
             if (!gelukt) {
                 Grens grens;
@@ -665,5 +824,56 @@ Bouw Lichaam::meet_en_trianguleer(bool met_net) const {
     if (met_net) b.net=trianguleer(*this);
     if (tijd) std::fprintf(stderr,"meting: met net %.3f s\n",sinds(t0));
     return b;
+}
+// Eerste momenten van het lichaam (de integraal van x, y en z over de inhoud): dezelfde kwadratuur en
+// dezelfde keuze per vlak als meet_en_trianguleer, met de flux x_k^2 / 2 n_k. Zwaartepunt = moment / inhoud.
+P Lichaam::moment() const {
+    toets();
+    struct Terug { ~Terug() { moment_as=-1; } } terug;
+    double uit[3]={0,0,0};
+    for (int as=0;as<3;++as) {
+        moment_as=as;
+        for (auto& v:velden) {
+            M m;
+            try {
+                if (v.volledig) m=volledig(v);
+                else if (v.lap.gu && (!binnenknopen(v.lap.ku).empty() || !binnenknopen(v.lap.kv).empty())) {
+                    struct Grens { Grens() { rand_werk=0; rand_grens=2000; } ~Grens() { rand_grens=-1; } };
+                    bool gelukt=false;
+                    const std::size_t nu=binnenknopen(v.lap.ku).size(),nv=binnenknopen(v.lap.kv).size();
+                    if (std::max(nu,nv)>=12 && std::min(nu,nv)<=2) {
+                        try { m=begrensd_stroken(*this,v); gelukt=true; }
+                        catch (const NietOndersteund&) {}
+                    }
+                    if (!gelukt && rand_kruist_knoop(*this,v)) {
+                        try { m=begrensd_knopen(*this,v); gelukt=true; }
+                        catch (const NietOndersteund&) {}
+                    }
+                    if (!gelukt) {
+                        Grens grens;
+                        try { m=begrensd(*this,v); gelukt=true; }
+                        catch (const NietOndersteund&) {}
+                    }
+                    if (!gelukt) m=begrensd_knopen(*this,v);
+                } else m=begrensd(*this,v);
+            } catch (const NietOndersteund& x) {
+                if (omgeving_gezet("WKERN_KLOK")) {
+                    std::fprintf(stderr,"moment %d: vlak %zu %s faalt: %s\n",as,std::size_t(&v-&velden[0]),
+                                 v.lap.gu?"lap":v.straal?"cilinder":"vlak",x.what());
+                    for (auto& l:v.lussen) for (int id:l) {
+                        auto& k=ribben_kromme(*this,id);
+                        std::size_t n=0;
+                        for (std::size_t j=1;j<k.k.size();++j) n+=k.k[j]>k.k[j-1];
+                        std::fprintf(stderr,"   ribbe %d graad %d vakken %zu polen %zu (%.6f,%.6f,%.6f)-(%.6f,%.6f,%.6f)\n",id,k.g,n,k.p.size(),
+                                     k.p.front().x,k.p.front().y,k.p.front().z,k.p.back().x,k.p.back().y,k.p.back().z);
+                    }
+                }
+                if (!lus_is_rand(*this,v)) throw;
+                m=volledig(v);
+            }
+            uit[as]+=m.v;
+        }
+    }
+    return {uit[0],uit[1],uit[2]};
 }
 }

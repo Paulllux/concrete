@@ -690,6 +690,7 @@ Tekst ja(bool t) { return t?".T.":".F."; }
 
 struct Bestand {
     Tekst data;
+    Tekst vertegenwoordiging="ADVANCED_BREP_SHAPE_REPRESENTATION"; // open vlakken: oppervlaktemodel
     int nummer=0;
     std::unordered_map<Tekst,Tekst> gedeeld;
     Tekst zet(const Tekst& s) {
@@ -956,16 +957,18 @@ struct Bestand {
             p[i][0]=x[i]; p[i][1]=z[i]; p[i][2]=y[i];
             w[i][0]=w[i][2]=1; w[i][1]=h[i][0];
         }
-        // Tussentoets op de drie homogene controlepunten per boog.
+        // Tussentoets op de drie homogene controlepunten per boog: binnen 1e-9 mm en binnen 1e-8 van de rolstraal (een
+        // dunne buis meet anders relatief fout: inhoud en oppervlakte hangen van r af).
+        const double grens=std::min(1e-9,1e-8*ben(s.r));
         for(int i=0;i<20;++i){
             double t=(i+.5)/20;
             V begin=l[0].baan(t),eind=l[2].baan(1-t),c=s.middelpunten(t);
             V v=(begin-c)+(eind-c);
             double k=norm(v)/(2*ben(s.r));
-            if(norm(Benadering::waarde(x,t)-begin)>1e-9 ||
-               norm(Benadering::waarde(y,t)-eind)>1e-9 ||
-               norm(Benadering::waarde(z,t)*(1/Benadering::waarde(h,t)[0])-(c+v*(.5/(k*k))))>1e-9)
-                weiger("rolbaan te steil voor B-spline");
+            const double fout=std::max({norm(Benadering::waarde(x,t)-begin),norm(Benadering::waarde(y,t)-eind),
+                norm(Benadering::waarde(z,t)*(1/Benadering::waarde(h,t)[0])-(c+v*(.5/(k*k))))});
+            if(fout>1e-9) weiger("rolbaan te steil voor B-spline");
+            if(fout>grens) weiger("rolbaan: B-spline niet binnen 1e-8 van de rolstraal (te dunne buis voor deze benadering)");
         }
         return bezier(p,w);
     }
@@ -1022,8 +1025,8 @@ struct Bestand {
                    eind+" GEOMETRIC_REPRESENTATION_ITEM() RATIONAL_B_SPLINE_SURFACE("+
                    lijst(w)+") REPRESENTATION_ITEM('') SURFACE())");
     }
-    Lijst vorm(const nurbs::Lichaam& g) {
-        g.toets();
+    // De vlakken van een gerichte schil (ook een open vlakkenlichaam), met hun ribben en punten.
+    Lijst vlakken_van(const nurbs::Lichaam& g) {
         Lijst punten,ribben,vlakken;
         for (auto p:g.punten) punten.push_back(knoop(xyz(p)));
         for (auto& e:g.ribben)
@@ -1057,6 +1060,18 @@ struct Bestand {
             else d=drager({v.straal?S::cilinder:S::vlak,xyz(v.c),xyz(v.n),dwars(xyz(v.n)),v.straal});
             vlakken.push_back(zet("ADVANCED_FACE('',"+lijst(lussen)+","+d+","+ja(zelfde)+")"));
         }
+        return vlakken;
+    }
+    // Een open vlakkenlichaam: één open schil in een oppervlaktemodel.
+    struct OpenSchil { const nurbs::Lichaam& g; };
+    Lijst vorm(const OpenSchil& o) {
+        vertegenwoordiging="MANIFOLD_SURFACE_SHAPE_REPRESENTATION";
+        auto schil=zet("OPEN_SHELL('',"+lijst(vlakken_van(o.g))+")");
+        return {zet("SHELL_BASED_SURFACE_MODEL('',("+schil+"))")};
+    }
+    Lijst vorm(const nurbs::Lichaam& g) {
+        g.toets();
+        Lijst vlakken=vlakken_van(g);
         auto schil=[&](std::size_t i,std::size_t j) {
             return zet("CLOSED_SHELL('',"+lijst(Lijst(vlakken.begin()+i,vlakken.begin()+j))+")");
         };
@@ -1329,6 +1344,14 @@ struct Bestand {
         return lichamen;
     }
     template<class Grens> void schrijf(const Grens& g,const Tekst& pad) {
+        const Tekst t=inhoud(g);
+        std::ofstream uit(std::filesystem::u8path(pad),std::ios::binary);
+        uit<<t;
+        uit.close();
+        if (!uit) throw std::runtime_error("STEP-bestand niet geschreven");
+    }
+    // Het hele bestand als tekst.
+    template<class Grens> Tekst inhoud(const Grens& g) {
         zet("APPLICATION_CONTEXT('automotive design')");
         zet("APPLICATION_PROTOCOL_DEFINITION('international standard','automotive_design',2000,#1)");
         zet("PRODUCT_CONTEXT('',#1,'mechanical')");
@@ -1346,15 +1369,11 @@ struct Bestand {
         zet("PRODUCT_RELATED_PRODUCT_CATEGORY('part',$,(#10))");
         auto vormen=vorm(g);
         vormen.insert(vormen.begin(),basis({},Z,X));
-        auto rep=zet("ADVANCED_BREP_SHAPE_REPRESENTATION('',"+lijst(vormen)+",#9)");
+        auto rep=zet(vertegenwoordiging+"('',"+lijst(vormen)+",#9)");
         zet("SHAPE_DEFINITION_REPRESENTATION(#13,"+rep+")");
-        std::ofstream uit(std::filesystem::u8path(pad),std::ios::binary);
-        uit<<"ISO-10303-21;\nHEADER;\nFILE_DESCRIPTION(('B-rep'),'2;1');\n"
-            "FILE_NAME('" KERN_NAAM "','',(''),(''),'" KERN_NAAM "','" KERN_NAAM "','');\n"
-            "FILE_SCHEMA(('AUTOMOTIVE_DESIGN'));\nENDSEC;\nDATA;\n"
-           <<data<<"ENDSEC;\nEND-ISO-10303-21;\n";
-        uit.close();
-        if (!uit) throw std::runtime_error("STEP-bestand niet geschreven");
+        return "ISO-10303-21;\nHEADER;\nFILE_DESCRIPTION(('B-rep'),'2;1');\n"
+               "FILE_NAME('" KERN_NAAM "','',(''),(''),'" KERN_NAAM "','" KERN_NAAM "','');\n"
+               "FILE_SCHEMA(('AUTOMOTIVE_DESIGN'));\nENDSEC;\nDATA;\n"+data+"ENDSEC;\nEND-ISO-10303-21;\n";
     }
 };
 }
@@ -1372,6 +1391,9 @@ void bew::step(const bew::Huid& g,const std::string& pad) {
 void schrijf_step(const nurbs::Lichaam& grens,const std::string& pad) {
     Bestand{}.schrijf(grens,pad);
 }
+void schrijf_step_open(const nurbs::Lichaam& grens,const std::string& pad) {
+    Bestand{}.schrijf(Bestand::OpenSchil{grens},pad);
+}
 
 void schrijf_step(const BRep& grens,const std::string& pad) {
     if (grens.vlakken.empty()) weiger("leeg lichaam");
@@ -1385,6 +1407,22 @@ void schrijf_step(const BRep& grens,const std::string& pad) {
     }
     try {
         Bestand{}.schrijf(Geometrie(grens),pad);
+    } catch (const vrij::rand::Splits&) { weiger("onbesliste snijtak"); }
+}
+// Dezelfde STEP als tekst, zonder bestand (de route rond leest haar eigen uitvoer zo terug).
+std::string step_tekst(const nurbs::Lichaam& grens) {
+    return Bestand{}.inhoud(grens);
+}
+std::string step_tekst(const BRep& grens) {
+    if (grens.vlakken.empty()) weiger("leeg lichaam");
+    if (!grens.vrij) {
+        BRep vrij;
+        vrij.vrij=std::make_shared<vrij::Geometrie>();
+        vrij::neem_grens_over(vrij,grens,{},false);
+        return step_tekst(vrij);
+    }
+    try {
+        return Bestand{}.inhoud(Geometrie(grens));
     } catch (const vrij::rand::Splits&) { weiger("onbesliste snijtak"); }
 }
 }

@@ -89,6 +89,9 @@ std::unique_ptr<Uitdr> afstand_blad(const Lagen&,double d,bool krimp,int blad);
 std::unique_ptr<Uitdr> lichaam_blad(const Lagen&,int blad);
 std::unique_ptr<Uitdr> verschil(std::unique_ptr<Uitdr> a,std::unique_ptr<Uitdr> b,int blad_b);
 std::unique_ptr<Uitdr> lossing_blad(const Lagen&,const std::vector<char>& gekozen,double k,double z0,int blad);
+// Gekozen wanden (per vlak van de romp) evenwijdig verschoven over d, of weggenomen (de buren verlengd).
+std::unique_ptr<Uitdr> verschoven_blad(const Lagen&,const std::vector<char>& gekozen,double d,int blad);
+std::unique_ptr<Uitdr> zonder_blad(const Lagen&,const std::vector<char>& gekozen,int blad);
 // De romp van een uitdrukking (doorsneden, gebeurtenissen, vlakken, naaien).
 Romp bouw(const Uitdr&,const Lagen&);
 }

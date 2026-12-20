@@ -164,7 +164,26 @@ Weergave vernet(const N::Lichaam& g,double koorde) {
                 if (e<0) std::reverse(r.begin(),r.end());
                 for (std::size_t i=1;i<r.size();++i) kanten.push_back({plaats(r[i-1]),plaats(r[i])});
             }
-            wkern::detail::kaartnet(kaart,kanten);
+            try { wkern::detail::kaartnet(kaart,kanten); }
+            catch (const std::runtime_error& e) {
+                if (wkern::omgeving_gezet("WKERN_NET_SPOOR")) {
+                    std::fprintf(stderr,"vernet: %s op vlak %zu (lap %d straal %g om %d), %zu lussen\n",e.what(),f,
+                                 v.lap.gu,v.straal,int(v.om),v.lussen.size());
+                    for (auto& lus:v.lussen) for (int e2:lus) {
+                        auto r=rijen[std::abs(e2)-1];
+                        if (e2<0) std::reverse(r.begin(),r.end());
+                        std::fprintf(stderr,"  ribbe %d g %d knopen",e2,g.ribben[std::abs(e2)-1].kromme.g);
+                        for (double t:g.ribben[std::abs(e2)-1].kromme.k) std::fprintf(stderr," %.17g",t);
+                        std::fprintf(stderr,"\n  polen");
+                        for (auto& q:g.ribben[std::abs(e2)-1].kromme.p) std::fprintf(stderr," (%.17g,%.17g,%.17g)",q.x,q.y,q.z);
+                        std::fprintf(stderr,"\n");
+                        for (Id j:r) { const NP p=alle[j]; const NP q=uv[lokaal.at(j)];
+                            std::fprintf(stderr," (%.9g,%.9g,%.9g|%.12g,%.12g)",p.x,p.y,p.z,q.x,q.y); }
+                        std::fprintf(stderr,"\n");
+                    }
+                }
+                throw;
+            }
             const std::size_t rand=kaart.monsters.size();
             if (v.lap.gu || v.straal) {
                 // Binnenpunten waar het vlak krom is: tweede differenties op een grof rooster geven per

@@ -226,6 +226,18 @@ struct Bouwer {
             for (int k=0;k+1<m;++k) zoek(zs[k],ts[k],zs[k+1],ts[k+1],grens,0);
             grens.push_back(h1);
             std::stable_sort(grens.begin(),grens.end());
+            // Grenzen binnen tolz van de vorige vallen samen, zodat de plakken aansluiten. Een stuk dunner dan tolz
+            // weglaten liet een spleet tussen twee plakken: hun kappen werden dan elk apart gebouwd, met maar één kant
+            // (een dunne plak waarin een gebeurtenis ligt, bv. een begraven paal net onder de offset van de plaat).
+            {
+                std::vector<double> samen{grens.front()};
+                for (std::size_t q=1;q<grens.size();++q) {
+                    if (grens[q]-samen.back()>tolz) { samen.push_back(grens[q]); continue; }
+                    // h1 blijft (een grenshoogte van de buren); de grens ervoor schuift op, behalve h0 zelf.
+                    if (q+1==grens.size() && samen.size()>1) samen.back()=grens[q];
+                }
+                grens=samen;
+            }
             for (std::size_t q=0;q+1<grens.size();++q) {
                 if (grens[q+1]-grens[q]<=tolz) continue;
                 Plak p;
@@ -243,6 +255,17 @@ struct Bouwer {
                 tekens.push_back(t);
             }
         }
+        // Een plak dunner dan de resolutie van het naaien (1e-9 van de maat: twee punten dichterbij zijn één punt) kan
+        // de romp meestal niet dragen: haar boven- en onderrand vallen samen. Sluit de schil daardoor niet, dan is dat de
+        // reden van de weigering (een paal die net boven de offset van de plaat uitsteekt).
+        std::string dun;
+        for (auto& p:plakken)
+            if (dun.empty() && p.zb-p.za<1e-9*maat) {
+                char t[200];
+                std::snprintf(t,sizeof t,"offset: een plak van %.3g mm hoog (op z = %.9g), dunner dan de resolutie van de romp (%.3g mm)",
+                              p.zb-p.za,p.za,1e-9*maat);
+                dun=t;
+            }
         if (omgeving_gezet("WKERN_OFFSET_SPOOR"))
             for (auto& p:plakken) {
                 std::fprintf(stderr,"plak %.12g .. %.12g: %zu lussen",p.za,p.zb,p.mid.size());
@@ -253,7 +276,22 @@ struct Bouwer {
         struct Rand { std::vector<std::vector<El>> onder,boven; std::vector<std::vector<Kromme>> kr; };
         std::vector<Rand> randen(plakken.size());
         std::map<long long,std::vector<Q>> punten; // per hoogte (als sleutel afgerond)
-        auto hsleutel=[&](double z) { return (long long)std::llround(z/(1e-9*maat)); };
+        // De hoogte als sleutel: de index van haar grenshoogte (de grenzen van de plakken, binnen tolz samengenomen).
+        // Een afgeronde hoogte (vroeger op 1e-9 van de maat) nam twee grenzen samen die dichter bij elkaar liggen dan dat
+        // raster maar verder dan tolz (een dunne plak), en knipte dan randen op de hoekpunten van de andere hoogte.
+        std::vector<double> sleutelhoogten;
+        for (auto& p:plakken) { sleutelhoogten.push_back(p.za); sleutelhoogten.push_back(p.zb); }
+        std::stable_sort(sleutelhoogten.begin(),sleutelhoogten.end());
+        {
+            std::vector<double> samen;
+            for (double z:sleutelhoogten) if (samen.empty() || z-samen.back()>tolz) samen.push_back(z);
+            sleutelhoogten=samen;
+        }
+        auto hsleutel=[&](double z) {
+            auto it=std::lower_bound(sleutelhoogten.begin(),sleutelhoogten.end(),z-tolz);
+            eis(it!=sleutelhoogten.end() && std::abs(*it-z)<=tolz,"offset: hoogte buiten de grenzen van de plakken");
+            return (long long)(it-sleutelhoogten.begin());
+        };
         for (std::size_t q=0;q<plakken.size();++q) {
             auto& p=plakken[q];
             auto& rd=randen[q];
@@ -442,6 +480,7 @@ struct Bouwer {
                 std::fprintf(stderr,"rand %zu heen %d terug %d (%g,%g,%g)-(%g,%g,%g)\n",i,heen[i],terug[i],a.x,a.y,a.z,b.x,b.y,b.z);
             }
         }
+        if (fout && !dun.empty()) throw NietOndersteund(dun);
         if (fout) throw NietOndersteund("offset: schil niet gesloten ("+std::to_string(fout)+" randen)");
         // Meer dan één samenhangend deel (een offset die het lichaam splitst): losse lichamen.
         std::vector<std::size_t> groep(r.vlakken.size()),eerste(r.randen.size(),r.vlakken.size());
@@ -630,6 +669,97 @@ Romp lossing(const Romp& r,const std::vector<P>& punten,P trek,P neutraal,double
     }
     const double k=-wis::tan(graden*pi/180)*(c>0?1:-1);
     auto U=lossing_blad(L,gekozen,k,L.hoogte(neutraal),0);
+    return bouw(*U,L);
+}
+
+// De gekozen vlakken (een punt in elk), aangevuld met buren op dezelfde drager (een cilinder die de romp
+// in twee helften heeft, een vlak dat in stukken ligt): de gebruiker kiest één vlak, de kern ziet er twee.
+std::vector<char> kies_vlakken(const Romp& r,const std::vector<P>& punten,const char* wat) {
+    std::vector<char> gekozen(r.vlakken.size(),0);
+    for (P p:punten) {
+        const int f=vind_vlak(r,p);
+        eis(f>=0,(std::string(wat)+": geen vlak door een gekozen punt").c_str());
+        gekozen[std::size_t(f)]=1;
+    }
+    const double tol=1e-9*std::max(1.,r.maat());
+    auto zelfde=[&](const rolbal::Vlak& a,const rolbal::Vlak& b) {
+        if (a.d.soort!=b.d.soort || a.zin!=b.zin) return false;
+        const P za=eenheid(a.d.z),zb=eenheid(b.d.z);
+        if (a.d.soort==Drager::vlak)
+            return norm(za-zb)<=1e-12 && std::abs(vrij11::dot(b.d.o-a.d.o,za))<=tol;
+        if (a.d.soort==Drager::cilinder) {
+            const P d=b.d.o-a.d.o;
+            return norm(vrij11::kruis(za,zb))<=1e-12 && std::abs(a.d.r-b.d.r)<=tol && norm(d-za*vrij11::dot(d,za))<=tol;
+        }
+        return false;
+    };
+    std::vector<std::vector<std::size_t>> bij(r.randen.size());
+    for (std::size_t f=0;f<r.vlakken.size();++f) for (auto& l:r.vlakken[f].lussen) for (int id:l) bij[std::size_t(std::abs(id)-1)].push_back(f);
+    for (bool meer=true;meer;) {
+        meer=false;
+        for (auto& rij:bij) for (std::size_t a:rij) for (std::size_t b:rij)
+            if (gekozen[a] && !gekozen[b] && zelfde(r.vlakken[a],r.vlakken[b])) { gekozen[b]=1; meer=true; }
+    }
+    return gekozen;
+}
+
+Romp verschuif_vlakken(const Romp& r,const std::vector<P>& punten,double d) {
+    eis(d!=0,"vlakken verschuiven: afstand nul");
+    Lagen L=lagen_uit(r);
+    const double tol=1e-9*L.maat;
+    std::vector<char> wanden(r.vlakken.size(),0),kap(r.vlakken.size(),0);
+    const auto keuze=kies_vlakken(r,punten,"vlakken verschuiven");
+    // Een kap: vlak loodrecht op de as; zin +1 als de buitennormaal langs de as wijst.
+    auto kapzin=[&](const rolbal::Vlak& v) {
+        if (v.d.soort!=Drager::vlak || std::abs(vrij11::dot(eenheid(v.d.z),L.a))<=.5) return 0;
+        return vrij11::dot(v.d.z,L.a)*(v.zin?1:-1)>0?1:-1;
+    };
+    for (std::size_t f=0;f<r.vlakken.size();++f) if (keuze[f]) (kapzin(r.vlakken[f])?kap:wanden)[f]=1;
+    // Gekozen kappen: de laaggrens op hun hoogte schuift over d langs hun buitennormaal. Dat kan als alle
+    // kappen op die hoogte gekozen zijn en dezelfde zin hebben (de laag erboven ligt dan binnen die eronder,
+    // of omgekeerd).
+    std::vector<std::pair<double,int>> grenzen;
+    for (std::size_t f=0;f<r.vlakken.size();++f) if (kap[f]) {
+        const double z=L.hoogte(r.vlakken[f].d.o);
+        const int s=kapzin(r.vlakken[f]);
+        bool nieuw=true;
+        for (auto& g:grenzen) nieuw=nieuw && std::abs(g.first-z)>tol;
+        if (!nieuw) continue;
+        for (std::size_t h=0;h<r.vlakken.size();++h) {
+            const int sh=kapzin(r.vlakken[h]);
+            if (!sh || std::abs(L.hoogte(r.vlakken[h].d.o)-z)>tol) continue;
+            eis(sh==s,"vlakken verschuiven: op de hoogte van een gekozen kap ligt ook een kap in de andere zin");
+            eis(kap[h],"vlakken verschuiven: niet alle kappen op dezelfde hoogte gekozen");
+        }
+        grenzen.push_back({z,s});
+    }
+    for (auto [z,s]:grenzen) {
+        int onder=-1,boven=-1;
+        for (std::size_t j=0;j<L.lagen.size();++j) {
+            if (std::abs(L.lagen[j].z1-z)<=tol) onder=int(j);
+            if (std::abs(L.lagen[j].z0-z)<=tol) boven=int(j);
+        }
+        const double z2=z+s*d;
+        eis(s>0?onder>=0:boven>=0,"vlakken verschuiven: kap niet op een laaggrens");
+        if (onder>=0) eis(z2>L.lagen[std::size_t(onder)].z0+tol,"vlakken verschuiven: een laag verdwijnt");
+        if (boven>=0) eis(z2<L.lagen[std::size_t(boven)].z1-tol,"vlakken verschuiven: een laag verdwijnt");
+        if (onder>=0) L.lagen[std::size_t(onder)].z1=z2;
+        if (boven>=0) L.lagen[std::size_t(boven)].z0=z2;
+    }
+    const bool wand=std::find(wanden.begin(),wanden.end(),char(1))!=wanden.end();
+    auto U=wand?verschoven_blad(L,wanden,d,0):lichaam_blad(L,0);
+    return bouw(*U,L);
+}
+
+Romp verwijder_vlakken(const Romp& r,const std::vector<P>& punten) {
+    Lagen L=lagen_uit(r);
+    const auto gekozen=kies_vlakken(r,punten,"vlakken verwijderen");
+    for (std::size_t f=0;f<r.vlakken.size();++f) if (gekozen[f]) {
+        const auto& v=r.vlakken[f];
+        eis(!(v.d.soort==Drager::vlak && std::abs(vrij11::dot(eenheid(v.d.z),L.a))>.5),
+            "vlakken verwijderen: een kap (loodrecht op de as van het 2,5D-lichaam) nog niet, alleen wanden");
+    }
+    auto U=zonder_blad(L,gekozen,0);
     return bouw(*U,L);
 }
 }

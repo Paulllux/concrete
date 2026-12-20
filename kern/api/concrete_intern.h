@@ -28,9 +28,17 @@ struct Toestand {
     // ... en de algemene B-rep met NURBS-vlakken: bij een vrije vorm meteen, anders bij de eerste vraag
     // (net, ribben, vlakken, bewerking buiten de exacte kern).
     mutable std::shared_ptr<const wkern::nurbs::Lichaam> schil;
+    bool open=false; // open vlakkenlichaam (alleen schil): ribben met maar één vlak, geen inhoud
     mutable std::shared_ptr<const Massa> massa;
     mutable std::shared_ptr<const Weergave> weergave; // laatst gevraagde, met haar koorde
     mutable double koorde=0;
+    // Een gedraaid lichaam onthoudt ook het lichaam vóór de draaiing en de draaiingen zelf, symbolisch (punt, as en
+    // hoek zoals gegeven, op hun raster). Twee lichamen met precies dezelfde draaiingen worden in hun eigen
+    // assenstelsel samengevoegd en de uitkomst daarna gedraaid: raken en samenvallen worden zo beslist op de
+    // ongedraaide maten (gehele mm blijven gehele mm), niet op de afgeronde coördinaten na cos en sin.
+    struct Draaiing { P punt,as; double graden=0; };
+    std::shared_ptr<const Toestand> lokaal;
+    std::vector<Draaiing> draaiingen;
 };
 
 const wkern::nurbs::Lichaam& schil_van(const Toestand&);

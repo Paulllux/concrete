@@ -10,6 +10,8 @@
 // Overgangen tussen de voorstellingen lopen via de eigen STEP-uitvoer, zoals de route "rond" doet.
 #include "../src/proces.h"
 #include "concrete_intern.h"
+#include "concrete_pariteit.h"
+#include "../src/exact_ligging.h"
 #include "../src/invoertoets.h"
 #include "../src/lappen.h"
 #include "../src/meting.h"
@@ -55,6 +57,23 @@ std::string getal(double x) {
     return std::string(b,r.ptr);
 }
 std::string punt(P p) { return "["+getal(p.x)+","+getal(p.y)+","+getal(p.z)+"]"; }
+
+// Invoer op een raster (één keer, deterministisch; daarna rekent de kern exact). Een richting uit een script
+// draagt ruis van de drijvende komma: cos 90° = 6e-17 maakt van een as langs y een as die 6e-17 rad scheef
+// staat, en de exacte kern moet dan een raking op 1e-16 beslissen. De richting wordt geschaald tot haar
+// grootste component 1 is en elke component op het rooster van 1e-12 gelegd (decimaal exact geschreven). De
+// hoek van een draaiing op het rooster van 1e-9 graad. Zoals de lengtes op het µm- en nm-rooster (model.cpp).
+P richting_op_rooster(P a) {
+    const double m=std::max({std::abs(a.x),std::abs(a.y),std::abs(a.z)});
+    eis(m>0 && std::isfinite(m),"richting nul");
+    auto r=[&](double x) { const double y=std::nearbyint(x/m*1e12)/1e12; return y==0?0.:y; };
+    return {r(a.x),r(a.y),r(a.z)};
+}
+double hoek_op_rooster(double graden) {
+    eis(std::isfinite(graden),"hoek is geen eindig getal");
+    const double y=std::nearbyint(graden*1e9)/1e9;
+    return y==0?0.:y;
+}
 
 
 
@@ -189,8 +208,59 @@ std::vector<nurbs::Kromme> krommen(const Schets& s) {
         eis(L>0,"schets: twee gelijke knopen");
         if (a.r==0) { uit.push_back(nurbs::lijn(plaats(a.x,a.y),plaats(b.x,b.y))); continue; }
         const double r=std::abs(a.r);
-        eis(L<=2*r*(1+1e-12),"schets: boog korter dan zijn koorde");
-        const double h=std::sqrt(std::max(0.,r*r-L*L/4));
+        // h² = r² - L²/4 exact op de invoer (gehele getallen, zoals exact_ligging.h): bij een halve cirkel precies
+        // nul (het middelpunt is het midden van de koorde). In double versterkte de wortel de afronding van L van
+        // 1e-16 tot 1,5e-8 en werd een cirkel uit twee halve bogen een ovaal. Een boog korter dan zijn koorde weigert
+        // exact (vroeger aanvaard tot 1e-12).
+        double h=0;
+        {
+            const double xs[5]={a.x,a.y,b.x,b.y,r};
+            algebra::Geheel g[5];
+            // Decimale invoer (een maat uit een script of een recept): het kortste decimale getal dat terugleest
+            // als dezelfde double, als het hoogstens 15 beduidende cijfers heeft (5.1 en 3.1 geven dan precies een
+            // koorde 2). Anders de binaire waarde zelf. Eén keer, deterministisch; daarna exact.
+            std::int64_t dm[5];
+            int de[5];
+            bool decimaal=true;
+            for (int q=0;q<5 && decimaal;++q) {
+                char t[64];
+                const auto rs=std::to_chars(t,t+sizeof t,xs[q]);
+                std::string w(t,rs.ptr);
+                int ex=0;
+                if (const auto pe=w.find_first_of("eE");pe!=std::string::npos) { ex=std::stoi(w.substr(pe+1)); w=w.substr(0,pe); }
+                const bool neg=!w.empty() && w[0]=='-';
+                if (neg) w=w.substr(1);
+                if (const auto pp=w.find('.');pp!=std::string::npos) { ex-=int(w.size()-pp-1); w.erase(pp,1); }
+                while (w.size()>1 && w[0]=='0') w.erase(0,1);
+                decimaal=w.size()<=15;
+                if (decimaal) { dm[q]=std::stoll(w)*(neg?-1:1); de[q]=ex; }
+            }
+            int laag=0;
+            if (decimaal) {
+                laag=de[0];
+                for (int q=1;q<5;++q) laag=std::min(laag,de[q]);
+                for (int q=0;q<5;++q) {
+                    g[q]=algebra::Geheel(dm[q]);
+                    for (int z=laag;z<de[q];++z) g[q]=g[q]*algebra::Geheel(10);
+                }
+            } else {
+                std::int64_t m[5];
+                int e[5];
+                bool eerste=true;
+                for (int q=0;q<5;++q) {
+                    wkern::exact::detail::splits(xs[q],m[q],e[q]);
+                    if (m[q] && (eerste || e[q]<laag)) { laag=e[q]; eerste=false; }
+                }
+                for (int q=0;q<5;++q) g[q]=m[q]?algebra::Geheel(m[q]).schuif(std::size_t(e[q]-laag)):algebra::Geheel(0);
+            }
+            const algebra::Geheel ex=g[2]-g[0],ey=g[3]-g[1];
+            const algebra::Geheel D=algebra::Geheel(4)*g[4]*g[4]-(ex*ex+ey*ey);
+            eis(D.teken()>=0,"schets: boog korter dan zijn koorde");
+            if (D.teken()>0) {
+                const double d=D.benadering();
+                h=std::sqrt(decimaal?d*std::pow(10.,2*laag):std::ldexp(d,2*laag))/2;
+            }
+        }
         const double links=(a.r>0)!=a.groot?1:-1;
         const double mx=(a.x+b.x)/2-dy/L*h*links,my=(a.y+b.y)/2+dx/L*h*links;
         const NP as=wkern::vrij11::kruis(u,v)*(a.r>0?1.:-1.);
@@ -240,9 +310,34 @@ std::pair<P,double> naar_as(P as) {
     return {k*(1/s),wkern::wis::atan2(s,as.z)*180/wkern::pi_d};
 }
 
+bool zelfde_draaiingen(const Toestand& x,const Toestand& y) {
+    if (!x.lokaal || !y.lokaal || x.draaiingen.size()!=y.draaiingen.size()) return false;
+    for (std::size_t i=0;i<x.draaiingen.size();++i) {
+        const auto &p=x.draaiingen[i],&q=y.draaiingen[i];
+        if (p.punt.x!=q.punt.x || p.punt.y!=q.punt.y || p.punt.z!=q.punt.z || p.as.x!=q.as.x || p.as.y!=q.as.y ||
+            p.as.z!=q.as.z || p.graden!=q.graden) return false;
+    }
+    return true;
+}
+
 Lichaam booleaans(const Lichaam& a,const Lichaam& b,const char* soort,char teken,const char* wat) {
+    // Het lege lichaam: A u leeg = A, A - leeg = A, leeg - B = leeg, A n leeg = leeg.
+    if (!a.toestand() || !b.toestand()) {
+        if (teken=='+') return a.toestand()?a:b;
+        if (teken=='-') return a;
+        return Lichaam();
+    }
+    // Beide met dezelfde draaiingen: in het eigen assenstelsel samenvoegen, de uitkomst daarna draaien.
+    if (zelfde_draaiingen(*a.toestand(),*b.toestand())) {
+        try {
+            Lichaam r=booleaans(Lichaam(a.toestand()->lokaal),Lichaam(b.toestand()->lokaal),soort,teken,wat);
+            for (auto& d:a.toestand()->draaiingen) if (!r.leeg()) r=r.gedraaid(d.punt,d.as,d.graden);
+            return r;
+        } catch (const std::exception&) {}
+    }
     const auto& x=vol(a.toestand(),wat);
     const auto& y=vol(b.toestand(),wat);
+    eis(!x.open && !y.open,std::string(wat)+": open vlakkenlichaam (snijden met vlakken: snijd_met_vlakken)");
     std::string reden;
     // De exacte kern: het lichaam tot dusver met een basisvorm erbij of eraf.
     const ExactOp* gereedschap=nullptr;
@@ -256,9 +351,48 @@ Lichaam booleaans(const Lichaam& a,const Lichaam& b,const char* soort,char teken
         ops.push_back(o);
         try { return Lichaam(exact(std::move(ops))); }
         catch (const std::exception& e) { reden=e.what(); }
+        // De exacte kern heeft de uitkomst gebouwd en die heeft geen enkel vlak: het lege lichaam (de doorsnede
+        // van twee lichamen die elkaar alleen raken, het verschil van een lichaam met zichzelf). Geen fout.
+        if (reden=="leeg lichaam") return Lichaam();
     }
     try {
-        return Lichaam(vrij(wkern::lappen::booleaans(schil_van(x),schil_van(y),teken)));
+        // Losse delen en holten mogen (een vereniging van losse lichamen, een verschil dat splitst).
+        wkern::lappen::Opties o;
+        o.delen=true;
+        auto g=wkern::lappen::booleaans(schil_van(x),schil_van(y),teken,o);
+        // Houdt de algemene B-rep niets over, dan is dat niet bewezen: een gemiste snijlijn geeft ook niets (een
+        // doorsnede van twee cilinders die elkaar wel snijden, gaf zo stil 0). Alleen de exacte kern beslist leeg.
+        if (g.velden.empty()) throw Fout(std::string(wat)+": leeg lichaam in de algemene B-rep (niet bewezen leeg)");
+        Lichaam r(vrij(pariteit::pak_samen(g,wat)));
+        // Vangnet tegen een stil foute uitkomst: de inhoud van de uitkomst moet bij die van de operanden passen
+        // (doorsnede hoogstens de kleinste, verschil hoogstens A, vereniging tussen de grootste en de som). Een
+        // klassering die een gebied omkeert (de doorsnede met een groot blok gaf het blok terug), weigert zo met de
+        // reden in plaats van een verkeerd lichaam te geven. Lukt een meting niet, dan geen toets.
+        // Alleen de inhoud (de kwadratuur, zonder het net voor zwaartepunt en traagheid); de uitkomst houdt haar
+        // kwadratuur niet bij, die is snel genoeg om bij een volgende massa opnieuw te doen.
+        auto inhoud=[](const Toestand& t)->std::pair<double,double> {
+            if (t.massa || t.brep || t.model || t.open) { const Massa m=Lichaam(std::shared_ptr<const Toestand>(&t,[](const Toestand*){})).massa(); return {m.volume,m.volume_fout}; }
+            const auto& g=*t.schil;
+            const auto b=g.meet_en_trianguleer(false);
+            return {b.m.v,b.m.dv+g.afwijking*b.m.a};
+        };
+        try {
+            const auto [va,fa]=inhoud(x);
+            const auto [vb,fb]=inhoud(y);
+            const auto [vr,fr]=inhoud(*r.toestand());
+            const double tol=fa+fb+fr+1e-9*std::max(va,vb);
+            const bool kan=teken=='*'?vr<=std::min(va,vb)+tol:
+                           teken=='-'?vr<=va+tol:
+                           vr>=std::max(va,vb)-tol && vr<=va+vb+tol;
+            if (!kan) {
+                char t[200];
+                std::snprintf(t,sizeof t,"uitkomst kan niet kloppen (inhoud %.9g bij operanden %.9g en %.9g)",vr,va,vb);
+                throw Fout(t);
+            }
+        } catch (const Fout& f) {
+            if (std::string(f.what()).rfind("uitkomst kan niet kloppen",0)==0) throw;
+        } catch (const std::exception&) {}
+        return r;
     } catch (const std::exception& e) {
         throw Fout(std::string(wat)+": "+e.what()+(reden.empty()?"":" (exacte kern: "+reden+")"));
     }
@@ -339,6 +473,9 @@ void net_massa(const wkern::Net& net,double schaal,Massa& m) {
 }
 } // namespace
 
+std::vector<nurbs::Kromme> pariteit::schets_krommen(const Schets& s) { return krommen(s); }
+std::shared_ptr<Toestand> pariteit::exact_recept(std::vector<ExactOp> ops) { return exact(std::move(ops)); }
+
 std::string ExactOp::json() const {
     if (soort=="afschuin" || soort=="afrond") {
         std::string j="[\""+soort+"\",{\"soort\":\"randen\",\"lijst\":[";
@@ -351,6 +488,11 @@ std::string ExactOp::json() const {
         return j+"]},"+getal(maat)+"]";
     }
     if (soort=="offset") return "[\"offset\","+getal(maat)+"]";
+    if (soort=="verschuif" || soort=="verwijder") {
+        std::string j="[\""+soort+"\",{\"soort\":\"vlakken\",\"punten\":[";
+        for (std::size_t i=0;i<vlakpunten.size();++i) j+=(i?",":"")+punt(vlakpunten[i]);
+        return j+"]}"+(soort=="verschuif"?","+getal(maat):std::string())+"]";
+    }
     return "[\""+soort+"\","+vorm+"]";
 }
 
@@ -407,13 +549,13 @@ Lichaam Lichaam::blok(P h,P m) {
 Lichaam Lichaam::cilinder(P b,P as,double r,double h) {
     eis(r>0 && h>0,"cilinder: straal en hoogte moeten positief zijn");
     eis(lengte(as)>0,"cilinder: as nul");
-    return basis("cilinder","[\"cyl\","+punt(b)+","+getal(r)+","+getal(h)+","+punt(as)+"]");
+    return basis("cilinder","[\"cyl\","+punt(b)+","+getal(r)+","+getal(h)+","+punt(richting_op_rooster(as))+"]");
 }
 Lichaam Lichaam::kegel(P b,P as,double r0,double r1,double h) {
     eis(r0>=0 && r1>=0 && r0+r1>0 && h>0,"kegel: stralen niet negatief, hoogte positief");
     eis(lengte(as)>0,"kegel: as nul");
     if (r0==r1) return cilinder(b,as,r0,h);
-    return basis("kegel","[\"kegel\","+punt(b)+","+getal(r0)+","+getal(r1)+","+getal(h)+","+punt(as)+"]");
+    return basis("kegel","[\"kegel\","+punt(b)+","+getal(r0)+","+getal(r1)+","+getal(h)+","+punt(richting_op_rooster(as))+"]");
 }
 Lichaam Lichaam::bol(P c,double r) {
     eis(r>0,"bol: straal moet positief zijn");
@@ -442,7 +584,7 @@ Lichaam Lichaam::extrusie(const Schets& s,double d,double lossing) {
     krommen(s); // dezelfde toetsen als de kern, met de reden van de schets
     const std::string j="{\"o\":"+punt(s.o)+",\"u\":"+punt(s.u)+",\"v\":"+punt(s.v)+",\"schets\":"+schets_json(s)+
                         ",\"diepte\":"+getal(d)+",\"lossing\":"+getal(lossing)+"}";
-    return Lichaam(vang("extrusie",[&]{ return vrij(wkern::rolbal::extrusie(lees_json(j))); }));
+    return Lichaam(vang("extrusie",[&]{ return vrij(wkern::rolbal::extrusie(lees_json(j),true)); }));
 }
 Lichaam Lichaam::loft(const std::vector<Schets>& doorsneden) {
     eis(doorsneden.size()>=2,"loft: minstens twee doorsneden");
@@ -535,14 +677,23 @@ Lichaam Lichaam::verschoven(P d) const {
 }
 Lichaam Lichaam::gedraaid(P p,P as,double graden) const {
     const auto& t=vol(t_,"draaien");
+    as=richting_op_rooster(as);
+    graden=hoek_op_rooster(graden);
+    // De draaiing blijft symbolisch bij het lichaam (zie Toestand::lokaal).
+    auto onthoud=[&](std::shared_ptr<Toestand> r) {
+        r->lokaal=t.lokaal?t.lokaal:t_;
+        r->draaiingen=t.lokaal?t.draaiingen:std::vector<Toestand::Draaiing>{};
+        r->draaiingen.push_back({p,as,graden});
+        return Lichaam(std::move(r));
+    };
     const bool vormen=std::all_of(t.ops.begin(),t.ops.end(),[](const ExactOp& o){ return !o.vorm.empty(); });
     if (!t.ops.empty() && vormen) {
         auto ops=t.ops;
         for (auto& o:ops) o.vorm=geplaatst(o.vorm,as,graden,p,{0,0,0});
-        try { return Lichaam(exact(std::move(ops))); } catch (const std::exception&) {}
+        try { return onthoud(exact(std::move(ops))); } catch (const std::exception&) {}
     }
     const auto b=rotatie(p,as,graden);
-    return Lichaam(vang("draaien",[&]{ return vrij(beweeg(schil_van(t),b)); }));
+    return onthoud(vang("draaien",[&]{ return vrij(beweeg(schil_van(t),b)); }));
 }
 
 Lichaam Lichaam::afgeschuind(const std::vector<int>& r,double d) const { return randbewerking(*this,r,d,true); }
@@ -661,12 +812,25 @@ Massa Lichaam::massa() const {
             m.volume_fout=std::nextafter(m.volume,INFINITY)-m.volume;
             m.oppervlakte_fout=std::nextafter(m.oppervlakte,INFINITY)-m.oppervlakte;
             m.exact=false;
-            net_massa(wkern::bew::Huid(*t.model).net(true),1,m);
+            net_massa(wkern::bew::Huid(*t.model).net(true),1e-3,m); // het net staat in µm, zoals elk net van de kern
             return 0;
         }
         const auto& g=*t.schil;
+        if (t.open) { pariteit::open_maat(g,m); return 0; } // open vlakken: geen inhoud
         const auto b=g.meet_en_trianguleer(false);
         m.volume=b.m.v; m.oppervlakte=b.m.a; m.volume_fout=b.m.dv; m.oppervlakte_fout=b.m.da;
+        // De foutgrens van de kwadratuur plus die van benaderde randen en vlakken (afwijking in mm): een rand die
+        // hoogstens a naast de echte ligt, verschuift de inhoud hoogstens a x de oppervlakte en de oppervlakte
+        // hoogstens a x de lengte van de randen (die met een veelhoek van 16 stukken, ruim genomen).
+        if (g.afwijking>0) {
+            double lengte=0;
+            for (auto& e:g.ribben) {
+                NP vorige=e.kromme(0);
+                for (int i=1;i<=16;++i) { const NP q=e.kromme(i/16.); lengte+=wkern::vrij11::norm(q-vorige); vorige=q; }
+            }
+            m.volume_fout+=g.afwijking*m.oppervlakte;
+            m.oppervlakte_fout+=g.afwijking*2*lengte;
+        }
         m.exact=false;
         net_massa(nurbs::trianguleer(g),1e-3,m);
         return 0;
@@ -690,12 +854,14 @@ void Lichaam::schrijf_step(const std::string& pad) const {
     vang("STEP",[&]{
         if (t.brep) wkern::schrijf_step(*t.brep,pad);
         else if (t.model) wkern::bew::step(wkern::bew::Huid(*t.model),pad);
+        else if (t.open) wkern::schrijf_step_open(*t.schil,pad);
         else wkern::schrijf_step(*t.schil,pad);
         return 0;
     });
 }
 void Lichaam::schrijf_stl(const std::string& pad) const {
     const auto& t=vol(t_,"STL");
+    eis(!t.open,"STL: open vlakkenlichaam heeft geen gesloten net");
     const double v=massa().volume;
     vang("STL",[&]{
         if (t.brep) wkern::schrijf_stl(wkern::trianguleer_stl(*t.brep),pad,v);

@@ -238,6 +238,209 @@ void veelvlak(Schil& s,const Json& j,V3 d,double r,const Doos* b) {
     }
 }
 
+// Een omwentelingslichaam ("staand": voetpunt, as, profiel van bogen en lijnen in (langs de as, straal)) waarvan de as
+// exact loodrecht op de beweging d staat, volledig door de doos langs as k. De omtreklijn naar d ligt dan in het vlak
+// door de as loodrecht op d: de meridiaandoorsnede (het profiel en zijn spiegelbeeld, met de vlakke kop van de as tot
+// het eerste en vanaf het laatste punt). Haar schaduw langs d op het grondvlak is het affiene beeld: lijnen en
+// elliptische bogen. De wand van het gat is het prisma langs d erover: vlakke stroken en, over een boog, een stuk van
+// de cirkelcilinder met as d door het middelpunt van die boog (de boog ligt in een vlak loodrecht op d). Onwaar (en
+// niets gebouwd) als het gereedschap niet volledig door dit vlakkenpaar gaat of de schaduw de zijden raakt.
+bool staande_doorsteek(Schil& s,const Doos& b,int k,V3 d,const Json& j) {
+    const V3 voet=j[1].v3(),a=eenheid(j[2].v3());
+    if (dot(a,d)!=0) return false;
+    auto& pr=j[3];
+    struct El { bool boog; V2 p,q,c; double r; };
+    std::vector<El> prof;
+    for (std::size_t i=0;i<pr.size();++i) {
+        auto& e=pr[i];
+        auto v2=[&](const Json& q){return V2{q[0].num(),q[1].num()};};
+        if (is_soort(e,"lijn") && e.size()==3) prof.push_back({false,v2(e[1]),v2(e[2]),{},0});
+        else if (is_soort(e,"boog") && e.size()==5) prof.push_back({true,v2(e[1]),v2(e[2]),v2(e[3]),e[4].num()});
+        else weiger("staand: profiel van bogen en lijnen verwacht");
+        if (i && wis::hypot(prof[i].p[0]-prof[i-1].q[0],prof[i].p[1]-prof[i-1].q[1])>1e-12*(1+std::abs(prof[i].p[0])+std::abs(prof[i].p[1])))
+            weiger("staand: profiel niet aaneengesloten");
+    }
+    if (prof.empty()) weiger("staand: leeg profiel");
+    for (auto& e:prof) if (e.p[1]<0 || e.q[1]<0) weiger("staand: profiel onder de as");
+    // De omtrek in het meridiaanvlak: (x, s) met x langs a en s langs w = a x d; heen langs +s, terug langs -s.
+    const V3 w=eenheid(kruis(a,d));
+    std::vector<El> rand;
+    const V2 begin=prof.front().p,eind=prof.back().q;
+    if (begin[1]>0) rand.push_back({false,{begin[0],0},begin,{},0});
+    for (auto& e:prof) rand.push_back(e);
+    if (eind[1]>0) rand.push_back({false,eind,{eind[0],0},{},0});
+    {   // het spiegelbeeld, achterwaarts
+        const std::size_t n=rand.size();
+        for (std::size_t i=n;i-->0;) {
+            El e=rand[i];
+            std::swap(e.p,e.q);
+            e.p[1]=-e.p[1]; e.q[1]=-e.q[1]; e.c[1]=-e.c[1];
+            rand.push_back(e);
+        }
+    }
+    // Het gereedschap gaat volledig door het vlakkenpaar van as k (met een omhullende cilinder als bovengrens).
+    const V3 n=b.e[k];
+    double rmax=0,x0=1e300,x1=-1e300;
+    for (auto& e:prof) {
+        rmax=std::max({rmax,e.p[1],e.q[1]});
+        if (e.boog) rmax=std::max(rmax,e.c[1]+e.r);
+        x0=std::min({x0,e.p[0],e.q[0]}); x1=std::max({x1,e.p[0],e.q[0]});
+    }
+    {
+        const V3 e=dot(d,n)<0?-1*n:n;
+        const double lo=dot(b.o,e)+(dot(e,n)<0?-b.hi[k]:b.lo[k]),hi=lo+b.maat(k);
+        auto steun=[&](V3 r){return std::max(dot(voet+x0*a,r),dot(voet+x1*a,r))+rmax*std::sqrt(std::max(0.,1-dot(a,r)*dot(a,r)));};
+        if (!(steun(e)<lo && dot(d,e)-steun(-1*e)>hi)) return false;
+    }
+    const int i=(k+1)%3,jj=(k+2)%3;
+    const double dk=dot(d,n);
+    const V3 delta=(b.maat(k)/dk)*d;
+    auto projecteer=[&](V3 p){return p+((b.lo[k]-dot(p-b.o,n))/dk)*d;};
+    auto langs=[&](V3 e){return e-(dot(e,n)/dk)*d;};
+    auto ruimte=[&](V2 q){return voet+q[0]*a+q[1]*w;};
+    // Binnen de zijden, onder en boven: elk eindpunt, en van een boog ook de uiterste punten binnen haar hoekbereik
+    // (c + cos t U + sin t V langs e is uiterst waar tan t = (V.e)/(U.e)).
+    auto boogbereik=[&](const El& e,double& t0,double& dt){
+        t0=wis::atan2(e.p[1]-e.c[1],e.p[0]-e.c[0]);
+        dt=wis::atan2(e.q[1]-e.c[1],e.q[0]-e.c[0])-t0;
+        while (dt>PI) dt-=2*PI;
+        while (dt<-PI) dt+=2*PI;
+    };
+    for (auto& e:rand) for (int as_:{i,jj}) {
+        std::vector<V3> pt{projecteer(ruimte(e.p)),projecteer(ruimte(e.q))};
+        if (e.boog) {
+            double t0,dt;
+            boogbereik(e,t0,dt);
+            const V3 c=projecteer(ruimte(e.c)),U=e.r*langs(a),V=e.r*langs(w);
+            const double ts=wis::atan2(dot(V,b.e[as_]),dot(U,b.e[as_]));
+            for (double t:{ts,ts+PI,ts-PI,ts+2*PI,ts-2*PI}) {
+                const double f=(t-t0)/dt;
+                if (dt!=0 && f>0 && f<1) pt.push_back(c+wis::cos(t)*U+wis::sin(t)*V);
+            }
+        }
+        for (V3 p:pt) for (V3 q:{p,p+delta}) {
+            const double v=dot(q-b.o,b.e[as_]);
+            if (!(v>b.lo[as_] && v<b.hi[as_])) return false;
+        }
+    }
+    Lus l,h;
+    std::vector<Drager> dragers;
+    for (auto& e:rand) {
+        if (!e.boog) {
+            const V3 p=projecteer(ruimte(e.p)),q=projecteer(ruimte(e.q));
+            if (!(norm(q-p)>0)) continue;
+            l.push_back(lijn(p,q)); h.push_back(lijn(p+delta,q+delta));
+            dragers.push_back(plat());
+            continue;
+        }
+        // De boog om c met straal r van p naar q, korter dan een halve cirkel, in (x, s); in de ruimte de affiene
+        // ellips c' + cos t r a' + sin t r w'.
+        double t0,dt;
+        boogbereik(e,t0,dt);
+        const V3 c=projecteer(ruimte(e.c)),U=e.r*langs(a),V=e.r*langs(w);
+        l.push_back(boog(c,U,V,t0,t0+dt));
+        h.push_back(boog(c+delta,U,V,t0,t0+dt));
+        dragers.push_back(cilinder(ruimte(e.c),d,e.r));
+    }
+    double opp=0;
+    const V3 o=projecteer(voet);
+    for (auto& k_:l) for (int t=0;t<16;++t) opp+=dot(kruis(k_(t/16.)-o,k_((t+1)/16.)-o),n);
+    if (opp<0) {
+        l=om(l); h=om(h);
+        std::reverse(dragers.begin(),dragers.end());
+    }
+    for (std::size_t q=0;q<l.size();++q) strook(s,l[q],h[q],dragers[q],true);
+    Gaten gaten;
+    gaten[2*k].push_back(l);
+    gaten[2*k+1].push_back(om(h));
+    blok(s,b,gaten);
+    return true;
+}
+
+// Een cilinder (vaste straal over het profiel) schuin op de beweging, volledig door de doos langs as k. De schaduw langs d
+// op het grondvlak is de bolle omhullende van de schaduwen van de twee eindcirkels: twee halve ellipsen (affiene beelden
+// van halve cirkels) en twee lijnen evenwijdig aan de schaduw W van de as, rakend aan beide ellipsen. De wand van het gat
+// is het prisma langs d erover: twee vlakke stroken en twee elliptische cilinderstroken (de randcirkels langs d geveegd).
+// Staat de as exact loodrecht op d, dan zijn de ellipsen lijnstukken en alle stroken vlak. Onwaar (en niets gebouwd) als de
+// schaduw niet binnen de zijden van het grond- en het bovenvlak valt: dan gaat het gat niet alleen door deze twee vlakken.
+bool schuine_cilinder(Schil& s,const Doos& b,int k,V3 d,const Deel& dl) {
+    int i=(k+1)%3,j=(k+2)%3;
+    V3 n=b.e[k];
+    double dk=dot(d,n);
+    V3 delta=(b.maat(k)/dk)*d;
+    auto projecteer=[&](V3 p){return p+((b.lo[k]-dot(p-b.o,n))/dk)*d;};
+    double a0=dl.profiel[0][0],a1=a0,r=0;
+    for (auto& q:dl.profiel) { a0=std::min(a0,q[0]); a1=std::max(a1,q[0]); r=std::max(r,q[1]); }
+    for (auto& q:dl.profiel)
+        if ((q[1]!=0 && q[1]!=r) || (q[0]!=a0 && q[0]!=a1))
+            weiger("schuine doorsteek: alleen een cilinder schuin op de beweging");
+    if (!(r>0 && a1>a0)) weiger("schuine doorsteek: lege cilinder");
+    V3 e1=eenheid(kruis(dl.a,std::abs(dl.a[0])<.9?V3{1,0,0}:V3{0,1,0})),e2=kruis(dl.a,e1);
+    // Een vector langs d in het grondvlak gelegd (de projectie van punten langs d is affien).
+    auto langs=[&](V3 e){return e-(dot(e,n)/dk)*d;};
+    const V3 c0=projecteer(dl.p+a0*dl.a),c1=projecteer(dl.p+a1*dl.a),U=r*langs(e1),V=r*langs(e2),W=c1-c0;
+    auto kz=[&](V3 p,V3 q){return dot(kruis(p,q),n);};
+    if (!(norm(W)>0)) weiger("schuine doorsteek: as langs de beweging");
+    // Binnen de zijden van grond- en bovenvlak (de omhullende reikt even ver als de twee ellipsen).
+    for (V3 c:{c0,c1}) for (V3 e:{c,c+delta}) for (int as_:{i,j}) {
+        double w=dot(e-b.o,b.e[as_]),ra=wis::hypot(dot(U,b.e[as_]),dot(V,b.e[as_]));
+        if (!(w-ra>b.lo[as_] && w+ra<b.hi[as_])) return false;
+    }
+    // Raakpunten: de afgeleide -sin f U + cos f V evenwijdig aan W.
+    double f1=wis::atan2(kz(V,W),kz(U,W));
+    // De helft van ellips 0 achter W (weg van ellips 1).
+    {
+        const double fm=f1+PI/2;
+        if (dot(wis::cos(fm)*U+wis::sin(fm)*V,W)>0) f1+=PI;
+    }
+    // De ellipsen zijn lijnstukken als hun kleine halve as onder de resolutie van de romp ligt (1e-9 van de maat, de
+    // afstand waarop het naaien twee punten als één ziet): een dunnere ellips is daar niet voor te stellen (haar toppen
+    // keren binnen b^2/a, een vouw binnen een vlak). Exact nul als de as loodrecht op d staat.
+    const double maat=wis::hypot(b.maat(0),b.maat(1),b.maat(2));
+    const bool plat_=std::abs(kz(U,V))<=1e-9*maat*std::max(norm(U),norm(V));
+    Lus l,h;
+    std::vector<Drager> dragers;
+    auto punt=[&](V3 c,double f){return c+wis::cos(f)*U+wis::sin(f)*V;};
+    auto half=[&](V3 c,double f) {
+        if (plat_) {
+            l.push_back(lijn(punt(c,f),punt(c,f+PI)));
+            h.push_back(lijn(punt(c,f)+delta,punt(c,f+PI)+delta));
+            dragers.push_back(plat());
+            return;
+        }
+        // Vier stukken per halve ellips (de meter van brep-bench meet een dunne ellips in twee kwarten soms fout; OCCT niet).
+        const int stukken=4;
+        for (int q=0;q<stukken;++q) {
+            const double t0=f+q*PI/stukken,t1=t0+PI/stukken;
+            l.push_back(boog(c,U,V,t0,t1));
+            h.push_back(boog(c+delta,U,V,t0,t1));
+            dragers.push_back({});
+        }
+    };
+    // De omtrek: halve ellips 0, lijn, halve ellips 1, lijn.
+    half(c0,f1);
+    l.push_back(lijn(punt(c0,f1+PI),punt(c1,f1+PI)));
+    h.push_back(lijn(punt(c0,f1+PI)+delta,punt(c1,f1+PI)+delta));
+    dragers.push_back(plat());
+    half(c1,f1+PI);
+    l.push_back(lijn(punt(c1,f1),punt(c0,f1)));
+    h.push_back(lijn(punt(c1,f1)+delta,punt(c0,f1)+delta));
+    dragers.push_back(plat());
+    // Linksom om n (het gat in het grondvlak, zoals in ellips()).
+    double opp=0;
+    for (auto& k_:l) for (int t=0;t<16;++t) opp+=kz(k_(t/16.)-c0,k_((t+1)/16.)-c0);
+    if (opp<0) {
+        l=om(l); h=om(h);
+        std::reverse(dragers.begin(),dragers.end());
+    }
+    for (std::size_t q=0;q<l.size();++q) strook(s,l[q],h[q],dragers[q],true);
+    Gaten gaten;
+    gaten[2*k].push_back(l);
+    gaten[2*k+1].push_back(om(h));
+    blok(s,b,gaten);
+    return true;
+}
+
 // Een schuine schaduw is de projectie van de eenheidsbol door een
 // 2 bij 3 matrix F. De cirkelparams volgen uit de Cholesky-factor van F Fᵀ.
 void ellips(Schil& s,const Doos& b,int k,V3 d,const Deel& dl) {
@@ -773,7 +976,12 @@ void schuif(Schil& s,const Recept& r) {
     auto& w=*r.werkstuk;
     if (!blokvorm && !is_soort(w,"cilinder")) weiger("doorsteek vraagt prismatisch werkstuk of cilinder");
     if (blokvorm && is_soort(j,"veeg")) {buisdoor(s,b,j,d); return;}
-    if (blokvorm && is_soort(j,"staand")) {afgerond(s,b,j,d); return;}
+    if (blokvorm && is_soort(j,"staand")) {
+        // As loodrecht op de beweging, volledig door een vlakkenpaar: het prisma over de schaduw van de meridiaan.
+        for (int k=0;k<3;++k) if (j.size()==4 && staande_doorsteek(s,b,k,d,j)) return;
+        afgerond(s,b,j,d);
+        return;
+    }
     auto g=lees_gereedschap(j);
     if (!blokvorm) {
         V3 a=w[1].v3(),c=w[2].v3(),x,y;
@@ -784,6 +992,7 @@ void schuif(Schil& s,const Recept& r) {
         door(s,r,g,x,y,lo,hi);
         return;
     }
+    bool schuin_buiten=false;
     for (int k=0;k<3;++k) {
         V3 e=dot(d,b.e[k])<0?-1*b.e[k]:b.e[k];
         double lo=dot(b.o,e)+(dot(e,b.e[k])<0?-b.hi[k]:b.lo[k]),hi=lo+b.maat(k);
@@ -793,10 +1002,19 @@ void schuif(Schil& s,const Recept& r) {
             door(s,r,g,x,kruis(n,x),lo,hi);
         } else {
             if (g.delen.size()!=1) weiger("schuine doorsteek met samengesteld gereedschap");
-            ellips(s,b,k,d,g.delen[0]);
+            const Deel& dl=g.delen[0];
+            if (dl.soort==Deel::omw && norm(kruis(dl.a,n))>1e-12) {
+                // Een cilinder schuin op de beweging: door deze twee vlakken als de schaduw erbinnen valt, anders een
+                // volgende as (het gereedschap kan langs meer assen volledig door de doos gaan).
+                if (schuine_cilinder(s,b,k,d,dl)) return;
+                schuin_buiten=true;
+                continue;
+            }
+            ellips(s,b,k,d,dl);
         }
         return;
     }
+    if (schuin_buiten) weiger("schuine doorsteek: de schaduw van de cilinder valt buiten de zijden van elk vlakkenpaar");
     if (is_soort(j,"torus")) {steekring(s,b,lees_torus(j),d); return;}
     if (is_soort(j,"cilinder") && std::abs(dot(n,eenheid(j[2].v3()-j[1].v3())))>1e-10) {
         steekcilinder(s,b,j,d); return;
