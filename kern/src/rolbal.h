@@ -2,6 +2,7 @@
 #include "nurbs.h"
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -71,14 +72,30 @@ struct Vlak {
     bool zin=true; // uitwendige normaal = natuurlijke normaal van de drager
     std::vector<std::vector<int>> lussen; // ribben vanaf 1, negatief = tegen de kromme in
 };
+// Raken door constructie: twee dragers die elkaar raken omdat de bewerking die ze maakte dat zo bouwde (een
+// rolbalvlak en de twee vlakken waarop de bol rolt, een bolhoek en de afrondingen die erin uitlopen). In doubles is
+// zo'n raking meestal niet exact (de as op c - r, met c en r exacte decimale invoer, is geen double), dus een exacte
+// toets op de dragers kan haar niet bewijzen; de constructie bewijst haar wel. Het feit gaat over de twee oppervlakken
+// (niet over een ribbe): het blijft waar door booleaanse bewerkingen, STEP en nieuwe indelingen heen, zolang de
+// dragers dezelfde zijn (zelfde_drager, exact).
+struct Raak { Drager a,b; };
 struct Romp {
     std::vector<P> punten;
     std::vector<Rand> randen;
     std::vector<Vlak> vlakken;
     double afwijking=0; // grootste gemeten fout van benaderde rolbalvlakken en snijlijnen in mm
     bool delen=false;   // losse delen toegestaan (een offset die het lichaam splitst)
+    std::vector<Raak> raak; // raken door constructie (zie Raak)
     double maat() const;
 };
+// Is a dezelfde oppervlakte als drager d (exact, geen tolerantie): een vlak met evenwijdige normaal door het punt van d,
+// een cilinder met dezelfde straal en as, een bol of torus met hetzelfde middelpunt, dezelfde as en stralen. Een kegel,
+// een lap of een citroen telt niet (geen feit, dus de gewone exacte toets).
+bool zelfde_drager(const nurbs::Analytisch& a,const Drager& d);
+// Raken de dragers a en b door constructie (een feit in r.raak, in een van beide volgorden)?
+bool raken_door_constructie(const Romp& r,const nurbs::Analytisch& a,const nurbs::Analytisch& b);
+// De feiten van r die in u nog ontbreken erbij (na een bewerking die u uit r maakte).
+void erf_raak(Romp& u,const Romp& r);
 // Een vlak als lussen van krommen; de afronding bouwt hiermee de nieuwe romp.
 struct Stuk {
     Drager d;
@@ -97,6 +114,15 @@ void knip_gedeeld(std::vector<Stuk>&);
 // straal > 0: eigen straal voor deze ribbe (en haar raaklijnketen), anders die van de bewerking.
 struct Keuze { P laag,hoog; bool punt=false; double straal=0; };
 Romp afronden(const Romp&,const std::vector<Keuze>&,double straal);
+// Alle ribben van een convex veelvlak met één straal: de opening (krimpen en groeien met r, rolbal_opening.cpp).
+// Geen waarde als de vorm geen convex veelvlak is of als de rollende bol dezelfde vlakken maakt (dezelfde vlakken,
+// ribben en hoekpunten in het gekrompen veelvlak, elk hoekpunt met drie ribben); dan met een reden als het
+// gekrompen veelvlak leeg of plat is of een raking niet beslist.
+std::optional<Romp> opening(const Romp&,double straal,std::string& reden);
+// De snijding van de halfruimten van vlakke vlakken (drager en zin; dubbele één keer), elk a >= 0 naar binnen verschoven,
+// gegroeid met b >= 0 (b = 0: het veelvlak zelf): met dezelfde exacte beslissingen als de opening (rolbal_opening.cpp).
+// Geen waarde, met een reden, als de snijding leeg of plat is of een ribbe korter dan het naairaster (1e-6 x maat) heeft.
+std::optional<Romp> halfruimten(const std::vector<Vlak>& vlakken,double a,double b,double maat,std::string& reden);
 // Afronden met een verloop: [punt, straal] per hoekpunt van de gekozen ribben (en per knik binnen een ribbe,
 // die daar gesplitst wordt); langs een rechte ribbe lineair, met doorsneden loodrecht op de ribbe.
 Romp afronden(const Romp&,const std::vector<Keuze>&,const std::vector<std::pair<P,double>>& verloop);

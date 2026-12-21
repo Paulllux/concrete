@@ -34,6 +34,9 @@ rolbal::Romp bolle_offset(const rolbal::Romp&,double afstand);
 // Groeien van een lichaam dat niet bol en niet 2,5D is (noffset_alg.cpp): de vereniging van het lichaam met de
 // normaalvegen van zijn vlakken, de buizen om de scherpe bolle ribben en de bollen in de hoeken, exact.
 rolbal::Romp algemene_offset(const rolbal::Romp&,double afstand);
+// Schil van een lichaam dat niet 2,5D is: het lichaam min zijn holte, de holte het lichaam verlengd over de open vlakke
+// vlakken (het prisma over elk open vlak, 2t naar buiten) en dan gekrompen met t (algemene_offset).
+rolbal::Romp algemene_schil(const rolbal::Romp&,const std::vector<vrij11::P>& open,double dikte);
 rolbal::Romp schil(const rolbal::Romp&,const std::vector<vrij11::P>& open,double dikte);
 rolbal::Romp lossing(const rolbal::Romp&,const std::vector<vrij11::P>& vlakken,vrij11::P trek,
                      vrij11::P neutraal,double graden);

@@ -569,7 +569,9 @@ Romp offset(const Romp& r,double d) {
             try { return algemene_offset(r,d); }
             catch (const std::exception& e) { throw NietOndersteund(reden+"; algemeen: "+e.what()); }
         }
-        throw;
+        // Krimpen: de algemene offset (het lichaam min de vegen naar binnen, de buizen om de holle ribben en de bollen
+        // in hun hoeken).
+        return algemene_offset(r,d);
     }
     Lagen& L=*L0;
     auto U=afstand_blad(L,std::abs(d),d<0,0);
@@ -578,7 +580,15 @@ Romp offset(const Romp& r,double d) {
 
 Romp schil(const Romp& r,const std::vector<P>& open,double t) {
     eis(t>0,"schil: dikte moet positief zijn");
-    Lagen L=lagen_uit(r);
+    std::optional<Lagen> L0;
+    try { L0.emplace(lagen_uit(r)); }
+    catch (const NietOndersteund& e) {
+        // Geen 2,5D-lichaam: de algemene schil (noffset_alg.cpp), de holte als het over de open vlakken verlengde
+        // lichaam gekrompen met t.
+        try { return algemene_schil(r,open,t); }
+        catch (const std::exception& e2) { throw NietOndersteund(std::string(e.what())+"; algemeen: "+e2.what()); }
+    }
+    Lagen& L=*L0;
     const double tol=1e-9*L.maat;
     // Het lichaam verlengd over elke open kap (loodrecht op de as) met 2t.
     std::vector<Laag> extra;

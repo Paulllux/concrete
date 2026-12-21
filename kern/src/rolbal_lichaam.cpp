@@ -1618,6 +1618,34 @@ void knip_gedeeld(std::vector<Stuk>& alle) {
     }
 }
 
+bool zelfde_drager(const nurbs::Analytisch& a,const Drager& d) {
+    const double ao[3]={a.o.x,a.o.y,a.o.z},az[3]={a.z.x,a.z.y,a.z.z},dz[3]={d.z.x,d.z.y,d.z.z},dor[3]={d.o.x,d.o.y,d.o.z};
+    const bool zelfde_o=a.o.x==d.o.x && a.o.y==d.o.y && a.o.z==d.o.z;
+    switch (d.soort) {
+    case Drager::vlak: return a.soort==0 && exact::evenwijdig(az,dz) && exact::loodrecht(az,ao,dor);
+    case Drager::cilinder:
+        return a.soort==1 && a.r==d.r && exact::evenwijdig(az,dz) && exact::bol_raakt_cilinder(dor,0,ao,az,0);
+    case Drager::bol: return a.soort==3 && a.r==d.r && zelfde_o;
+    case Drager::torus: return a.soort==4 && d.R>=0 && a.r==d.r && a.k==d.R && zelfde_o && exact::evenwijdig(az,dz);
+    default: return false;
+    }
+}
+bool raken_door_constructie(const Romp& r,const nurbs::Analytisch& a,const nurbs::Analytisch& b) {
+    for (auto& x:r.raak)
+        if ((zelfde_drager(a,x.a) && zelfde_drager(b,x.b)) || (zelfde_drager(a,x.b) && zelfde_drager(b,x.a))) return true;
+    return false;
+}
+void erf_raak(Romp& u,const Romp& r) {
+    auto gelijk=[](const Drager& x,const Drager& y) {
+        return x.soort==y.soort && x.o==y.o && x.z==y.z && x.r==y.r && x.R==y.R && x.hoek==y.hoek;
+    };
+    for (auto& f:r.raak) {
+        bool al=false;
+        for (auto& g:u.raak) al=al || (gelijk(f.a,g.a) && gelijk(f.b,g.b));
+        if (!al) u.raak.push_back(f);
+    }
+}
+
 nurbs::Lichaam lichaam(const Romp& romp) { return lichaam(romp,{}); }
 
 nurbs::Lichaam lichaam(const Romp& romp,const std::vector<std::pair<P,P>>& vermijd) {

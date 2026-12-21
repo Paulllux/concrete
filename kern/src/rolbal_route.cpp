@@ -7,6 +7,8 @@
 #include "step.h"
 #include <chrono>
 #include <cstdio>
+#include <optional>
+#include <vector>
 #include <string>
 
 // De route "rond": het lichaam uit de exacte kern, dan de afrondingen in volgorde.
@@ -107,8 +109,48 @@ nurbs::Lichaam bouw_route(const parameters::W& ops) {
         romp=csg(*l);
     }
     klok("lichaam");
+    // Een keten van aftrekkingen sinds het laatste andere stuk: het lichaam ervoor en de gereedschappen. Krimpen verdeelt
+    // exact over een verschil: (A -* B) |* t = (A |* t) -* (B |* t-groei) (Rossignac en Requicha 1986, 2.4).
+    std::optional<Romp> keten_basis;
+    std::vector<nurbs::Lichaam> keten_gereedschap;
+    // Een lichaam uit de exacte kern als basis min gereedschappen: dezelfde keten.
+    // Alleen als er meteen een krimp volgt (anders kost de keten tijd voor niets).
+    const bool krimp_volgt=ops.a.size()>=2 && ops.a[1].soort=='[' && ops.a[1].a.size()==2 && ops.a[1].a[0].s=="offset" &&
+                           getal(ops.a[1].a[1])<0;
+    if (const auto* l=ops.a[0].a[1].veld("lichaam"); l && krimp_volgt) {
+        bool alleen_min=l->soort=='[' && l->a.size()>=2;
+        for (std::size_t j=1;alleen_min && j<l->a.size();++j)
+            alleen_min=l->a[j].soort=='[' && l->a[j].a.size()==2 && l->a[j].a[0].s=="min";
+        if (alleen_min) {
+            parameters::W eerste;
+            eerste.soort='[';
+            eerste.a.push_back(l->a[0]);
+            keten_basis=csg(eerste);
+            for (std::size_t j=1;j<l->a.size();++j) {
+                parameters::W g;
+                g.soort='[';
+                parameters::W b=l->a[j];
+                b.a[0].s="basis";
+                g.a.push_back(b);
+                for (auto& d:delen(csg(g,true))) keten_gereedschap.push_back(lichaam(d));
+            }
+        }
+    }
+    // Raken door constructie (Romp::raak) van alle stappen tot hier: een feit over twee dragers blijft waar als een
+    // latere stap de romp opnieuw maakt (booleaanse bewerking, offset, STEP).
+    std::vector<Raak> feiten;
+    auto verzamel=[&]() {
+        Romp t;
+        t.raak=feiten;
+        erf_raak(romp,t);
+        feiten=romp.raak;
+    };
     for (std::size_t i=1;i<ops.a.size();++i) {
+        verzamel();
         auto& op=ops.a[i].a;
+        const bool aftrekking=op.size()==2 && op[0].s=="min";
+        const bool offset_op=op.size()==2 && op[0].s=="offset";
+        if (!aftrekking && !offset_op) { keten_basis.reset(); keten_gereedschap.clear(); }
         if (op.size()==2 && (op[0].s=="plus" || op[0].s=="min" || op[0].s=="snij")) {
             const char soort=op[0].s=="plus"?'+':op[0].s=="min"?'-':'*';
             auto c=lichaam(romp);
@@ -116,6 +158,10 @@ nurbs::Lichaam bouw_route(const parameters::W& ops) {
             if (spoor || tijd) std::fprintf(stderr,"boolean %c: lichaam %zu vlakken\n",soort,c.velden.size());
             auto delen=gereedschap(op[1]);
             klok("gereedschap");
+            if (aftrekking) {
+                if (!keten_basis) keten_basis=romp;
+                for (auto& b:delen) keten_gereedschap.push_back(b);
+            }
             eis(soort!='*' || delen.size()==1,"rondrecept: doorsnede met een gereedschap uit losse delen");
             for (auto& b:delen) {
                 if (spoor || tijd) std::fprintf(stderr,"boolean %c: gereedschap %zu vlakken\n",soort,b.velden.size());
@@ -169,7 +215,30 @@ nurbs::Lichaam bouw_route(const parameters::W& ops) {
             continue;
         }
         // Offset, schil en lossing van een 2,5D-romp (noffset.h).
-        if (op.size()==2 && op[0].s=="offset") { romp=noffset::offset(romp,getal(op[1])); continue; }
+        if (offset_op) {
+            const double d=getal(op[1]);
+            if (d<0 && keten_basis) {
+                // Eerst het lichaam zelf; weigert dat, dan via de keten: het lichaam ervoor gekrompen, min elk
+                // gereedschap gegroeid.
+                std::string reden;
+                try { romp=noffset::offset(romp,d); }
+                catch (const NietOndersteund& e) {
+                    reden=e.what();
+                    try {
+                        auto c=lichaam(noffset::offset(*keten_basis,d));
+                        for (auto& b:keten_gereedschap) {
+                            auto g=lichaam(noffset::offset(als_romp(b),-d));
+                            c=lappen::booleaans(c,g,'-');
+                        }
+                        romp=als_romp(c);
+                    } catch (const std::exception& e2) {
+                        throw NietOndersteund(reden+"; als verschil (A - B) |* t = (A |* t) - (B groei t): "+e2.what());
+                    }
+                }
+            } else romp=noffset::offset(romp,d);
+            keten_basis.reset(); keten_gereedschap.clear();
+            continue;
+        }
         if ((op.size()==3 && op[0].s=="schil") || (op.size()==5 && op[0].s=="lossing")) {
             std::vector<P> vl;
             const auto* pt=op[1].veld("punten");

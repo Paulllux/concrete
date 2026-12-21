@@ -9,6 +9,7 @@
 #include <map>
 #include <memory>
 #include <set>
+#include "filter.h"
 #include "wis.h"
 
 // Afronden met een rollende bol (zie rolbal.h).
@@ -50,8 +51,52 @@ Normaal uitwendig(const Vlak& f,P c,P hint) {
 }
 double afstand_tot(const Vlak& f,P x) { auto a=uitwendig(f,x,x); return dot(x-a.q,a.n); }
 
+// Een vlakke drager loodrecht op een as: die as (0, 1, 2), met s de uitwendige normaal langs de as (1 of -1); anders -1.
+int as_van(const Vlak& F,int& s) {
+    if (F.d.soort!=Drager::vlak) return -1;
+    const double z[3]={F.d.z.x,F.d.z.y,F.d.z.z};
+    int as=-1;
+    for (int i=0;i<3;++i) if (z[i]!=0) { if (as>=0) return -1; as=i; }
+    if (as<0) return -1;
+    s=(z[as]>0)==F.zin?1:-1;
+    return as;
+}
+double coord(P p,int i) { return i==0?p.x:i==1?p.y:p.z; }
+// Het middelpunt van een bol met straal r aan de kant sigma van vlakke dragers loodrecht op verschillende assen ligt
+// langs elk van die assen op o_i + s sigma r: een exacte som van twee doubles, één keer afgerond (IEEE 754), dus de
+// dichtste double. Elke afronding die zo'n vlak raakt, krijgt zo langs die as dezelfde coördinaat, en een vlak dat
+// over r verschuift (o_i - s r) valt er precies op: samenvallen dat in de exacte meetkunde geldt, geldt dan ook in
+// doubles (één afronding van dezelfde exacte waarde, Yap 1997: exacte constructie, hier zonder uitbreiding nodig).
+// De Newton-iteratie hieronder komt op enkele ulp na op die waarde, maar per afronding anders.
+double verschoven(const Vlak& F,int as,int s,double sigma,double r) { return coord(F.d.o,as)+(s*sigma)*r; }
+
 // Middelpunt van de bol die beide vlakken raakt in het dwarsvlak (e,T).
 bool rol(const Vlak& A,const Vlak& B,double r,double sigma,P e,P T,P& c,double schaal) {
+    {
+        int sa=0,sb=0;
+        const int ia=as_van(A,sa),ib=as_van(B,sb);
+        if (ia>=0 && ib>=0 && ia!=ib) {
+            // Twee vlakken loodrecht op verschillende assen: twee coördinaten exact (zie verschoven), de derde uit het
+            // dwarsvlak T.(c - e) = 0, exact als breuk en één keer afgerond. Dezelfde voorwaarde op de determinant als
+            // de iteratie.
+            const P nA=uitwendig(A,c,e).n,nB=uitwendig(B,c,e).n;
+            if (!(std::abs(dot(nA,kruis(nB,T)))>=1e-14)) return false;
+            const int k=3-ia-ib;
+            double x[3];
+            x[ia]=verschoven(A,ia,sa,sigma,r);
+            x[ib]=verschoven(B,ib,sb,sigma,r);
+            const double t[3]={T.x,T.y,T.z},ev[3]={e.x,e.y,e.z};
+            if (t[ia]==0 && t[ib]==0) x[k]=ev[k];
+            else {
+                using algebra::filter::binair;
+                const algebra::Breuk w=binair(t[0])*binair(ev[0])+binair(t[1])*binair(ev[1])+binair(t[2])*binair(ev[2])-
+                                       binair(t[ia])*binair(x[ia])-binair(t[ib])*binair(x[ib]);
+                x[k]=(w/binair(t[k])).waarde();
+            }
+            c={x[0],x[1],x[2]};
+            return true;
+        }
+    }
     for (int it=0;it<60;++it) {
         auto a=uitwendig(A,c,e),b=uitwendig(B,c,e);
         double f[3]={dot(c-a.q,a.n)-sigma*r,dot(c-b.q,b.n)-sigma*r,dot(T,c-e)};
@@ -69,6 +114,17 @@ bool rol(const Vlak& A,const Vlak& B,double r,double sigma,P e,P T,P& c,double s
 }
 // Middelpunt van de bol die drie vlakken raakt.
 bool hoekbol(const std::array<const Vlak*,3>& f,double r,double sigma,P v,P& c,double schaal) {
+    {
+        // Drie vlakken loodrecht op de drie assen: elke coördinaat exact (zie verschoven).
+        int s[3]={0,0,0},as[3];
+        for (int i=0;i<3;++i) as[i]=as_van(*f[i],s[i]);
+        if (as[0]>=0 && as[1]>=0 && as[2]>=0 && as[0]!=as[1] && as[1]!=as[2] && as[0]!=as[2]) {
+            double x[3];
+            for (int i=0;i<3;++i) x[as[i]]=verschoven(*f[i],as[i],s[i],sigma,r);
+            c={x[0],x[1],x[2]};
+            return true;
+        }
+    }
     for (int it=0;it<60;++it) {
         Normaal a[3];
         double g[3];
@@ -554,9 +610,14 @@ struct Afronding {
         qL=uitwendig(*A,c,e).q;
         qR=uitwendig(*B,c,e).q;
     }
+    // Doorsnede in het dwarsvlak bij t, s = 0 in het contactpunt op A en 1 op B: de boog van de bol, of bij een
+    // afschuining (koorde) het lijnstuk tussen beide contactpunten. Beide liggen in het vlak loodrecht op de
+    // ruggengraat door het middelpunt (de karakteristieke cirkel van een buisvlak ligt in dat normaalvlak).
+    bool koorde=false;
     P punt(double t,double s) const {
         P c,qL,qR;
         rij(t,c,qL,qR);
+        if (koorde) return qL+(qR-qL)*s;
         return boogpunt(c,qL,qR,s);
     }
     // Raaklijn aan de ruggengraat: loodrecht op beide normalen in de raakpunten.
@@ -583,6 +644,17 @@ bool projecteer(const Afronding& a,P x,double t0,double& t,double& s,double& d) 
     t=uit;
     P c,qL,qR;
     a.rij(t,c,qL,qR);
+    if (a.koorde) {
+        // Afstand tot de koorde in het dwarsvlak, positief weg van het middelpunt (zoals buiten de bolbuis).
+        const P u=qR-qL;
+        const double uu=dot(u,u);
+        if (!(uu>0)) return false;
+        const P w=qL-c,n=w-u*(dot(w,u)/uu);
+        if (!(norm(n)>0)) return false;
+        s=dot(x-qL,u)/uu;
+        d=dot(x-qL,een(n));
+        return true;
+    }
     d=norm(x-c)-a.r;
     s=boogparam(c,qL,qR,x);
     return true;
@@ -680,6 +752,115 @@ Kromme pas_kromme(const std::function<P(double)>& f,double tol,P begin,P eind,do
     k.w.assign(k.p.size(),1.);
     k.p.front()=begin; k.p.back()=eind;
     return k;
+}
+
+// Determinant van een n x n matrix (n <= 6) met gedeeltelijke spilkeuze.
+double det_n(double (*m)[6],int n) {
+    double a[6][6];
+    for (int i=0;i<n;++i) for (int j=0;j<n;++j) a[i][j]=m[i][j];
+    double d=1;
+    for (int k=0;k<n;++k) {
+        int sp=k;
+        for (int i=k+1;i<n;++i) if (std::abs(a[i][k])>std::abs(a[sp][k])) sp=i;
+        if (!(std::abs(a[sp][k])>0)) return 0;
+        if (sp!=k) { for (int j=0;j<n;++j) std::swap(a[k][j],a[sp][j]); d=-d; }
+        d*=a[k][k];
+        for (int i=k+1;i<n;++i) {
+            const double f=a[i][k]/a[k][k];
+            for (int j=k;j<n;++j) a[i][j]-=f*a[k][j];
+        }
+    }
+    return d;
+}
+
+// Een snijkromme die in één vlak ligt, exact: een lijn of cirkelboog (herken), anders een kegelsnede als één
+// rationaal kwadratisch stuk. Een vlakke doorsnede van een kwadriek (vlak, cilinder, kegel) is een kegelsnede:
+// in de coördinaten van het vlak blijft één vergelijking van de tweede graad over. De kegelsnede gaat door vijf
+// punten van de kromme (de nulvector van het 5 x 6-stelsel, uit de minoren); de raaklijnen in de eindpunten
+// komen uit haar gradiënt, de middelste pool is het snijpunt van die raaklijnen, en het gewicht volgt uit de
+// barycentrische coördinaten (b0, b1, b2) van een punt van de kromme in de driehoek van de polen:
+// w² = b1² / (4 b0 b2) (de impliciete vorm van de rationale kwadratische Bézier, Farin). f(u) geeft punten van
+// de kromme (u in [0, 1], p0 en p1 de eindpunten), res(x) de afstand van x tot de dragers. Aanvaard als elk
+// monster van de kromme binnen ok van het stuk ligt en elk punt van het stuk binnen ok van de dragers; fout is
+// de grootste gemeten afstand.
+bool vlakke_snede(const std::function<P(double)>& f,P p0,P p1,const std::function<double(P)>& res,double tol,double ok,
+                  Kromme& uit,double& fout) {
+    const int N=32;
+    std::vector<P> m;
+    for (int j=0;j<=N;++j) m.push_back(j==0?p0:j==N?p1:f(double(j)/N));
+    auto toets=[&](const Kromme& k) {
+        double g=0;
+        for (int j=1;j<N;++j) {
+            const double x=std::abs(res(k(double(j)/N)));
+            if (!(x<=ok)) return false;
+            g=std::max(g,x);
+        }
+        for (int j=1;j<N;++j) {
+            const double x=norm(k(dichtst(k,m[j]))-m[j]);
+            if (!(x<=ok)) return false;
+            g=std::max(g,x);
+        }
+        fout=g;
+        return true;
+    };
+    const Vorm v=herken(m,tol);
+    if (v.soort==0) return false;
+    if (v.soort==1 || v.soort==2) {
+        const Kromme k=maak(v,p0,p1,m[N/2]);
+        if (!toets(k)) return false;
+        uit=k;
+        return true;
+    }
+    const double lu=norm(p1-p0);
+    if (!(lu>tol)) return false;
+    const P e1=(p1-p0)/lu;
+    int jv=-1;
+    double ver=0;
+    for (int j=1;j<N;++j) { const double d=norm(kruis(m[j]-p0,e1)); if (d>ver) { ver=d; jv=j; } }
+    if (jv<0 || !(ver>tol)) return false;
+    const P nv=een(kruis(e1,m[jv]-p0)),e2=kruis(nv,e1);
+    for (P q:m) if (std::abs(dot(q-p0,nv))>tol) return false;
+    // Coördinaten in het vlak, geschaald op de koorde.
+    auto xy=[&](P q) { return std::array<double,2>{dot(q-p0,e1)/lu,dot(q-p0,e2)/lu}; };
+    const int sel[5]={0,N/4,N/2,3*N/4,N};
+    double rij[5][6];
+    for (int r=0;r<5;++r) {
+        const auto c=xy(m[sel[r]]);
+        const double w[6]={c[0]*c[0],c[0]*c[1],c[1]*c[1],c[0],c[1],1};
+        for (int j=0;j<6;++j) rij[r][j]=w[j];
+    }
+    double k6[6];
+    for (int kol=0;kol<6;++kol) {
+        double sub[6][6];
+        for (int r=0;r<5;++r) for (int j=0,jj=0;j<6;++j) if (j!=kol) sub[r][jj++]=rij[r][j];
+        k6[kol]=((kol%2)?-1.:1.)*det_n(sub,5);
+    }
+    // G(x, y) = A x² + B x y + C y² + D x + E y + F; raaklijn (-G_y, G_x).
+    auto raak=[&](std::array<double,2> c) {
+        const double gx=2*k6[0]*c[0]+k6[1]*c[1]+k6[3],gy=k6[1]*c[0]+2*k6[2]*c[1]+k6[4];
+        return std::array<double,2>{-gy,gx};
+    };
+    const auto a0=xy(p0),a2=xy(p1),t0=raak(a0),t2=raak(a2);
+    const double dn=t0[0]*t2[1]-t0[1]*t2[0];
+    if (!(std::abs(dn)>1e-12*wis::hypot(t0[0],t0[1])*wis::hypot(t2[0],t2[1]))) return false;
+    const double sp=((a2[0]-a0[0])*t2[1]-(a2[1]-a0[1])*t2[0])/dn;
+    const std::array<double,2> a1{a0[0]+sp*t0[0],a0[1]+sp*t0[1]};
+    // Barycentrisch het midden van de kromme in de driehoek a0, a1, a2.
+    const auto mc=xy(m[N/2]);
+    auto opp=[](std::array<double,2> x,std::array<double,2> y,std::array<double,2> z) {
+        return (y[0]-x[0])*(z[1]-x[1])-(y[1]-x[1])*(z[0]-x[0]);
+    };
+    const double T=opp(a0,a1,a2);
+    if (!(std::abs(T)>0)) return false;
+    const double b0=opp(mc,a1,a2)/T,b1=opp(a0,mc,a2)/T,b2=opp(a0,a1,mc)/T;
+    if (!(b0>0 && b1>0 && b2>0)) return false;
+    const double w=b1/(2*std::sqrt(b0*b2));
+    if (!(w>1e-3 && w<1e3)) return false;
+    const P P1=p0+e1*(a1[0]*lu)+e2*(a1[1]*lu);
+    const Kromme k=nurbs::bezier({p0,P1,p1},{1,w,1});
+    if (!toets(k)) return false;
+    uit=k;
+    return true;
 }
 
 struct Las { Kromme k; int f1,f2; };
@@ -940,7 +1121,7 @@ int gesplitst(const Romp& r,const std::vector<std::vector<int>>& bij,const Keuze
 }
 
 Romp bewerk(const Romp& r0,const std::vector<Keuze>& keuzes,double maat_in,bool afschuin,bool eerste=true,const Plan* plan=nullptr,
-            const std::vector<std::pair<P,double>>* verloop=nullptr) {
+            const std::vector<std::pair<P,double>>* verloop=nullptr,bool openen=true) {
     eis(maat_in>0,afschuin?"afschuinen: afstand moet positief zijn":"afronden: straal moet positief zijn");
     double straal=maat_in;
     const double maat=r0.maat(),tol=1e-9*std::max(1.,maat),grens=1e-11*std::max(1.,maat);
@@ -1035,6 +1216,26 @@ Romp bewerk(const Romp& r0,const std::vector<Keuze>& keuzes,double maat_in,bool 
         }
     }
     for (int i=0;i<nr;++i) if (gekozen[i]) eis(!glad(i),"afronden: gekozen ribbe tussen rakende vlakken");
+    // Alle ribben van een convex veelvlak met één straal: de opening (rolbal_opening.cpp) als de rollende bol per
+    // ribbe niet dezelfde vlakken geeft (verdwijnende vlakken, nieuwe ribben, hoeken met meer dan drie vlakken).
+    // Kan de opening niet bouwen (gekrompen veelvlak leeg, plat, of een raking die de invoer niet beslist), dan de
+    // rollende bol; weigert die, dan met de reden van de opening.
+    if (openen && eerste && !plan && !verloop && !afschuin && std::find(gekozen.begin(),gekozen.end(),false)==gekozen.end()) {
+        bool een_straal=true;
+        for (auto& k:keuzes) een_straal=een_straal && !(k.straal>0 && k.straal!=maat_in);
+        std::string reden;
+        if (een_straal) {
+            if (auto o=opening(r,maat_in,reden)) {
+                if (spoor) std::fprintf(stderr,"opening: %zu vlakken, %zu ribben, %zu hoekpunten\n",o->vlakken.size(),o->randen.size(),o->punten.size());
+                return *o;
+            }
+            if (spoor && !reden.empty()) std::fprintf(stderr,"opening: %s\n",reden.c_str());
+            if (!reden.empty()) {
+                try { return bewerk(r0,keuzes,maat_in,afschuin,eerste,plan,verloop,false); }
+                catch (const NietOndersteund&) { throw NietOndersteund(reden); }
+            }
+        }
+    }
     if (afschuin) {
         // Hoek psi tussen de uitwendige normalen; de bol ligt in de wig van pi - psi, zijn contactpunten
         // op r / tan((pi - psi) / 2) van de ribbe. Eén afstand vraagt dus overal dezelfde hoek.
@@ -1111,7 +1312,7 @@ Romp bewerk(const Romp& r0,const std::vector<Keuze>& keuzes,double maat_in,bool 
         P p=r.randen[i].k(.5),T=richting(i,.5);
         P nL=normaal(a.L,p),nR=normaal(a.R,p);
         a.sigma=dot(nR,kruis(nL,T))<0?-1:1;
-        a.r=afschuin?straal:straal_van[i]; a.schaal=std::max(1.,maat);
+        a.r=afschuin?straal:straal_van[i]; a.schaal=std::max(1.,maat); a.koorde=afschuin;
         if (auto w=wet_van.find(i);w!=wet_van.end()) {
             a.wet=true; a.w0=w->second.first; a.w1=w->second.second;
             a.wa=r.punten[r.randen[i].a]; a.wb=r.punten[r.randen[i].b];
@@ -1129,6 +1330,26 @@ Romp bewerk(const Romp& r0,const std::vector<Keuze>& keuzes,double maat_in,bool 
             return rol(*fL,*fR,0,1,x,T,c,sch)?c:x;
         },4*grootste,[fL,fR,sch](P e,P T,P& c) { return rol(*fL,*fR,0,1,e,T,c,sch); },assen);
         rol_van[i]=a;
+    }
+    // Afschuinen op gelijke afstand meet de afstand langs elk zijvlak, dwars op de ribbe. De koorde van de rollende
+    // bol legt de contactpunten op die afstand zolang elk zijvlak dwars op de ribbe recht is (vlak, of een cilinder of
+    // kegel langs een parallelcirkel): dan ligt het lijnstuk van de ribbe naar het contactpunt in het vlak en is het
+    // de afstand lang. Is een zijvlak daar gekromd (een cilinder langs zijn beschrijvende, een bol, torus of lap),
+    // dan valt het contact elders: weigeren.
+    if (afschuin) for (auto& [i,a]:rol_van) for (double t:{.25,.5,.75}) {
+        P c,qL,qR;
+        a.rij(t,c,qL,qR);
+        const P e=a.g->punt(t);
+        for (int z=0;z<2;++z) {
+            const P q=z?qR:qL;
+            const Vlak& F=z?*a.B:*a.A;
+            const P m=(e+q)*.5;
+            const double af=std::abs(norm(q-e)-maat_in),buiten=norm(uitwendig(F,m,m).q-m);
+            if (spoor && !(af<=1e-9*a.schaal && buiten<=1e-9*a.schaal))
+                std::fprintf(stderr,"afschuinen: rand %d t %g zijde %d (soort %d): afstand %g naast %g, midden %g buiten het vlak\n",i,t,z,int(F.d.soort),norm(q-e),maat_in,buiten);
+            if (!(af<=1e-9*a.schaal && buiten<=1e-9*a.schaal))
+                throw NietOndersteund("afschuinen: zijvlak dwars op de ribbe gekromd (de afstand langs het vlak is niet die van de rollende bol)");
+        }
     }
 
     // Verdwijnend vlak. Valt het contact van de bol op een zijvlak M voorbij de overkant van M, over een
@@ -1618,8 +1839,10 @@ Romp bewerk(const Romp& r0,const std::vector<Keuze>& keuzes,double maat_in,bool 
                                      " afrondingen en "+std::to_string(h.vrij.size())+" andere ribben");
         if (h.soort==1) for (int j:h.gekozen) if (straal_bij(j,v)!=straal_bij(h.gekozen[0],v))
             throw NietOndersteund("afronden: raaklijnketen met verschillende stralen");
-        if (afschuin && h.soort!=1 && h.soort!=3)
-            throw NietOndersteund("afschuinen: alleen raaklijnketens en loodrechte eindvlakken (hoekpunt soort "+
+        // Afschuinen: dezelfde hoeken als de rollende bol, met de koorde als doorsnede (raaklijnketen, bolhoek,
+        // loodrecht en schuin eindvlak, verstek). Een eindvlak over een hoekpunt met meer vlakken nog niet.
+        if (afschuin && h.soort!=1 && h.soort!=2 && h.soort!=3 && h.soort!=4 && h.soort!=5)
+            throw NietOndersteund("afschuinen: afschuining eindigt tussen meer vlakken in één hoekpunt (soort "+
                                   std::to_string(h.soort)+")");
         hoeken[v]=h;
     }
@@ -2169,12 +2392,26 @@ Romp bewerk(const Romp& r0,const std::vector<Keuze>& keuzes,double maat_in,bool 
         double fout=0;
         auto geldig_m=m.geldig;
         m.geldig=[&](double) { return binnen(s2) || std::abs(s2-sC2)<1e-6; };
-        Kromme M=pas_kromme([&](double u) {
+        // Afstand tot een afschuining (koorde in het dwarsvlak), vanaf t0.
+        auto tot=[&](const Afronding& x,double t0,P q)->double {
+            double tq,sq,dq;
+            if (!projecteer(x,q,t0,tq,sq,dq)) return geen;
+            return dq;
+        };
+        // Twee afschuiningen snijden elkaar in een vlakke kromme als een van beide een vlak is: exact (lijn of
+        // kegelsnede); anders, en bij afrondingen, de pasvorm.
+        auto snijlijn=[&](const std::function<P(double)>& f,P begin,P eind,const std::function<double(P)>& res) {
+            Kromme k;
+            double fk=0;
+            if (afschuin && vlakke_snede(f,begin,eind,res,1e-10*a.schaal,std::max(grens,1e-9*a.schaal),k,fk)) { fout=fk; return k; }
+            return pas_kromme(f,grens,begin,eind,fout);
+        };
+        Kromme M=snijlijn([&](double u) {
             double sig=u*sigQ;
             if (u<=0) return voetB;
             double t1=m.t.count(sig)?m.t[sig]:m.bij(sig);
             return a.punt(t1,sB1+(sA1-sB1)*sig);
-        },grens,voetB,Q,fout);
+        },voetB,Q,[&](P x) { return std::max(std::abs(tot(a,t1s,x)),std::abs(tot(b,t2s,x))); });
         afwijking=std::max(afwijking,fout);
         lassen.push_back({M,vlak_id(a.rand),vlak_id(b.rand)});
         // Van Q langs het andere zijvlak naar de vrije ribbe.
@@ -2194,11 +2431,11 @@ Romp bewerk(const Romp& r0,const std::vector<Keuze>& keuzes,double maat_in,bool 
             tX=n.t[1.];
             X=b.punt(tX,sC2);
             if (norm(X-Q)>tol*10) {
-                Kromme N=pas_kromme([&](double u) {
+                Kromme N=snijlijn([&](double u) {
                     if (u<=0) return Q;
                     double t2=n.t.count(u)?n.t[u]:n.bij(u);
                     return b.punt(t2,s2Q+(sC2-s2Q)*u);
-                },grens,Q,X,fout);
+                },Q,X,[&](P x) { return std::max(std::abs(afstand_tot(fA,x)),std::abs(tot(b,t2Q,x))); });
                 afwijking=std::max(afwijking,fout);
                 lassen.push_back({N,vlak_id(b.rand),h.A});
             } else X=Q;
@@ -2219,11 +2456,11 @@ Romp bewerk(const Romp& r0,const std::vector<Keuze>& keuzes,double maat_in,bool 
             tX=n.t[1.];
             X=a.punt(tX,sA1);
             if (norm(X-Q)>tol*10) {
-                Kromme N=pas_kromme([&](double u) {
+                Kromme N=snijlijn([&](double u) {
                     if (u<=0) return Q;
                     double t1=n.t.count(u)?n.t[u]:n.bij(u);
                     return a.punt(t1,s1Q+(sA1-s1Q)*u);
-                },grens,Q,X,fout);
+                },Q,X,[&](P x) { return std::max(std::abs(afstand_tot(fC,x)),std::abs(tot(a,t1Q,x))); });
                 afwijking=std::max(afwijking,fout);
                 lassen.push_back({N,vlak_id(a.rand),h.C});
             } else X=Q;
@@ -2309,7 +2546,19 @@ Romp bewerk(const Romp& r0,const std::vector<Keuze>& keuzes,double maat_in,bool 
         double fout=0;
         Kromme k;
         bool exact=false;
-        if (!a.variabel() && G.d.soort==Drager::vlak) {
+        if (afschuin && G.d.soort==Drager::vlak) {
+            // Een afschuining (vlak, cilinder of kegel bij een rechte of cirkelvormige ruggengraat) gesneden door
+            // een vlak: een lijn of kegelsnede, exact als ze vlak blijkt (anders de pasvorm).
+            auto res=[&](P x)->double {
+                double tq,sq,dq;
+                if (!projecteer(a,x,t_bij(.5),tq,sq,dq)) return geen;
+                return std::max(std::abs(afstand_tot(G,x)),std::abs(dq));
+            };
+            double fk=0;
+            exact=vlakke_snede([&](double u) { return a.punt(t_bij(u),u); },p0,p1,res,1e-10*a.schaal,std::max(grens,1e-9*a.schaal),k,fk);
+            if (exact) fout=fk;
+            if (spoor) std::fprintf(stderr,"eindvlak %d: afschuining, vlakke snede %d fout %g\n",v,int(exact),fk);
+        } else if (!a.variabel() && G.d.soort==Drager::vlak) {
             // Een cilinder (rechte ruggengraat, vaste straal) gesneden door een vlak: een ellipsboog,
             // exact als rationale kwadratische Bézier. Een volgende afronding langs deze rand
             // gebruikt haar dan als kegelsnede (dwarsvlakken loodrecht op de raaklijn, zodat ze in
@@ -3171,12 +3420,19 @@ Romp bewerk(const Romp& r0,const std::vector<Keuze>& keuzes,double maat_in,bool 
         }
         if (!s.lussen.empty()) uit.push_back(s);
     }
+    // Raken door constructie (Romp::raak): het rolbalvlak raakt de twee vlakken waarop de bol rolt (de omhullende van de
+    // bollen raakt elk vlak in de contactkromme), een bolhoek de afrondingen met zijn straal die erin uitlopen. Alleen
+    // analytische dragers van een afronding met vaste straal; een afschuining raakt niets.
+    std::vector<Raak> feiten;
+    auto analytisch=[](const Drager& d) { return d.soort!=Drager::spline && !(d.soort==Drager::torus && d.R<0); };
     for (auto& [i,a]:rol_van) {
         nurbs::Lus lus;
         if (!a.nul[1]) lus.push_back(a.k[1]);
         if (!a.nul[0]) lus.push_back(nurbs::keer(a.k[0]));
         eis(!lus.empty(),"afronden: rolbalvlak zonder contactkrommen");
         uit.push_back(Stuk{a.vlak,a.zin,{sluit(vlak_id(i),lus)}});
+        if (!afschuin && !a.variabel() && analytisch(a.vlak))
+            for (const Vlak* F:{a.A,a.B}) if (analytisch(F->d)) feiten.push_back(Raak{a.vlak,F->d});
     }
     for (auto& s:knijpstukken) uit.push_back(s);
     // Bolhoeken.
@@ -3194,6 +3450,20 @@ Romp bewerk(const Romp& r0,const std::vector<Keuze>& keuzes,double maat_in,bool 
             eis(ok,"afronden: bolhoek niet gesloten");
         }
         Drager d;
+        if (afschuin) {
+            // Drie afschuiningen in één hoek: elk eindigt in het dwarsvlak door het middelpunt van de hoekbol met de
+            // koorde tussen twee van zijn raakpunten; de drie koorden sluiten de driehoek door de drie raakpunten
+            // (de koorde van het bolstuk), een vlak. Uitwendige normaal zoals die van de bol.
+            eis(lus.size()==3,"afschuinen: hoek van drie afschuiningen zonder drie koorden");
+            const P p0=lus[0].p.front(),p1=lus[1].p.front(),p2=lus[2].p.front();
+            P n=kruis(p1-p0,p2-p0);
+            eis(norm(n)>tol*tol,"afschuinen: hoek van drie afschuiningen zonder vlak");
+            n=een(n);
+            if (dot(n,p0-h.c)<0) n=n*-1.;
+            d.soort=Drager::vlak; d.o=p0; d.z=n; d.x=een(p1-p0);
+            uit.push_back(Stuk{d,rol_van[h.gekozen[0]].sigma<0,{lus}});
+            continue;
+        }
         d.soort=Drager::bol; d.o=h.c; d.r=h.R;
         // Het hoekstuk rond de evenaar van zijn bol, ver van beide polen.
         P m{};
@@ -3202,19 +3472,30 @@ Romp bewerk(const Romp& r0,const std::vector<Keuze>& keuzes,double maat_in,bool 
         P as=std::abs(d.x.x)<=std::abs(d.x.y) && std::abs(d.x.x)<=std::abs(d.x.z)?P{1,0,0}:std::abs(d.x.y)<=std::abs(d.x.z)?P{0,1,0}:P{0,0,1};
         d.z=een(kruis(d.x,as));
         uit.push_back(Stuk{d,rol_van[h.gekozen[0]].sigma<0,{lus}});
+        for (int j:h.gekozen) if (auto a=rol_van.find(j);a!=rol_van.end())
+            if (!a->second.variabel() && a->second.r==h.R && analytisch(a->second.vlak)) feiten.push_back(Raak{d,a->second.vlak});
     }
     Romp nieuw=naai(uit);
     nieuw.afwijking=afwijking;
+    nieuw.raak=std::move(feiten);
     return nieuw;
 }
 }
 
-Romp afronden(const Romp& r,const std::vector<Keuze>& keuzes,double straal) { return bewerk(r,keuzes,straal,false); }
+Romp afronden(const Romp& r,const std::vector<Keuze>& keuzes,double straal) {
+    Romp u=bewerk(r,keuzes,straal,false);
+    erf_raak(u,r);
+    return u;
+}
 Romp afronden(const Romp& r,const std::vector<Keuze>& keuzes,const std::vector<std::pair<P,double>>& verloop) {
     eis(!verloop.empty(),"afronden: leeg verloop");
     double grootste=0;
     for (auto& v:verloop) grootste=std::max(grootste,v.second);
     return bewerk(r,keuzes,grootste,false,true,nullptr,&verloop);
 }
-Romp afschuinen(const Romp& r,const std::vector<Keuze>& keuzes,double afstand) { return bewerk(r,keuzes,afstand,true); }
+Romp afschuinen(const Romp& r,const std::vector<Keuze>& keuzes,double afstand) {
+    Romp u=bewerk(r,keuzes,afstand,true);
+    erf_raak(u,r);
+    return u;
+}
 }

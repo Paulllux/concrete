@@ -322,6 +322,25 @@ Romp Bol::maak() {
             eis(++stappen<=int(hoeken.size()),"offset: waaier om een hoekpunt loopt niet rond");
         } while (h!=h0);
         if (rij.empty()) continue;
+        // Een hoekpunt in een gladde keten van bolle ribben (een naad van een kegel- of cilindervlak die een cirkelribbe
+        // kruist): de normalen rond het punt nemen maar twee waarden aan, de buizen sluiten er zonder knik op elkaar aan
+        // en een bolstuk zou geen oppervlak hebben. Dan geen bolstuk.
+        {
+            std::vector<P> normalen;
+            std::size_t g=h0;
+            do {
+                for (P x:{nh[g].in,nh[g].uit}) {
+                    bool nieuw=true;
+                    for (P y:normalen) nieuw=nieuw && !(x.x==y.x && x.y==y.y && x.z==y.z);
+                    if (nieuw) normalen.push_back(x);
+                }
+                g=std::size_t(in_naar_hoek.find(-hoeken[g].uit)->second);
+            } while (g!=h0);
+            bool top=false;
+            g=h0;
+            do { top=top || nh[g].top; g=std::size_t(in_naar_hoek.find(-hoeken[g].uit)->second); } while (g!=h0);
+            if (normalen.size()<=2 && !top) continue;
+        }
         // Linksom van buiten: omgekeerde volgorde, elke boog omgekeerd.
         std::reverse(rij.begin(),rij.end());
         for (auto& k:rij) k=nurbs::keer(k);

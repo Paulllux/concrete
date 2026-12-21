@@ -1,7 +1,7 @@
 # Concrete
 
 **An exact, deterministic B-rep solid modeling kernel in C++17.**
-On the [brep-bench leaderboard](https://brepbench.org) it builds 650 of the 651 cases (December 2026), with
+On the [brep-bench leaderboard](https://brepbench.org) it builds 673 of the 675 cases (brep-bench 1.23, December 2026), with
 the same result bit for bit on Windows and Linux.
 
 Concrete is the 3D kernel of my own drafting software for precast concrete, and it is open (MIT), so that

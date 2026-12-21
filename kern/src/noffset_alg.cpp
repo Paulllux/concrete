@@ -45,11 +45,22 @@ using vrij11::norm;
 using vrij11::dot;
 using vrij11::kruis;
 
-// q -> A q + b.
+// q -> A q + b, of (radiaal) q -> q + d w / r met w = q - o loodrecht op de as z (bij een bol z = 0: w = q - o): de
+// normaalafbeelding van een cilinder of bol met straal r over d, dezelfde lineaire afbeelding (schaling met (r + d) / r
+// om de as of het middelpunt), maar zo gerekend dat een coördinaat van w gelijk aan r precies d verschuift: het beeld
+// van een punt op een rakende rechte valt dan precies samen met zijn beeld onder de verschuiving van het rakende vlak.
 struct Afb {
     double A[3][3]={{1,0,0},{0,1,0},{0,0,1}};
     P b{};
+    bool radiaal=false;
+    P o{},z{};
+    double r=1,d=0;
     P operator()(P q) const {
+        if (radiaal) {
+            P w=q-o;
+            w=w-z*dot(w,z);
+            return q+P{w.x/r*d,w.y/r*d,w.z/r*d};
+        }
         return P{A[0][0]*q.x+A[0][1]*q.y+A[0][2]*q.z,A[1][0]*q.x+A[1][1]*q.y+A[1][2]*q.z,
                  A[2][0]*q.x+A[2][1]*q.y+A[2][2]*q.z}+b;
     }
@@ -72,22 +83,16 @@ Normaal normaalafbeelding(const Veld& v,double d) {
     }
     eis(a && (a->soort==1 || a->soort==3),"offset: algemene offset alleen met vlakke, cilindrische en bolvormige vlakken");
     const double s=a->zin?1.:-1.;  // de uitwendige normaal is de natuurlijke (weg van as of middelpunt) of ertegenin
-    const double k=(a->r+s*d)/a->r;
-    eis(k>0,"offset: een hol gekromd vlak met een straal tot de afstand (de normaalveeg loopt door de as of het middelpunt)");
-    if (a->soort==3) {
-        // Schaling om het middelpunt.
-        for (int i=0;i<3;++i) for (int j=0;j<3;++j) u.m.A[i][j]=i==j?k:0;
-        u.m.b=a->o*(1-k);
-    } else {
-        // Schaling met k loodrecht op de as (o, z), langs de as niets: A = k I + (1 - k) z z^T.
-        const P z=a->z/norm(a->z);
-        const double zz[3]={z.x,z.y,z.z};
-        for (int i=0;i<3;++i) for (int j=0;j<3;++j) u.m.A[i][j]=(i==j?k:0)+(1-k)*zz[i]*zz[j];
-        const P oA=u.m(a->o);
-        u.m.b=a->o-oA;
-    }
+    const double r2=a->r+s*d;      // de straal van het evenwijdige vlak (Rossignac en Requicha 1986, 2.6: zelfde soort)
+    eis(r2>0,"offset: een gekromd vlak met een straal tot de afstand (de normaalveeg loopt door de as of het middelpunt)");
+    // Schaling met (r + s d) / r om het middelpunt (bol) of loodrecht op de as (cilinder), radiaal gerekend.
+    u.m.radiaal=true;
+    u.m.o=a->o;
+    u.m.z=a->soort==3?P{}:a->z/norm(a->z);
+    u.m.r=a->r;
+    u.m.d=s*d;
     u.etiket=std::make_shared<Analytisch>(*a);
-    u.etiket->r=a->r*k;
+    u.etiket->r=r2;
     return u;
 }
 
@@ -116,9 +121,11 @@ bool drie(const Veld& v,std::array<std::array<double,3>,3>& p) {
 // afbeeldingen M0 (onder) en M1 (boven) van zijn drager, met de stroken tussen de beelden van zijn randen. Een beeld
 // dat tot de as van een cilinder ineenvalt (onder of boven false) heeft geen vlak. Het gewone geval: M0 de identiteit,
 // M1 de normaalafbeelding over de afstand. keer: het stuk ligt aan de andere kant van zijn beelden dan de
-// normaalafbeelding zegt (voorbij de as van een hol cilindervlak): bovenkant en stroken omgekeerd gericht.
+// normaalafbeelding zegt (voorbij de as van een hol cilindervlak): bovenkant en stroken omgekeerd gericht. binnen: het
+// stuk ligt aan de materiaalkant van het vlak (krimpen): het hele stuk omgekeerd gericht, het vlak zelf zoals in g.
 Lichaam veeg_tussen(const Lichaam& g,std::size_t f,const Afb& M0,const Afb& M1,bool onder,bool boven,
-                    const std::shared_ptr<Analytisch>& etiket_boven,bool keer) {
+                    const std::shared_ptr<Analytisch>& etiket_boven,bool keer,bool binnen=false,
+                    const std::shared_ptr<Analytisch>& etiket_onder=nullptr) {
     const Veld& v=g.velden[f];
     eis(!keer || v.lap.gu,"offset: omgekeerde veeg alleen van een gekromd vlak");
     // Het andere vlak aan een ribbe van f.
@@ -135,20 +142,26 @@ Lichaam veeg_tussen(const Lichaam& g,std::size_t f,const Afb& M0,const Afb& M1,b
         std::vector<nurbs::Lus> lo;
         for (auto& l:lussen) { lo.emplace_back(); for (auto& k:l) lo.back().push_back(beeld(k,M0)); }
         std::vector<nurbs::Lus> gaten;
-        for (std::size_t i=1;i<lo.size();++i) gaten.push_back(nurbs::keer(lo[i]));
-        if (!v.lap.gu) s.vlak(nurbs::keer(lo[0]),gaten);
-        else s.trim(beeld(v.lap,M0),nurbs::keer(lo[0]),gaten,!v.om);
-        if (v.analytisch) { auto a=std::make_shared<Analytisch>(*v.analytisch); a->zin=!a->zin; s.velden.back().analytisch=a; }
+        for (std::size_t i=1;i<lo.size();++i) gaten.push_back(binnen?lo[i]:nurbs::keer(lo[i]));
+        const nurbs::Lus buiten=binnen?lo[0]:nurbs::keer(lo[0]);
+        if (!v.lap.gu) s.vlak(buiten,gaten);
+        else s.trim(beeld(v.lap,M0),buiten,gaten,v.om==binnen);
+        const Analytisch* ao=etiket_onder?etiket_onder.get():v.analytisch.get();
+        if (ao) { auto a=std::make_shared<Analytisch>(*ao); a->zin=a->zin==binnen; s.velden.back().analytisch=a; }
     }
     // Bovenkant: het verschoven vlak.
     if (boven) {
         std::vector<nurbs::Lus> lb;
         for (auto& l:lussen) { lb.emplace_back(); for (auto& k:l) lb.back().push_back(keer?nurbs::keer(beeld(k,M1)):beeld(k,M1)); }
         if (keer) for (auto& l:lb) std::reverse(l.begin(),l.end());
+        if (binnen) for (auto& l:lb) l=nurbs::keer(l);
         std::vector<nurbs::Lus> gaten(lb.begin()+1,lb.end());
         if (!v.lap.gu) s.vlak(lb[0],gaten);
-        else s.trim(beeld(v.lap,M1),lb[0],gaten,v.om!=keer);
-        if (etiket_boven) s.velden.back().analytisch=etiket_boven;
+        else s.trim(beeld(v.lap,M1),lb[0],gaten,(v.om!=keer)!=binnen);
+        if (etiket_boven) {
+            if (!binnen) s.velden.back().analytisch=etiket_boven;
+            else { auto a=std::make_shared<Analytisch>(*etiket_boven); a->zin=!a->zin; s.velden.back().analytisch=a; }
+        }
     }
     // Stroken: de regelvlakken tussen elke randribbe en haar beeld (de normalen langs de ribbe), altijd in de zin van de
     // ribbe zelf gemaakt (en zo nodig omgekeerd gericht): twee vlakken langs een rakende ribbe hebben dan precies
@@ -158,7 +171,7 @@ Lichaam veeg_tussen(const Lichaam& g,std::size_t f,const Afb& M0,const Afb& M1,b
     for (auto& l:v.lussen) for (int id:l) {
         const Kromme& k=g.ribben[std::size_t(std::abs(id)-1)].kromme;
         const Lap lap=nurbs::regel(beeld(k,M0),beeld(k,M1));
-        const bool om=(id<0)!=keer;
+        const bool om=((id<0)!=keer)!=binnen;
         std::vector<std::array<double,3>> q;
         for (auto& rij:lap.p) for (P x:rij) q.push_back({x.x,x.y,x.z});
         std::size_t i1=0,i2=0;
@@ -220,6 +233,17 @@ Lichaam veeg(const Lichaam& g,std::size_t f,double d) {
     const Normaal N=normaalafbeelding(g.velden[f],d);
     return veeg_tussen(g,f,Afb{},N.m,true,true,N.etiket,false);
 }
+// Krimpen: de veeg van vlak f van e naar buiten tot t naar binnen, {q + s n(q), -t <= s <= e}. Het deel naar buiten
+// mag erbij: een punt p op afstand s <= e boven het vlak dat toch in S ligt, heeft op het lijnstuk naar zijn voetpunt
+// een randpunt van S, dus afstand tot de rand onder s <= t, en hoort bij wat van S afgaat. Zo valt geen vlak van het stuk
+// samen met een vlak van S (de vlakken van S liggen binnen het stuk); alleen de stroken van buren vallen samen (vlakken
+// door de gedeelde ribbe). naar_as: de binnenkant valt op de as of het middelpunt (een bol vlak met straal tot t).
+Lichaam veeg_krimp(const Lichaam& g,std::size_t f,double e,double t,const Afb* naar_as) {
+    const Normaal N0=normaalafbeelding(g.velden[f],e);
+    if (naar_as) return veeg_tussen(g,f,N0.m,*naar_as,true,false,nullptr,false,true,N0.etiket);
+    const Normaal N1=normaalafbeelding(g.velden[f],-t);
+    return veeg_tussen(g,f,N0.m,N1.m,true,true,N1.etiket,false,true,N0.etiket);
+}
 // q -> o + z h + k (q - o - z h): schaling met k loodrecht op de as (o, z) van een cilinder, langs de as niets.
 Afb schaling_om_as(const Analytisch& a,double k) {
     Afb m;
@@ -227,6 +251,13 @@ Afb schaling_om_as(const Analytisch& a,double k) {
     const double zz[3]={z.x,z.y,z.z};
     for (int i=0;i<3;++i) for (int j=0;j<3;++j) m.A[i][j]=(i==j?k:0)+(1-k)*zz[i]*zz[j];
     m.b=a.o-m(a.o);
+    return m;
+}
+// q -> o: alles op het middelpunt van een bol (de veeg van een bolvlak tot zijn middelpunt).
+Afb op_middelpunt(const Analytisch& a) {
+    Afb m;
+    for (auto& rij:m.A) for (auto& x:rij) x=0;
+    m.b=a.o;
     return m;
 }
 
@@ -425,9 +456,37 @@ Lichaam torus_wig(P c,P z,double rho,double d,int sr,int sz) {
     return g;
 }
 
+// De doos [laag - m, hoog + m] als gesloten lichaam (zes vlakke vlakken, buitenlussen tegen de klok in van buiten).
+Lichaam doos(const double laag[3],const double hoog[3],double m) {
+    const double a[3]={laag[0]-m,laag[1]-m,laag[2]-m},b[3]={hoog[0]+m,hoog[1]+m,hoog[2]+m};
+    auto hoek=[&](int i){ return P{i&1?b[0]:a[0],i&2?b[1]:a[1],i&4?b[2]:a[2]}; };
+    auto vlak=[&](Lichaam& g,int p,int q,int r,int s) {
+        g.vlak({nurbs::lijn(hoek(p),hoek(q)),nurbs::lijn(hoek(q),hoek(r)),nurbs::lijn(hoek(r),hoek(s)),
+                nurbs::lijn(hoek(s),hoek(p))});
+        auto e=std::make_shared<Analytisch>();
+        e->soort=0; e->o=g.velden.back().c; e->z=g.velden.back().n; e->x=loodrecht_op(e->z); e->zin=true;
+        g.velden.back().analytisch=e;
+    };
+    Lichaam g;
+    vlak(g,0,2,3,1); vlak(g,4,5,7,6); // z laag, z hoog
+    vlak(g,0,1,5,4); vlak(g,2,6,7,3); // y laag, y hoog
+    vlak(g,0,4,6,2); vlak(g,1,3,7,5); // x laag, x hoog
+    g.toets();
+    return g;
+}
+
 // Uitwendige normaal van vlak v in q (op de drager).
 P normaal_in(const Veld& v,P q) {
     if (!v.lap.gu) return v.n;
+    if (!v.analytisch) {
+        // Een lap zonder drager: de normaal van de lap in het voetpunt van q.
+        const nurbs::Kaart k(v,q);
+        const P uv=k.uv(q);
+        const auto j=k.oppervlak(uv.x,uv.y);
+        P n=kruis(j.du,j.dv);
+        n=n/norm(n);
+        return v.om?n*-1.:n;
+    }
     const Analytisch& a=*v.analytisch;
     P n;
     if (a.soort==3) n=q-a.o;
@@ -437,8 +496,245 @@ P normaal_in(const Veld& v,P q) {
 }
 }
 
-rolbal::Romp algemene_offset(const rolbal::Romp& r,double d) {
-    eis(d>0,"offset: algemene offset alleen groeien");
+// Krimpen van een bol lichaam (elke ribbe bol of exact rakend). Voor een bol lichaam K is K |* t de doorsnede over alle
+// eenheidsrichtingen n van de halfruimten n.x <= h_K(n) - t, h_K de steunfunctie (Rossignac en Requicha 1986, 2.4:
+// (A n* B) |* t = (A |* t) n* (B |* t), met K de doorsnede van zijn steunhalfruimten). Per vlak:
+// - een vlak vlak: zijn halfruimte, t naar binnen verschoven (de doorsnede met een prisma voorbij dat vlak eraf);
+// - een bol cilinder- of bolvlak met straal r > t: zijn richtingen geven het evenwijdige vlak met straal r - t binnen
+//   de wig van zijn normalen; eraf gaat zijn veeg van t naar buiten tot t naar binnen;
+// - zo'n vlak met r <= t: elke normaal n ervan is een niet-negatieve combinatie a n1 + b n2 (a + b >= |a n1 + b n2|) van de
+//   normalen van de vlakke vlakken die het langs zijn rechte randen raken; met n.(x - c) <= r - t <= 0 volgt de eis dan uit
+//   die van n1 en n2: geen eigen stuk, de afronding verdwijnt en de vlakken ernaast snijden elkaar scherp. Voor een bolvlak
+//   tussen zulke cilindervlakken (een hoekbol) evenzo. Anders een weigering.
+// Een scherpe bolle ribbe geeft niets: ook haar richtingen zijn combinaties van die van haar twee vlakken.
+using Vrij=std::vector<std::pair<P,P>>; // vlakken (punt, normaal) waarvan de scherpe ribben de opening niet beletten
+static rolbal::Romp offset_intern(const rolbal::Romp& r,double d,const Vrij& vrij);
+static rolbal::Romp bol_krimpen(const rolbal::Romp& r,const Lichaam& S,const std::vector<char>& soort,const std::vector<int>& heen,
+                         const std::vector<int>& terug,double t,const Vrij& vrij) {
+    double laag[3]={1e300,1e300,1e300},hoog[3]={-1e300,-1e300,-1e300};
+    for (auto& p:S.punten) {
+        const double c[3]={p.x,p.y,p.z};
+        for (int j=0;j<3;++j) { laag[j]=std::min(laag[j],c[j]); hoog[j]=std::max(hoog[j],c[j]); }
+    }
+    const P midden{(laag[0]+hoog[0])/2,(laag[1]+hoog[1])/2,(laag[2]+hoog[2])/2};
+    const double diag=norm(P{hoog[0]-laag[0],hoog[1]-laag[1],hoog[2]-laag[2]})+1;
+    auto buur=[&](std::size_t f,int id)->int {
+        const std::size_t e=std::size_t(std::abs(id)-1);
+        return heen[e]==int(f)?terug[e]:heen[e];
+    };
+    // Een vlak vlak: zonder lap, of een lap zonder drager met al zijn polen exact in één vlak.
+    auto plat=[&](const Veld& v) {
+        if (!v.lap.gu) return true;
+        if (v.analytisch) return v.analytisch->soort==0;
+        std::vector<std::array<double,3>> q;
+        for (auto& rij:v.lap.p) for (P x:rij) q.push_back({x.x,x.y,x.z});
+        std::size_t i1=0,i2=0;
+        for (std::size_t j=1;j<q.size() && !i1;++j) if (q[j]!=q[0]) i1=j;
+        if (!i1) return false;
+        for (std::size_t j=1;j<q.size() && !i2;++j) {
+            const P a{q[i1][0]-q[0][0],q[i1][1]-q[0][1],q[i1][2]-q[0][2]},b{q[j][0]-q[0][0],q[j][1]-q[0][1],q[j][2]-q[0][2]};
+            if (norm(kruis(a,b))>0) i2=j;
+        }
+        if (!i2) return false;
+        for (auto& x:q) if (exact::orient3d(q[0].data(),q[i1].data(),q[i2].data(),x.data())!=0) return false;
+        return true;
+    };
+    auto vlak_vlak=[&](int f) { return f>=0 && plat(S.velden[std::size_t(f)]); };
+    // Een cilindervlak met r <= t zonder eigen stuk: elke rechte rand (langs de as) raakt een vlak vlak.
+    auto cilinder_overbodig=[&](std::size_t f) {
+        int lijnen=0;
+        for (auto& l:S.velden[f].lussen) for (int id:l) {
+            const std::size_t e=std::size_t(std::abs(id)-1);
+            const Kromme& k=S.ribben[e].kromme;
+            if (!(k.g==1 && k.p.size()==2)) continue;
+            if (soort[e]!='r' || !vlak_vlak(buur(f,id))) return false;
+            ++lijnen;
+        }
+        return lijnen>=2;
+    };
+    // Een hoekbol zonder eigen stuk: elke buur een rakend cilindervlak met dezelfde straal dat zelf geen stuk krijgt.
+    auto bol_overbodig=[&](std::size_t f) {
+        const Analytisch& a=*S.velden[f].analytisch;
+        bool ok=true;
+        for (auto& l:S.velden[f].lussen) for (int id:l) {
+            const int g=buur(f,id);
+            const std::size_t e=std::size_t(std::abs(id)-1);
+            ok=ok && soort[e]=='r' && g>=0 && S.velden[std::size_t(g)].analytisch && S.velden[std::size_t(g)].analytisch->soort==1 &&
+               S.velden[std::size_t(g)].analytisch->r==a.r && cilinder_overbodig(std::size_t(g));
+        }
+        return ok;
+    };
+    std::vector<Lichaam> stukken;
+    std::vector<std::string> wat;
+    std::vector<std::size_t> bollen,cilinders;
+    // Krimp onder de kleinste straal: K = X + B(rho) met X = K |* rho (een bol lichaam met een gladde rand, elk vlak vlak of
+    // bol met krommingsstraal >= rho: een bol met straal rho rolt vrij binnen K, Blaschke), en dan K |* t = X + B(rho - t)
+    // (steunfuncties: h = h_X + rho - t; Rossignac en Requicha 1986, 2.5: afronden is krimpen en dan groeien). Dus eerst
+    // tot rho krimpen (alle afrondingen met straal rho verdwijnen) en dan rho - t groeien: geen evenwijdige afronding
+    // tegen een verschoven vlak samen te stellen. Ribben in een vrij vlak (de top van een verlengde schil) mogen scherp
+    // zijn: daar wijkt het resultaat af, alleen boven dat vlak min 2 rho - t.
+    {
+        double rho=1e300;
+        for (std::size_t f=0;f<S.velden.size();++f) {
+            const Veld& v=S.velden[f];
+            if (v.lap.gu && v.analytisch && (v.analytisch->soort==1 || v.analytisch->soort==3) && v.analytisch->zin)
+                rho=std::min(rho,v.analytisch->r);
+        }
+        auto in_vrij=[&](const Veld& v) {
+            if (v.lap.gu || !plat(v)) return false;
+            for (auto& [o,n]:vrij) {
+                bool op=std::abs(dot(n,v.n))==1;
+                for (auto& l:v.lussen) for (int id:l) for (P x:S.ribben[std::size_t(std::abs(id)-1)].kromme.p)
+                    op=op && dot(x-o,n)==0;
+                if (op) return true;
+            }
+            return false;
+        };
+        bool glad=rho<1e300 && t<rho;
+        for (std::size_t e=0;glad && e<soort.size();++e)
+            if (soort[e]!='r') glad=in_vrij(S.velden[std::size_t(heen[e])]) || in_vrij(S.velden[std::size_t(terug[e])]);
+        // Rechtstreeks. Verdwijnt elk gekromd vlak bij krimpen tot zijn straal (een bol cilindervlak dat langs zijn rechte
+        // randen vlakke vlakken raakt, een hoekbol tussen zulke cilindervlakken met dezelfde straal), dan is K |* s voor s
+        // vanaf de grootste straal R de snijding van de steunhalfruimten van de vlakke vlakken, elk s verschoven
+        // (steunfunctie, offset.md 2), en met alle stralen gelijk aan R en een gladde rand K |* t = (K |* R) groei (R - t)
+        // (Blaschke; Rossignac en Requicha 1986, 2.5). Die snijding en die groei rechtstreeks, met de exacte beslissingen
+        // van de opening (rolbal::halfruimten): de topologie volgt uit de vlakken, elk hoekpunt wordt één keer berekend
+        // (Sugihara en Iri: topologie eerst). De booleaanse weg hieronder snijdt K met prisma's precies langs de assen en
+        // raaklijnen van de afrondingen (samenvallende ribben), wat in doubles alleen toevallig exact uitkomt. Weigert de
+        // snijding, dan die weg.
+        {
+            double R=0;
+            bool alle=true,gekromd=false;
+            for (std::size_t f=0;f<S.velden.size() && alle;++f) {
+                const Veld& v=S.velden[f];
+                if (plat(v)) continue;
+                gekromd=true;
+                const Analytisch* a=v.analytisch.get();
+                alle=a && a->zin && ((a->soort==1 && cilinder_overbodig(f)) || (a->soort==3 && bol_overbodig(f)));
+                if (alle) R=std::max(R,a->r);
+            }
+            if (alle && gekromd && (t>=R || (glad && rho==R))) {
+                double maat=1;
+                for (auto& p:S.punten) maat=std::max({maat,std::abs(p.x),std::abs(p.y),std::abs(p.z)});
+                std::vector<rolbal::Vlak> vl;
+                for (std::size_t f=0;f<S.velden.size();++f) {
+                    const Veld& v=S.velden[f];
+                    if (!plat(v)) continue;
+                    rolbal::Vlak w;
+                    w.d.soort=rolbal::Drager::vlak;
+                    if (v.analytisch && v.analytisch->soort==0) {
+                        w.d.o=v.analytisch->o; w.d.z=v.analytisch->z; w.d.x=v.analytisch->x; w.zin=v.analytisch->zin;
+                    } else {
+                        const P q=S.punten[S.ribben[std::size_t(std::abs(v.lussen[0][0])-1)].a];
+                        const P n=v.lap.gu?normaal_in(v,q):v.n;
+                        w.d.o=q; w.d.z=n/norm(n); w.d.x=loodrecht_op(w.d.z); w.zin=true;
+                    }
+                    vl.push_back(w);
+                }
+                std::string reden;
+                auto uit=t>=R?rolbal::halfruimten(vl,t,0,maat,reden):rolbal::halfruimten(vl,R,R-t,maat,reden);
+                if (uit) {
+                    uit->afwijking=std::max(uit->afwijking,r.afwijking);
+                    return *uit;
+                }
+                if (omgeving_gezet("WKERN_ROND_SPOOR")) std::fprintf(stderr,"bol krimpen rechtstreeks: %s\n",reden.c_str());
+            }
+        }
+        if (glad) {
+            rolbal::Romp X=offset_intern(r,-rho,vrij);
+            return offset(X,rho-t);
+        }
+        // Krimp voorbij de kleinste straal: eerst tot die straal (de afrondingen met die straal verdwijnen precies, de
+        // verschoven vlakken gaan door hun raaklijnen), dan de rest: (K |* a) |* b = K |* (a + b) (Rossignac en Requicha
+        // 1986, 2.5). Zo snijdt geen verschoven vlak vlak naast een raaklijn een strook van t - rho breed af.
+        if (rho<1e300 && t>rho) {
+            rolbal::Romp X=offset_intern(r,-rho,vrij);
+            return offset(X,rho-t);
+        }
+    }
+    for (std::size_t f=0;f<S.velden.size();++f) {
+        const Veld& v=S.velden[f];
+        if (plat(v)) continue;
+        const Analytisch* a=v.analytisch.get();
+        eis(a && (a->soort==1 || a->soort==3) && a->zin,
+            "offset: krimpen van een bol lichaam alleen met vlakke en bolle cilinder- en bolvlakken");
+        (a->soort==3?bollen:cilinders).push_back(f);
+    }
+    for (std::size_t f:bollen) {
+        const Analytisch& a=*S.velden[f].analytisch;
+        if (a.r>t) { stukken.push_back(veeg_krimp(S,f,t,t,nullptr)); wat.push_back("veeg van bolvlak "+std::to_string(f)); continue; }
+        // Een hoekbol: elke buur een cilindervlak met dezelfde straal dat zelf geen stuk krijgt.
+        bool ok=true;
+        for (auto& l:S.velden[f].lussen) for (int id:l) {
+            const int g=buur(f,id);
+            const std::size_t e=std::size_t(std::abs(id)-1);
+            ok=ok && soort[e]=='r' && g>=0 && S.velden[std::size_t(g)].analytisch && S.velden[std::size_t(g)].analytisch->soort==1 &&
+               S.velden[std::size_t(g)].analytisch->r==a.r && cilinder_overbodig(std::size_t(g));
+        }
+        eis(ok,"offset: krimp tot voorbij de straal van een bolvlak dat niet tussen afrondingen langs vlakke vlakken ligt");
+    }
+    for (std::size_t f:cilinders) {
+        const Analytisch& a=*S.velden[f].analytisch;
+        if (a.r>t) { stukken.push_back(veeg_krimp(S,f,t,t,nullptr)); wat.push_back("veeg van cilindervlak "+std::to_string(f)); continue; }
+        eis(cilinder_overbodig(f),"offset: krimp tot voorbij de straal van een cilindervlak dat niet langs vlakke vlakken rakend ligt");
+    }
+    // De halfruimten van de vlakke vlakken: een prisma voorbij het verschoven vlak, ruim over het lichaam.
+    for (std::size_t f=0;f<S.velden.size();++f) {
+        const Veld& v=S.velden[f];
+        if (!plat(v)) continue;
+        const P q=S.punten[S.ribben[std::size_t(std::abs(v.lussen[0][0])-1)].a];
+        P n=v.lap.gu?normaal_in(v,q):v.n;
+        if (v.analytisch && v.analytisch->soort==0) n=v.analytisch->z*(v.analytisch->zin?1.:-1.);
+        n=n/norm(n);
+        const double h=dot(n,q)-t;
+        P c0=midden-n*(dot(n,midden)-h);
+        const double nn[3]={n.x,n.y,n.z};
+        double* cc[3]={&c0.x,&c0.y,&c0.z};
+        for (int j=0;j<3;++j) if (std::abs(nn[j])==1) *cc[j]=nn[j]*h;
+        const P u=loodrecht_op(n),w=kruis(n,u);
+        const P b[4]={c0-u*diag-w*diag,c0+u*diag-w*diag,c0+u*diag+w*diag,c0-u*diag+w*diag};
+        P o[4];
+        for (int i=0;i<4;++i) o[i]=b[i]+n*(2*diag);
+        Lichaam g;
+        auto zijde=[&](P p0,P p1,P p2,P p3) {
+            g.vlak({nurbs::lijn(p0,p1),nurbs::lijn(p1,p2),nurbs::lijn(p2,p3),nurbs::lijn(p3,p0)});
+        };
+        zijde(b[0],b[3],b[2],b[1]); // de onderkant op het verschoven vlak, naar -n gericht
+        zijde(o[0],o[1],o[2],o[3]);
+        for (int i=0;i<4;++i) zijde(b[i],b[(i+1)%4],o[(i+1)%4],o[i]);
+        g.toets();
+        stukken.push_back(std::move(g));
+        wat.push_back("halfruimte van vlak "+std::to_string(f));
+    }
+    lappen::Opties o;
+    const bool spoor=omgeving_gezet("WKERN_ROND_SPOOR");
+    Lichaam U=S;
+    for (std::size_t i=0;i<stukken.size();++i) {
+        if (spoor) std::fprintf(stderr,"bol krimpen: aftrekking %zu van %zu, %s\n",i+1,stukken.size(),wat[i].c_str());
+        try { U=lappen::booleaans(U,stukken[i],'-',o); }
+        catch (const std::exception& e) {
+            const std::string w=e.what();
+            if (w.find("leeg")!=std::string::npos) throw NietOndersteund("offset: het lichaam krimpt helemaal weg ("+w+")");
+            throw NietOndersteund(w+" (bij de "+wat[i]+")");
+        }
+    }
+    eis(!U.velden.empty(),"offset: het lichaam krimpt helemaal weg");
+    rolbal::Romp uit=rolbal::lees_step_tekst(step_tekst(U));
+    uit.afwijking=std::max(uit.afwijking,r.afwijking);
+    return uit;
+}
+
+rolbal::Romp algemene_offset(const rolbal::Romp& r,double d) { return offset_intern(r,d,{}); }
+static rolbal::Romp offset_intern(const rolbal::Romp& r,double d,const Vrij& vrij) {
+    eis(d!=0,"offset: afstand nul");
+    // Krimpen is het complement groeien (Rossignac en Requicha 1986, 2.1: S |* t = c*((c*S) |* t)): van S gaan alle
+    // punten binnen t van de rand af. Een punt p van S met afstand tot de rand onder t heeft een dichtste randpunt q
+    // (2.6): binnen een vlak (p op de normaal naar binnen), op een ribbe die voor het complement bol is (een holle
+    // ribbe van S: p in de buis), of in een hoekpunt van zulke ribben (p in de bol). Dus
+    //     S |* t = S - (de vegen naar binnen) - (de buizen om de holle ribben) - (de bollen in hun hoeken),
+    // dezelfde stukken als bij groeien met bol en hol verwisseld. Vlakken die verdwijnen volgen uit de aftrekking.
+    const bool krimp=d<0;
+    const double t=std::abs(d);
     const Lichaam S=rolbal::lichaam(r);
     double maat=1;
     for (auto& p:S.punten) maat=std::max({maat,std::abs(p.x),std::abs(p.y),std::abs(p.z)});
@@ -477,7 +773,12 @@ rolbal::Romp algemene_offset(const rolbal::Romp& r,double d) {
         eis(heen[e]>=0 && terug[e]>=0,"offset: ribbe zonder twee vlakken");
         const Veld& v1=S.velden[std::size_t(heen[e])];
         const Veld& v2=S.velden[std::size_t(terug[e])];
-        if (rakend(v1,v2)) { soort[e]='r'; continue; }
+        // Rakend: exact op de dragers, of door constructie (Romp::raak: een afronding raakt de vlakken waarop haar bol
+        // rolde, ook waar dat in doubles niet exact uitkomt).
+        if (rakend(v1,v2) || (v1.analytisch && v2.analytisch && rolbal::raken_door_constructie(r,*v1.analytisch,*v2.analytisch))) {
+            soort[e]='r';
+            continue;
+        }
         const Kromme& k=S.ribben[e].kromme;
         auto [q,t]=k.raak(.5);
         const P n1=normaal_in(v1,q),n2=normaal_in(v2,q);
@@ -486,13 +787,27 @@ rolbal::Romp algemene_offset(const rolbal::Romp& r,double d) {
         eis(std::abs(s)>1e-9,"offset: ribbe tussen bijna rakende vlakken (niet exact rakend)");
         soort[e]=s>0?'b':'h';
     }
+    // De ribben met een buis: bij groeien de scherpe bolle, bij krimpen de scherpe holle.
+    const char buisribbe=krimp?'h':'b';
+    if (krimp && std::find(soort.begin(),soort.end(),'h')==soort.end()) return bol_krimpen(r,S,soort,heen,terug,t,vrij);
     // De stukken: elke normaalveeg, elke buis om een scherpe bolle ribbe, elke bol in een hoek.
     std::vector<Lichaam> stukken,tot_as,over_as;
     std::vector<std::string> wat,wat_tot_as,wat_over_as;
     for (std::size_t f=0;f<S.velden.size();++f) {
         const Veld& v=S.velden[f];
         const Analytisch* a=v.analytisch.get();
-        if (v.lap.gu && a && a->soort==1 && !a->zin && a->r<=d) {
+        if (krimp && v.lap.gu && a && (a->soort==1 || a->soort==3) && a->zin && a->r<=t) {
+            // Een bol gekromd vlak met een straal tot de krimp: de normalen naar binnen lopen door de as of het middelpunt
+            // (de negatieve normaaloffset van een bol over zijn straal is zijn middelpunt, Rossignac en Requicha 1986,
+            // 2.6). Alleen de sector tot de as of het middelpunt: een punt voorbij de as ligt op de normaal van het
+            // verste punt van zijn doorsnedecirkel, niet van het dichtste, dus zijn dichtste randpunt ligt elders en
+            // het stuk van dat punt bevat het (de globale trim voorbij de focale verzameling, vegen.md 1).
+            const Afb as=a->soort==1?schaling_om_as(*a,0):op_middelpunt(*a);
+            tot_as.push_back(veeg_krimp(S,f,t,t,&as));
+            wat_tot_as.push_back("veeg van vlak "+std::to_string(f)+" naar binnen tot "+(a->soort==1?"de as":"het middelpunt"));
+            continue;
+        }
+        if (!krimp && v.lap.gu && a && a->soort==1 && !a->zin && a->r<=d) {
             // Een hol cilindervlak met een straal tot de afstand: de normalen lopen door de as. Tot de as is de veeg de
             // sector van het vlak naar de as (het beeld valt op de as ineen); voorbij de as de sector naar het beeld met
             // k = (r - d) / r < 0, het vlak gedraaid om de as over een halve slag met straal d - r.
@@ -511,8 +826,28 @@ rolbal::Romp algemene_offset(const rolbal::Romp& r,double d) {
             }
             continue;
         }
-        stukken.push_back(veeg(S,f,d));
+        if (krimp) {
+            // Naar buiten hoogstens t, en bij een hol gekromd vlak niet tot zijn as.
+            const double e=v.lap.gu && a && !a->zin?std::min(t,a->r/2):t;
+            stukken.push_back(veeg_krimp(S,f,e,t,nullptr));
+        } else stukken.push_back(veeg(S,f,d));
         wat.push_back("normaalveeg van vlak "+std::to_string(f)+(v.lap.gu?" (lap)":" (vlak)"));
+    }
+    if (krimp) {
+        // Eerst de sectoren tot een middelpunt, dan die tot een as, dan de rest: een punt van S waar een bolstuk, de
+        // afrondingen eromheen en de vlakken samenkomen verliest zo eerst het stuk om het hoekpunt, dan de stukken langs
+        // de ribben; in de andere volgorde raken de overgebleven stukken elkaar tussendoor alleen langs een ribbe (geen
+        // variëteit).
+        std::vector<std::size_t> volgorde(tot_as.size());
+        for (std::size_t i=0;i<volgorde.size();++i) volgorde[i]=i;
+        std::stable_sort(volgorde.begin(),volgorde.end(),[&](std::size_t i,std::size_t j) {
+            return (wat_tot_as[i].find("middelpunt")!=std::string::npos)>(wat_tot_as[j].find("middelpunt")!=std::string::npos);
+        });
+        std::vector<Lichaam> l;
+        std::vector<std::string> w;
+        for (std::size_t i:volgorde) { l.push_back(std::move(tot_as[i])); w.push_back(wat_tot_as[i]); }
+        tot_as=std::move(l);
+        wat_tot_as=std::move(w);
     }
     stukken.insert(stukken.begin(),std::make_move_iterator(tot_as.begin()),std::make_move_iterator(tot_as.end()));
     wat.insert(wat.begin(),wat_tot_as.begin(),wat_tot_as.end());
@@ -522,7 +857,7 @@ rolbal::Romp algemene_offset(const rolbal::Romp& r,double d) {
     struct Buisdrager { bool lijn=false; P cm,z; double rho=0; bool op_bol=false; int sr=0,sz=0; };
     std::map<std::size_t,Buisdrager> buisdrager;
     std::map<Id,std::vector<std::size_t>> bij_punt;
-    for (std::size_t e=0;e<nr;++e) if (soort[e]=='b') {
+    for (std::size_t e=0;e<nr;++e) if (soort[e]==buisribbe) {
         const Kromme& k=S.ribben[e].kromme;
         bij_punt[S.ribben[e].a].push_back(e);
         bij_punt[S.ribben[e].b].push_back(e);
@@ -553,8 +888,9 @@ rolbal::Romp algemene_offset(const rolbal::Romp& r,double d) {
             "offset: cirkelribbe niet in een vlak loodrecht op de as");
         bd.cm=a.o+bd.z*dot(k.p.front()-a.o,bd.z);
         bd.rho=a.r;
-        bd.sr=a.zin?1:-1;
-        bd.sz=dot(normaal_in(*p,k.p.front()),bd.z)>0?1:-1;
+        // De wig ligt tussen de normalen naar de kant van de offset: naar buiten bij groeien, naar binnen bij krimpen.
+        bd.sr=(a.zin?1:-1)*(krimp?-1:1);
+        bd.sz=(dot(normaal_in(*p,k.p.front()),bd.z)>0?1:-1)*(krimp?-1:1);
         buisdrager[e]=bd;
     }
     // Loopt een scherpe bolle ribbe in punt pi raaklijnig door in precies één andere (geen hoek)?
@@ -613,39 +949,100 @@ rolbal::Romp algemene_offset(const rolbal::Romp& r,double d) {
         }
         const P a=S.punten[punten.front()],b=S.punten[punten.back()];
         if (bd0.lijn) {
-            stukken.push_back(buis(a,b,d));
+            stukken.push_back(buis(a,b,t));
             wat.push_back(keten.size()>1?"buis om "+std::to_string(keten.size())+" lijnstukken":"buis om een lijnstuk");
             continue;
         }
         const auto& bd=buisdrager.at(keten.front());
         if (gesloten && !bd.op_bol) {
-            stukken.push_back(torus_wig(bd.cm,bd.z,bd.rho,d,bd.sr,bd.sz));
+            stukken.push_back(torus_wig(bd.cm,bd.z,bd.rho,t,bd.sr,bd.sz));
             wat.push_back("torus om een gesloten cirkelribbe");
             continue;
         }
         if (gesloten) {
-            stukken.push_back(volle_torus(bd.cm,bd.z,bd.rho,d));
+            stukken.push_back(volle_torus(bd.cm,bd.z,bd.rho,t));
             wat.push_back("volle torus om een cirkel");
             continue;
         }
         // Een punt van de keten tussen a en b: het midden van de middelste ribbe.
         const std::size_t m=keten[keten.size()/2];
-        stukken.push_back(torusbuis(bd.cm,bd.z,bd.rho,a,b,S.ribben[m].kromme(.5),d));
+        stukken.push_back(torusbuis(bd.cm,bd.z,bd.rho,a,b,S.ribben[m].kromme(.5),t));
         wat.push_back(bd.op_bol?"buis om een cirkelribbe op een bol":"buis om een cirkelribbe");
     }
     // Een hoek: een punt waar scherpe bolle ribben eindigen of niet raaklijnig doorlopen.
-    for (auto& [pi,rib]:bij_punt) if (is_hoek(pi)) { stukken.push_back(bol(S.punten[pi],d)); wat.push_back("bol in een hoek"); }
+    for (auto& [pi,rib]:bij_punt) if (is_hoek(pi)) { stukken.push_back(bol(S.punten[pi],t)); wat.push_back("bol in een hoek"); }
     for (std::size_t i=0;i<over_as.size();++i) { stukken.push_back(std::move(over_as[i])); wat.push_back(wat_over_as[i]); }
-    Lichaam U=S;
     lappen::Opties o;
     const bool spoor=omgeving_gezet("WKERN_ROND_SPOOR");
+    Lichaam U=S;
     for (std::size_t i=0;i<stukken.size();++i) {
-        if (spoor) std::fprintf(stderr,"algemene offset: vereniging %zu van %zu, %s\n",i+1,stukken.size(),wat[i].c_str());
-        try { U=lappen::booleaans(U,stukken[i],'+',o); }
-        catch (const std::exception& e) { throw NietOndersteund(std::string(e.what())+" (bij de "+wat[i]+")"); }
+        if (spoor) std::fprintf(stderr,"algemene offset: %s %zu van %zu, %s\n",krimp?"aftrekking":"vereniging",i+1,stukken.size(),
+                                wat[i].c_str());
+        try { U=lappen::booleaans(U,stukken[i],krimp?'-':'+',o); }
+        catch (const std::exception& e) {
+            const std::string w=e.what();
+            if (krimp && w.find("leeg")!=std::string::npos) throw NietOndersteund("offset: het lichaam krimpt helemaal weg ("+w+")");
+            throw NietOndersteund(w+" (bij de "+wat[i]+")");
+        }
     }
+    eis(!U.velden.empty(),"offset: het lichaam krimpt helemaal weg");
     rolbal::Romp uit=rolbal::lees_step_tekst(step_tekst(U));
     uit.afwijking=std::max(uit.afwijking,r.afwijking);
+    return uit;
+}
+
+rolbal::Romp algemene_schil(const rolbal::Romp& r,const std::vector<P>& open,double t) {
+    eis(t>0,"schil: dikte moet positief zijn");
+    const Lichaam S=rolbal::lichaam(r);
+    // De open vlakken: elk een vlak vlak door een gekozen punt.
+    std::vector<std::size_t> gekozen;
+    for (P p:open) {
+        int beste=-1;
+        for (std::size_t f=0;f<S.velden.size() && beste<0;++f) {
+            const Veld& v=S.velden[f];
+            if (v.lap.gu) continue;
+            if (std::abs(dot(v.n,p-v.c))>1e-9*std::max(1.,norm(p))) continue;
+            // p binnen de buitenlus: de projectie op het vlak, de lus als veelhoek van monsters.
+            const P x=loodrecht_op(v.n),y=kruis(v.n,x);
+            std::vector<std::array<double,2>> veel;
+            for (int id:v.lussen[0]) {
+                const Kromme& k=S.ribben[std::size_t(std::abs(id)-1)].kromme;
+                for (int i=0;i<16;++i) { const P q=k(id>0?i/16.:1-i/16.); veel.push_back({dot(q-v.c,x),dot(q-v.c,y)}); }
+            }
+            const double px=dot(p-v.c,x),py=dot(p-v.c,y);
+            bool in=false;
+            for (std::size_t i=0,j=veel.size()-1;i<veel.size();j=i++)
+                if ((veel[i][1]>py)!=(veel[j][1]>py) &&
+                    px<(veel[j][0]-veel[i][0])*(py-veel[i][1])/(veel[j][1]-veel[i][1])+veel[i][0]) in=!in;
+            if (in) beste=int(f);
+        }
+        eis(beste>=0,"schil: geen vlak vlak door een gekozen punt");
+        gekozen.push_back(std::size_t(beste));
+    }
+    eis(!gekozen.empty(),"schil: geen open vlak");
+    // Het verlengde lichaam: S plus het prisma over elk open vlak (zijn normaalveeg over 2t).
+    // Verlengd over 2 t + 2 rho (rho de grootste straal van een gekromd vlak): krimpt het verlengde lichaam via de
+    // opening (bol_krimpen), dan wijkt de holte alleen af boven het open vlak plus 3 t, buiten het lichaam.
+    double rho=0;
+    for (auto& v:S.velden) if (v.lap.gu && v.analytisch) rho=std::max(rho,v.analytisch->r);
+    const double h=2*t+2*rho;
+    lappen::Opties o;
+    Lichaam V=S;
+    Vrij vrij;
+    for (std::size_t f:gekozen) {
+        try { V=lappen::booleaans(V,veeg(S,f,h),'+',o); }
+        catch (const std::exception& e) { throw NietOndersteund(std::string("schil: verlengen over een open vlak: ")+e.what()); }
+        const P n=S.velden[f].n/norm(S.velden[f].n);
+        vrij.push_back({S.velden[f].c+n*h,n});
+    }
+    rolbal::Romp verlengd=rolbal::lees_step_tekst(step_tekst(V));
+    rolbal::erf_raak(verlengd,r);
+    rolbal::Romp holte=offset_intern(verlengd,-t,vrij);
+    Lichaam U;
+    try { U=lappen::booleaans(S,rolbal::lichaam(holte),'-',o); }
+    catch (const std::exception& e) { throw NietOndersteund(std::string("schil: het lichaam min de holte: ")+e.what()); }
+    rolbal::Romp uit=rolbal::lees_step_tekst(step_tekst(U));
+    uit.afwijking=std::max({uit.afwijking,r.afwijking,holte.afwijking});
     return uit;
 }
 }
