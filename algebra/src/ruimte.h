@@ -1,24 +1,24 @@
 ﻿#pragma once
-// Ruimte: eindige algebra met vermenigvuldigingsmatrices; zet_om geeft een primitief element (Vorm).
+// Space: finite algebra with multiplication matrices; convert() gives a primitive element (Shape).
 #include "veelterm.h"
 #include <array>
 
 namespace algebra::detail {
-using Rij = std::vector<Geheel>;
-using Matrix = std::vector<Rij>; // per kolom
-struct Ruimte {
-    std::array<Matrix,3> m; // vermenigvuldiging met x,y,z in een eindige algebra
-    Geheel d; // gemeenschappelijke noemer
+using Row = std::vector<BigInt>;
+using Matrix = std::vector<Row>; // per column
+struct Space {
+    std::array<Matrix,3> m; // multiplication by x,y,z in a finite algebra
+    BigInt d; // common denominator
 };
-struct Vorm {
+struct Shape {
     Poly f;
     std::array<Poly,3> p;
-    Geheel d;
-    Geheel k; // parameter x+k*y+k²*z
+    BigInt d;
+    BigInt k; // parameter x+k*y+k²*z
 };
-Rij pas_toe(const Matrix& m, const Rij& v);
-Geheel kgv(const Geheel& a, const Geheel& b);
-// Alleen bij een scheidende projectie slaagt de omzetting.
-// Optioneel eerst projecteren op de quotientruimte modulo het nilradicaal.
-bool zet_om(const Ruimte& r, Geheel k, Vorm& uit, const Matrix& spoor = {});
+Row apply_map(const Matrix& m, const Row& v);
+BigInt lcm(const BigInt& a, const BigInt& b);
+// Conversion succeeds only for a separating projection.
+// Optionally project first onto the quotient space modulo the nilradical.
+bool convert(const Space& r, BigInt k, Shape& out, const Matrix& trace = {});
 } // namespace algebra::detail

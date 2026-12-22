@@ -1,4 +1,4 @@
-﻿// Exacte algebraïsche punten: coördinaten als rationale functies van een geïsoleerde wortel, en hun tekens.
+﻿// Exact algebraic points: coordinates as rational functions of an isolated root, and their signs.
 #include "telprofiel.h"
 #include "punt.h"
 #include "../../frans/src/filtercontrole.h"
@@ -8,19 +8,19 @@
 namespace algebra {
 namespace {
 using namespace filter;
-thread_local Stap stap;
-struct Grens { Breuk l,h; };
-struct Vak { Geheel l,h,n; };
-using Trio = std::array<Grens,3>;
+thread_local Step step;
+struct Bound { Fraction l,h; };
+struct Cell { BigInt l,h,n; };
+using Trio = std::array<Bound,3>;
 
-// Horner met gemeenschappelijke noemer aan de beide uiteinden.
-Vak evalueer(const Poly& f,const Vak& t) {
-    Vak a{f[f.graad()],f[f.graad()],1};
-    for (int j=f.graad()-1;j>=0;--j) {
+// Horner with a common denominator at both ends.
+Cell evaluate(const Poly& f,const Cell& t) {
+    Cell a{f[f.degree()],f[f.degree()],1};
+    for (int j=f.degree()-1;j>=0;--j) {
         auto lo=a.l*t.l, hi=lo;
         for (auto& v:{a.h*t.l,a.l*t.h,a.h*t.h}) {
-            if (vergelijk(v,lo)<0) lo=v;
-            if (vergelijk(v,hi)>0) hi=v;
+            if (compare(v,lo)<0) lo=v;
+            if (compare(v,hi)>0) hi=v;
         }
         a.n=a.n*t.n;
         auto extra=f[j]*a.n;
@@ -29,233 +29,233 @@ Vak evalueer(const Poly& f,const Vak& t) {
     }
     return a;
 }
-Grens quotient(Vak a, Vak b) {
-    if (b.l.teken()<0) {
+Bound quotient(Cell a, Cell b) {
+    if (b.l.sign()<0) {
         b={-b.h,-b.l,b.n};
         a={-a.h,-a.l,a.n};
     }
-    return {{a.l*b.n,a.n*(a.l.teken()<0? b.l:b.h)},
-            {a.h*b.n,a.n*(a.h.teken()<0? b.h:b.l)}};
+    return {{a.l*b.n,a.n*(a.l.sign()<0? b.l:b.h)},
+            {a.h*b.n,a.n*(a.h.sign()<0? b.h:b.l)}};
 }
-Interval venster(const Breuk& l,const Breuk& h) {
-    return {neer(l.waarde()),op(h.waarde())};
+Interval window(const Fraction& l,const Fraction& h) {
+    return {down(l.value()),op(h.value())};
 }
-Interval schat(const Poly& f,Interval t) {
-    Interval y(f[f.graad()]);
-    for (int j=f.graad()-1;j>=0;--j) y=y*t+Interval(f[j]);
+Interval estimate(const Poly& f,Interval t) {
+    Interval y(f[f.degree()]);
+    for (int j=f.degree()-1;j>=0;--j) y=y*t+Interval(f[j]);
     return y;
 }
 }
 
-struct PuntGegevens {
-    Reeel t;
+struct PointData {
+    Real t;
     std::array<Poly,3> xyz;
     Poly d;
-    std::shared_ptr<const Definitie> bron;
-    mutable std::optional<std::array<Interval,3>> snel;
-    mutable std::optional<std::array<DD,3>> fijn;
-    mutable std::array<std::optional<Reeel>,3> exact;
+    std::shared_ptr<const Definition> source;
+    mutable std::optional<std::array<Interval,3>> fast;
+    mutable std::optional<std::array<DD,3>> fine;
+    mutable std::array<std::optional<Real>,3> exact;
 
-    Trio grenzen(int bits) const {
+    Trio bounds(int bits) const {
         for (;;) {
-            t.verfijn(bits);
-            const auto& l=t.laag();
-            const auto& h=t.hoog();
-            Vak v{l.t*h.n,h.t*l.n,l.n*h.n};
-            if (!vergelijk(l.n,h.n)) v={l.t,h.t,l.n};
-            auto b=evalueer(d,v);
-            if (b.l.teken()*b.h.teken()>0)
-                return {quotient(evalueer(xyz[0],v),b),quotient(evalueer(xyz[1],v),b),
-                        quotient(evalueer(xyz[2],v),b)};
+            t.refine(bits);
+            const auto& l=t.low();
+            const auto& h=t.high();
+            Cell v{l.t*h.n,h.t*l.n,l.n*h.n};
+            if (!compare(l.n,h.n)) v={l.t,h.t,l.n};
+            auto b=evaluate(d,v);
+            if (b.l.sign()*b.h.sign()>0)
+                return {quotient(evaluate(xyz[0],v),b),quotient(evaluate(xyz[1],v),b),
+                        quotient(evaluate(xyz[2],v),b)};
             bits*=2;
         }
     }
-    const std::array<Interval,3>& dubbel() const {
-        if (!snel) {
-            t.verfijn(64);
-            auto b=t.benadering();
-            Interval ven(neer(b.first),op(b.second));
-            auto deler=schat(d,ven);
-            if (deler.teken()) {
-                Interval inv(neer(1/deler.h),op(1/deler.l));
-                std::array<Interval,3> a{schat(xyz[0],ven)*inv,
-                                         schat(xyz[1],ven)*inv,schat(xyz[2],ven)*inv};
-                bool smal=true;
+    const std::array<Interval,3>& is_double() const {
+        if (!fast) {
+            t.refine(64);
+            auto b=t.approximation();
+            Interval ven(down(b.first),op(b.second));
+            auto divisor=estimate(d,ven);
+            if (divisor.sign()) {
+                Interval inv(down(1/divisor.h),op(1/divisor.l));
+                std::array<Interval,3> a{estimate(xyz[0],ven)*inv,
+                                         estimate(xyz[1],ven)*inv,estimate(xyz[2],ven)*inv};
+                bool narrow=true;
                 for (auto v:a) {
-                    if (!(v.h-v.l <= 1e-12*(1+std::abs(v.l))) || !std::isfinite(v.l)) smal=false;
+                    if (!(v.h-v.l <= 1e-12*(1+std::abs(v.l))) || !std::isfinite(v.l)) narrow=false;
                 }
-                // De breedte stuurt alleen de keuze van de rekenweg.
-                // Geen tekenbeslissing gebruikt deze grens.
-                if (smal) { snel=a; return *snel; }
+                // The width only steers the choice of computation path.
+                // No sign decision uses this bound.
+                if (narrow) { fast=a; return *fast; }
             }
-            auto a=grenzen(64);
-            snel=std::array<Interval,3>{venster(a[0].l,a[0].h),venster(a[1].l,a[1].h),
-                                        venster(a[2].l,a[2].h)};
+            auto a=bounds(64);
+            fast=std::array<Interval,3>{window(a[0].l,a[0].h),window(a[1].l,a[1].h),
+                                        window(a[2].l,a[2].h)};
         }
-        return *snel;
+        return *fast;
     }
     const std::array<DD,3>& dd() const {
-        if (!fijn) {
-            auto a=grenzen(128);
-            fijn=std::array<DD,3>{DD(a[0].l,a[0].h),DD(a[1].l,a[1].h),DD(a[2].l,a[2].h)};
+        if (!fine) {
+            auto a=bounds(128);
+            fine=std::array<DD,3>{DD(a[0].l,a[0].h),DD(a[1].l,a[1].h),DD(a[2].l,a[2].h)};
         }
-        return *fijn;
+        return *fine;
     }
-    const Reeel& as(int i) const {
-        auto& getal=exact.at(i);
-        if (!getal) {
+    const Real& axis(int i) const {
+        auto& number=exact.at(i);
+        if (!number) {
             const auto& p=xyz.at(i);
-            if (t.exact_rationaal() || (p.graad()<=0 && d.graad()==0)) {
-                getal=Reeel(grenzen(0)[i].l);
-            } else if (p.graad()==1 && !p[0].teken() && d.graad()==0 && !vergelijk(p[1],d[0])) {
-                getal=t;
+            if (t.exact_rational() || (p.degree()<=0 && d.degree()==0)) {
+                number=Real(bounds(0)[i].l);
+            } else if (p.degree()==1 && !p[0].sign() && d.degree()==0 && !compare(p[1],d[0])) {
+                number=t;
             } else {
-                // Elimineer t uit f(t)=0 en p(t)-X*d(t)=0.
-                auto f=deel_exact(t.polynoom(),ggd(t.polynoom(),d));
+                // Eliminate t from f(t)=0 and p(t)-X*d(t)=0.
+                auto f=part_exact(t.poly(),gcd(t.poly(),d));
                 std::vector<Poly> a,b;
-                for (auto& c:f.termen()) a.emplace_back(c);
-                for (int j=0;j<=(std::max)(d.graad(),p.graad());++j)
+                for (auto& c:f.terms()) a.emplace_back(c);
+                for (int j=0;j<=(std::max)(d.degree(),p.degree());++j)
                     b.push_back(Poly(p[j])-Poly::x()*d[j]);
-                const int s=teken(d,t);
-                auto tov=[&](const Breuk& q) { return s*teken(p*q.n-d*q.t,t); };
-                for (auto& y:isoleer(resultant(a,b))) {
-                    if (tov(y.laag())>=0 && tov(y.hoog())<=0) {
-                        getal=y;
+                const int s=sign(d,t);
+                auto rel=[&](const Fraction& q) { return s*sign(p*q.n-d*q.t,t); };
+                for (auto& y:isolate(resultant(a,b))) {
+                    if (rel(y.low())>=0 && rel(y.high())<=0) {
+                        number=y;
                         break;
                     }
                 }
-                if (!getal) throw std::logic_error("ontbrekende coordinaat");
+                if (!number) throw std::logic_error("missing coordinate");
             }
         }
-        return *getal;
+        return *number;
     }
 };
 
-Punt::Punt(Reeel t,std::array<Poly,3> xyz,Poly d,std::shared_ptr<const Definitie> bron) {
-    if (!teken(d,t)) throw std::invalid_argument("punt op oneindig");
-    g_=std::make_shared<PuntGegevens>(PuntGegevens{std::move(t),std::move(xyz),std::move(d),
-                                                   std::move(bron),{},{},{}});
+Point::Point(Real t,std::array<Poly,3> xyz,Poly d,std::shared_ptr<const Definition> source) {
+    if (!sign(d,t)) throw std::invalid_argument("point at infinity");
+    g_=std::make_shared<PointData>(PointData{std::move(t),std::move(xyz),std::move(d),
+                                                   std::move(source),{},{},{}});
 }
-Punt::Punt(Vector p):Punt(0,{p[0],p[1],p[2]}) {
-    g_->snel=std::array<Interval,3>{Interval(p[0]),Interval(p[1]),Interval(p[2])};
+Point::Point(Vector p):Point(0,{p[0],p[1],p[2]}) {
+    g_->fast=std::array<Interval,3>{Interval(p[0]),Interval(p[1]),Interval(p[2])};
 }
-const Reeel& Punt::parameter() const { return g_->t; }
-const Definitie* Punt::definitie() const { return g_->bron.get(); }
-std::array<double,2> Punt::grenzen(int i) const {
-    const auto& a=g_->dubbel().at(i);
+const Real& Point::parameter() const { return g_->t; }
+const Definition* Point::definition() const { return g_->source.get(); }
+std::array<double,2> Point::bounds(int i) const {
+    const auto& a=g_->is_double().at(i);
     return {a.l,a.h};
 }
-Reeel coordinaat(const Punt& p,int i) { return p.g_->as(i); }
-std::array<std::array<Breuk,2>,3> Punt::omsluit(int bits) const {
-    if (bits<0) throw std::invalid_argument("negatieve precisie");
-    const Breuk maat(1,Geheel(1).schuif(bits));
+Real coordinate(const Point& p,int i) { return p.g_->axis(i); }
+std::array<std::array<Fraction,2>,3> Point::enclose(int bits) const {
+    if (bits<0) throw std::invalid_argument("negative precision");
+    const Fraction size(1,BigInt(1).shift(bits));
     for (int n=bits+8;; n*=2) {
-        auto b=g_->grenzen(n);
-        std::array<std::array<Breuk,2>,3> uit;
-        bool goed=true;
+        auto b=g_->bounds(n);
+        std::array<std::array<Fraction,2>,3> out;
+        bool good=true;
         for (int i=0;i<3;++i) {
-            if (vergelijk(b[i].h-b[i].l,maat)>0) goed=false;
-            uit[i]={b[i].l,b[i].h};
+            if (compare(b[i].h-b[i].l,size)>0) good=false;
+            out[i]={b[i].l,b[i].h};
         }
-        if (goed) return uit;
+        if (good) return out;
     }
 }
-Stap laatste_stap() noexcept { return stap; }
+Step last_step() noexcept { return step; }
 
-int teken_exact(const Drager& d,const Punt& p) {
-    stap=Stap::exact;
+int sign_exact(const Surface& d,const Point& p) {
+    step=Step::exact;
     auto& a=*p.g_;
-    auto f=impliciet(d,a.xyz,a.d);
-    return teken(f,a.t)*(d.soort==Soort::vlak ? teken(a.d,a.t):1);
+    auto f=implicit(d,a.xyz,a.d);
+    return sign(f,a.t)*(d.kind==Kind::plane ? sign(a.d,a.t):1);
 }
 namespace {
-frans::kern::Besluit zijde(const Drager& d,const std::array<Interval,3>& punt) {
-    double x[3],p[3],n[3],fout=0;
-    bool rooster=true;
+frans::kernel::Decision side(const Surface& d,const std::array<Interval,3>& point) {
+    double x[3],p[3],n[3],error=0;
+    bool grid=true;
     for (int j=0;j<3;++j) {
-        const auto& a=punt[j];
+        const auto& a=point[j];
         if (!(a.l<=a.h)) return {2,false};
         x[j]=a.l;
         p[j]=double(d.p[j]);
-        n[j]=double(d.as[j]);
-        if (a.l!=a.h) fout=(std::max)(fout,op(a.h-a.l));
-        rooster &= a.l==a.h && a.l==std::trunc(a.l);
+        n[j]=double(d.axis[j]);
+        if (a.l!=a.h) error=(std::max)(error,op(a.h-a.l));
+        grid &= a.l==a.h && a.l==std::trunc(a.l);
     }
-    namespace k=frans::kern;
-    switch (d.soort) {
-        case Soort::vlak: return k::vlak(x,1,n,d.d.benadering(),fout,rooster,0);
-        case Soort::bol: return k::bol(x,p,double(d.r),fout,rooster);
-        case Soort::cilinder: return k::cilinder(x,p,n,double(d.r),fout,rooster);
-        case Soort::kegel: return k::kegel(x,p,n,d.tan2.t.benadering(),d.tan2.n.benadering(),fout,rooster);
+    namespace k=frans::kernel;
+    switch (d.kind) {
+        case Kind::plane: return k::plane(x,1,n,d.d.approximation(),error,grid,0);
+        case Kind::sphere: return k::sphere(x,p,double(d.r),error,grid);
+        case Kind::cylinder: return k::cylinder(x,p,n,double(d.r),error,grid);
+        case Kind::cone: return k::cone(x,p,n,d.tan2.t.approximation(),d.tan2.n.approximation(),error,grid);
         default: return {2,false};
     }
 }
-int vraag(const Drager& d,const Punt& p,const PuntGegevens& a,bool alleen_nul) {
-    stap=Stap::dubbel;
-    const auto& x=a.dubbel();
-    auto snel=zijde(d,x);
-    if (snel.teken!=2) {
-        WK_EXACT(snel.teken,teken_exact(d,p));
-        stap=Stap::dubbel;
-        if (snel.geheel) WK_TEL(drager,geheeldouble); else WK_TEL(drager,semi);
-        return snel.teken;
+int query(const Surface& d,const Point& p,const PointData& a,bool only_zero) {
+    step=Step::is_double;
+    const auto& x=a.is_double();
+    auto fast=side(d,x);
+    if (fast.sign!=2) {
+        WK_EXACT(fast.sign,sign_exact(d,p));
+        step=Step::is_double;
+        if (fast.integer) WK_COUNT(surface,integer_double); else WK_COUNT(surface,semi);
+        return fast.sign;
     }
-    if (int s=impliciet(d,x,Interval(1)).teken()) { WK_TEL(drager,dubbel); return s; }
-    if (alleen_nul) {
-        // Bij de randtoets ligt de knoop doorgaans precies op de drager.
-        // DD bewijst geen nul. De constructor heeft d(t) != 0 bewezen,
-        // dus ook voor een vlak volstaat de nulvraag over de teller.
-        stap=Stap::exact;
-        WK_TEL(drager,geheel);
-        return teken(impliciet(d,a.xyz,a.d),a.t);
+    if (int s=implicit(d,x,Interval(1)).sign()) { WK_COUNT(surface,is_double); return s; }
+    if (only_zero) {
+        // In the edge test the node usually lies exactly on the surface.
+        // DD proves no zero. The constructor proved d(t) != 0, so for a
+        // plane too the zero test on the numerator suffices.
+        step=Step::exact;
+        WK_COUNT(surface,integer);
+        return sign(implicit(d,a.xyz,a.d),a.t);
     }
-    stap=Stap::dubbeldubbel;
-    if (int s=impliciet(d,a.dd(),DD(1)).teken()) { WK_TEL(drager,interval); return s; }
-    WK_TEL(drager,geheel);
-    return teken_exact(d,p);
+    step=Step::double_double;
+    if (int s=implicit(d,a.dd(),DD(1)).sign()) { WK_COUNT(surface,interval); return s; }
+    WK_COUNT(surface,integer);
+    return sign_exact(d,p);
 }
 }
-int teken(const Drager& d,const Punt& p) { return vraag(d,p,*p.g_,false); }
-bool op_drager(const Drager& d,const Punt& p) { return !vraag(d,p,*p.g_,true); }
-bool gelijk(const Punt& a,const Punt& b) {
-    stap=Stap::dubbel;
+int sign(const Surface& d,const Point& p) { return query(d,p,*p.g_,false); }
+bool on_surface(const Surface& d,const Point& p) { return !query(d,p,*p.g_,true); }
+bool equal(const Point& a,const Point& b) {
+    step=Step::is_double;
     for (int i=0;i<3;++i)
-        if ((a.g_->dubbel()[i]-b.g_->dubbel()[i]).teken()) return false;
-    stap=Stap::dubbeldubbel;
+        if ((a.g_->is_double()[i]-b.g_->is_double()[i]).sign()) return false;
+    step=Step::double_double;
     for (int i=0;i<3;++i)
-        if ((a.g_->dd()[i]-b.g_->dd()[i]).teken()) return false;
-    stap=Stap::exact;
+        if ((a.g_->dd()[i]-b.g_->dd()[i]).sign()) return false;
+    step=Step::exact;
     if (a.g_==b.g_) return true;
-    if (!vergelijk(a.g_->t,b.g_->t)) {
+    if (!compare(a.g_->t,b.g_->t)) {
         for (int i=0;i<3;++i)
-            if (teken(a.g_->xyz[i]*b.g_->d-b.g_->xyz[i]*a.g_->d,a.g_->t)) return false;
+            if (sign(a.g_->xyz[i]*b.g_->d-b.g_->xyz[i]*a.g_->d,a.g_->t)) return false;
         return true;
     }
-    for (int i=0;i<3;++i) if (vergelijk(a.g_->as(i),b.g_->as(i))) return false;
+    for (int i=0;i<3;++i) if (compare(a.g_->axis(i),b.g_->axis(i))) return false;
     return true;
 }
-int langs(const Punt& a,const Punt& b,int i) {
-    stap=Stap::dubbel;
-    if (int s=(a.g_->dubbel().at(i)-b.g_->dubbel().at(i)).teken()) return s;
-    stap=Stap::dubbeldubbel;
-    if (int s=(a.g_->dd()[i]-b.g_->dd()[i]).teken()) return s;
-    stap=Stap::exact;
+int along(const Point& a,const Point& b,int i) {
+    step=Step::is_double;
+    if (int s=(a.g_->is_double().at(i)-b.g_->is_double().at(i)).sign()) return s;
+    step=Step::double_double;
+    if (int s=(a.g_->dd()[i]-b.g_->dd()[i]).sign()) return s;
+    step=Step::exact;
     if (a.g_==b.g_) return 0;
-    if (!vergelijk(a.g_->t,b.g_->t))
-        return teken(a.g_->xyz[i]*b.g_->d-b.g_->xyz[i]*a.g_->d,a.g_->t)
-             * teken(a.g_->d,a.g_->t)*teken(b.g_->d,b.g_->t);
-    return vergelijk(a.g_->as(i),b.g_->as(i));
+    if (!compare(a.g_->t,b.g_->t))
+        return sign(a.g_->xyz[i]*b.g_->d-b.g_->xyz[i]*a.g_->d,a.g_->t)
+             * sign(a.g_->d,a.g_->t)*sign(b.g_->d,b.g_->t);
+    return compare(a.g_->axis(i),b.g_->axis(i));
 }
-int volgorde(const Reeel& a,const Reeel& b) {
-    stap=Stap::dubbel;
-    auto l=a.benadering(), r=b.benadering();
-    if (op(l.second)<neer(r.first)) return -1;
-    if (op(r.second)<neer(l.first)) return 1;
-    stap=Stap::dubbeldubbel;
-    a.verfijn(110);
-    b.verfijn(110);
-    if (int s=(DD(a.laag(),a.hoog())-DD(b.laag(),b.hoog())).teken()) return s;
-    stap=Stap::exact;
-    return vergelijk(a,b);
+int order(const Real& a,const Real& b) {
+    step=Step::is_double;
+    auto l=a.approximation(), r=b.approximation();
+    if (op(l.second)<down(r.first)) return -1;
+    if (op(r.second)<down(l.first)) return 1;
+    step=Step::double_double;
+    a.refine(110);
+    b.refine(110);
+    if (int s=(DD(a.low(),a.high())-DD(b.low(),b.high())).sign()) return s;
+    step=Step::exact;
+    return compare(a,b);
 }
 } // namespace algebra

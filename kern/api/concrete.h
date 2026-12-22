@@ -1,23 +1,23 @@
 #pragma once
-// Concrete: de C++-API op de kern. Lichamen als waardeobjecten, bewerkingen als functies.
+// Concrete: the C++ API on the kernel. Solids as value objects, operations as functions.
 //
 //   using namespace concrete;
-//   Lichaam put = Lichaam::blok({0,0,0},{2000,1500,1800})
-//               - Lichaam::blok({150,150,150},{1700,1200,1700})
-//               - Lichaam::cilinder({-10,750,900},{1,0,0},250,200);
-//   put = put.afgeschuind({put.ribbe_bij({1000,0,1800})}, 30);
-//   Massa m = put.massa();
-//   Weergave w = put.weergave(0.5);   // net per vlak voor de viewport
-//   put.schrijf_step("put.step");
+//   Solid put = Solid::block({0,0,0},{2000,1500,1800})
+//             - Solid::block({150,150,150},{1700,1200,1700})
+//             - Solid::cylinder({-10,750,900},{1,0,0},250,200);
+//   put = put.chamfered({put.edge_at({1000,0,1800})}, 30);
+//   Mass m = put.mass();
+//   Display w = put.display(0.5);   // mesh per face for the viewport
+//   put.write_step("put.step");
 //
-// Maten in mm, hoeken in graden. Een lichaam is onveranderlijk: elke bewerking geeft een nieuw
-// lichaam terug; kopiëren is goedkoop (gedeelde toestand). Een bewerking die de kern niet eerlijk
-// kan, gooit concrete::Fout met de reden; er komt nooit stil een ander lichaam uit.
+// Lengths in mm, angles in degrees. A solid is immutable: every operation returns a new solid; copying
+// is cheap (shared state). An operation the kernel cannot do exactly throws concrete::Error with the
+// reason; a different solid never comes out silently.
 //
-// Achter de schermen: zolang een lichaam uit basisvormen, booleans en rand­bewerkingen bestaat, houdt
-// het zijn recept voor de exacte kern bij (gehele µm, exacte maten); vrije vormen (extrusie van een
-// schets, loft, veeg) en wat de exacte kern weigert, gaan naar de algemene B-rep met NURBS-vlakken
-// (booleans, afronden met de rollende bol). Zie native/kern/docs/API.md.
+// Behind the scenes: as long as a solid consists of primitives, booleans and edge operations, it keeps
+// its recipe for the exact kernel (integer µm, exact measures); free forms (extruded sketch, loft, sweep)
+// and whatever the exact kernel refuses go to the general B-rep with NURBS faces (booleans, fillets with
+// the rolling ball). See native/kern/docs/API.md.
 #include <array>
 #include <cstdint>
 #include <memory>
@@ -31,282 +31,283 @@ struct P {
     double x=0,y=0,z=0;
 };
 
-struct Fout : std::runtime_error {
+struct Error : std::runtime_error {
     using std::runtime_error::runtime_error;
 };
 
-// Een gesloten vlakke schets in het vlak door o met assen u en v (loodrecht). De knopen lopen tegen de
-// klok in om u x v. Elke knoop begint het stuk naar de volgende knoop (de laatste sluit op de eerste):
-// een lijn, of een cirkelboog met straal |r| (r > 0 linksom, kleiner dan een halve cirkel tenzij groot).
-struct Schets {
-    struct Knoop { double x=0,y=0,r=0; bool groot=false; };
+// A closed planar sketch in the plane through o with perpendicular axes u and v. The nodes run
+// counter-clockwise about u x v. Each node starts the piece to the next node (the last closes on the first):
+// a line, or a circular arc with radius |r| (r > 0 counter-clockwise, less than a half circle unless large).
+struct Sketch {
+    struct Node { double x=0,y=0,r=0; bool large=false; };
     P o{0,0,0},u{1,0,0},v{0,1,0};
-    std::vector<Knoop> knopen;
-    Schets& lijn(double x,double y) { knopen.push_back({x,y}); return *this; }
-    Schets& boog(double x,double y,double r,bool groot=false) { knopen.push_back({x,y,r,groot}); return *this; }
-    static Schets rechthoek(P o,P u,P v,double breedte,double hoogte);
-    static Schets cirkel(P middelpunt,P u,P v,double straal);
+    std::vector<Node> nodes;
+    Sketch& line(double x,double y) { nodes.push_back({x,y}); return *this; }
+    Sketch& arc(double x,double y,double r,bool large=false) { nodes.push_back({x,y,r,large}); return *this; }
+    static Sketch rectangle(P o,P u,P v,double width,double height);
+    static Sketch circle(P center_point,P u,P v,double radius);
 };
 
-enum class VlakSoort { vlak, cilinder, kegel, bol, torus, bspline };
-const char* naam(VlakSoort);
+enum class FaceKind { plane, cylinder, cone, sphere, torus, bspline };
+const char* name(FaceKind);
 
-struct Massa {
-    double volume=0,oppervlakte=0;           // mm³, mm²
-    double volume_fout=0,oppervlakte_fout=0; // absolute foutgrens
-    P zwaartepunt;                           // mm
-    std::array<std::array<double,3>,3> traagheid{}; // centraal, dichtheid 1, mm^5
-    bool exact=true; // false: zwaartepunt en traagheid uit het fijne net (vrije vormen)
+struct Mass {
+    double volume=0,total_area=0;           // mm³, mm²
+    double volume_error=0,area_error=0; // absolute error bound
+    P centroid;                           // mm
+    std::array<std::array<double,3>,3> inertia{}; // central, density 1, mm^5
+    bool exact=true; // false: centroid and inertia from the fine mesh (free forms)
 };
 
-// Net voor de viewport. Per vlak eigen hoekpunten (normalen per vlak), driehoeken per vlak aaneen.
-struct Weergave {
-    std::vector<float> punten;          // x,y,z per hoekpunt, mm
-    std::vector<float> normalen;        // x,y,z per hoekpunt, eenheid, naar buiten
-    std::vector<std::uint32_t> driehoeken; // drie hoekpunten per driehoek, tegen de klok in van buiten
-    // Driehoeken [eerste, eerste+aantal); binnen: een punt op het vlak, weg van de randen.
-    struct Vlak { int id; VlakSoort soort; std::uint32_t eerste,aantal; P binnen; };
-    std::vector<Vlak> vlakken;
-    struct Ribbe { int id; int vlak_a,vlak_b; std::vector<float> punten; }; // polylijn x,y,z
-    std::vector<Ribbe> ribben;
-    std::vector<int> vlak_per_driehoek() const;
+// Mesh for the viewport. Own vertices per face (normals per face), triangles contiguous per face.
+struct Display {
+    std::vector<float> points;          // x,y,z per vertex, mm
+    std::vector<float> normals;        // x,y,z per vertex, unit, outward
+    std::vector<std::uint32_t> triangles; // three vertices per triangle, counter-clockwise seen from outside
+    // Triangles [first, first+count); inner: a point on the face, away from its edges.
+    struct Face { int id; FaceKind kind; std::uint32_t first,count; P inner; };
+    std::vector<Face> faces;
+    struct Edge { int id; int face_a,face_b; std::vector<float> points; }; // polyline x,y,z
+    std::vector<Edge> edges;
+    std::vector<int> face_per_triangle() const;
 };
 
-struct Toestand;
+struct State;
 
-class Lichaam {
+class Solid {
 public:
-    Lichaam(); // leeg
-    // Basisvormen. as: richting (hoeft geen eenheid te zijn).
-    static Lichaam blok(P hoek,P maten);
-    static Lichaam cilinder(P basis,P as,double straal,double hoogte);
-    static Lichaam kegel(P basis,P as,double straal_onder,double straal_boven,double hoogte);
-    static Lichaam bol(P centrum,double straal);
-    static Lichaam torus(P centrum,P as,double grote_straal,double buisstraal);
-    // Schets over diepte langs -(u x v), met lossing in graden (positief: wanden naar buiten).
-    static Lichaam extrusie(const Schets&,double diepte,double lossing=0);
-    // Veelhoek (straal, hoogte) om de as door basis, volle omwenteling.
-    static Lichaam omwenteling(const std::vector<std::array<double,2>>& profiel,P basis,P as);
-    // Profiel (gesloten veelhoek in 3D, of cirkel: middelpunt + straal) langs een veelhoekpad
-    // (minstens drie knopen), met verstekhoeken of ronde hoeken.
-    static Lichaam veeg(const std::vector<P>& profiel,const std::vector<P>& pad,bool ronde_hoeken=false);
-    static Lichaam veeg_cirkel(P middelpunt,double straal,const std::vector<P>& pad,bool ronde_hoeken=false);
-    // Regelvlakken tussen opeenvolgende doorsneden met evenveel knopen (lijnstukken en bogen paarsgewijs).
-    static Lichaam loft(const std::vector<Schets>& doorsneden);
+    Solid(); // empty
+    // Primitives. axis: a direction (need not be a unit vector).
+    static Solid block(P corner,P sizes);
+    static Solid cylinder(P base,P axis,double radius,double height);
+    static Solid cone(P base,P axis,double radius_lower,double radius_upper,double height);
+    static Solid sphere(P center,double radius);
+    static Solid torus(P center,P axis,double large_radius,double tube_radius);
+    // Sketch over depth along -(u x v), with draft in degrees (positive: walls outward).
+    static Solid extrusion(const Sketch&,double depth,double draft=0);
+    // Polygon (radius, height) about the axis through base, full revolution.
+    static Solid revolution(const std::vector<std::array<double,2>>& profile,P base,P axis);
+    // Profile (closed polygon in 3D, or circle: center + radius) along a polygonal path
+    // (at least three nodes), with mitred or rounded corners.
+    static Solid sweep(const std::vector<P>& profile,const std::vector<P>& path,bool rounded_corners=false);
+    static Solid sweep_circle(P center_point,double radius,const std::vector<P>& path,bool rounded_corners=false);
+    // Ruled surfaces between consecutive sections with equal node counts (segments and arcs pairwise).
+    static Solid loft(const std::vector<Sketch>& sections);
 
-    Lichaam vereniging(const Lichaam&) const;
-    Lichaam verschil(const Lichaam&) const;
-    Lichaam doorsnede(const Lichaam&) const;
-    Lichaam operator+(const Lichaam& b) const { return vereniging(b); }
-    Lichaam operator-(const Lichaam& b) const { return verschil(b); }
-    Lichaam operator*(const Lichaam& b) const { return doorsnede(b); }
-    Lichaam verschoven(P d) const;
-    Lichaam gedraaid(P punt,P as,double graden) const;
+    Solid fuse(const Solid&) const;
+    Solid difference(const Solid&) const;
+    Solid section(const Solid&) const;
+    Solid operator+(const Solid& b) const { return fuse(b); }
+    Solid operator-(const Solid& b) const { return difference(b); }
+    Solid operator*(const Solid& b) const { return section(b); }
+    Solid shifted(P d) const;
+    Solid rotated(P point,P axis,double degrees) const;
 
-    // Randbewerkingen op ribben (ID's uit weergave() of ribbe_bij()).
-    Lichaam afgeschuind(const std::vector<int>& ribben,double afstand) const;
-    Lichaam afgerond(const std::vector<int>& ribben,double straal) const;
-    // Hol maken met wanddikte; de gekozen vlakken worden openingen. Offset: d > 0 groeit.
-    Lichaam schil(const std::vector<int>& open_vlakken,double dikte) const;
-    Lichaam offset(double afstand) const;
+    // Edge operations (ids from display() or edge_at()).
+    Solid chamfered(const std::vector<int>& edges,double distance) const;
+    Solid filleted(const std::vector<int>& edges,double radius) const;
+    // Hollow with wall thickness; the chosen faces become openings. Offset: d > 0 grows.
+    Solid shell(const std::vector<int>& open_faces,double thickness) const;
+    Solid offset(double distance) const;
 
-    bool leeg() const;
-    int aantal_vlakken() const;
-    int aantal_ribben() const;
-    VlakSoort vlaksoort(int vlak) const;
-    int ribbe_bij(P punt) const; // dichtste ribbe
-    int vlak_bij(P punt) const;  // dichtste vlak
-    P punt_in_vlak(int vlak) const;
-    P midden_van_ribbe(int ribbe) const;
+    bool empty() const;
+    int num_faces() const;
+    int num_edges() const;
+    FaceKind face_kind(int face) const;
+    int edge_at(P point) const; // closest edge
+    int face_at(P point) const;  // closest face
+    P point_in_face(int face) const;
+    P middle_of_edge(int edge) const;
 
-    Massa massa() const; // het lege lichaam: alles 0
-    // koorde: grootste afstand tussen net en vlak in mm.
-    Weergave weergave(double koorde=0.5) const;
-    void schrijf_step(const std::string& pad) const;
-    void schrijf_stl(const std::string& pad) const;
-    std::string recept() const; // recept van de exacte kern (JSON), leeg voor een vrije vorm
-    std::string route() const;  // "exact" of "nurbs"
+    Mass mass() const; // the empty solid: all 0
+    // chord: largest distance between mesh and face in mm.
+    Display display(double chord=0.5) const;
+    void write_step(const std::string& path) const;
+    void write_stl(const std::string& path) const;
+    std::string recipe() const; // recipe for the exact kernel (JSON), empty for a free form
+    std::string route() const;  // "exact" or "nurbs"
 
-    explicit Lichaam(std::shared_ptr<const Toestand>);
-    const std::shared_ptr<const Toestand>& toestand() const { return t_; }
+    explicit Solid(std::shared_ptr<const State>);
+    const std::shared_ptr<const State>& state() const { return t_; }
 private:
-    std::shared_ptr<const Toestand> t_;
+    std::shared_ptr<const State> t_;
 };
 
 // =====================================================================================================
-// Allplan-pariteit: de 3D-bewerkingen van Allplan (NemAll_Python_Geometry: BRep3D, Polyhedron3D en de
-// vrije functies) op deze kern. Overzicht met de Allplan-naam en de stand per bewerking:
-// docs/ALLPLAN_API.md. Bron: api/concrete_pariteit.cpp, api/concrete_vragen.cpp, api/concrete_veelvlak.cpp.
+// Allplan parity: Allplan's 3D operations (NemAll_Python_Geometry: BRep3D, Polyhedron3D and the free
+// functions) on this kernel. Overview with the Allplan name and the status per operation:
+// docs/ALLPLAN_API.md. Source: api/concrete_parity.cpp, api/concrete_queries.cpp, api/concrete_polyhedron.cpp.
 // =====================================================================================================
 
-// Kromme in de ruimte: ingeklemde rationale B-spline op [0, 1]. Lijn, polylijn en cirkelboog exact.
-struct Kromme {
-    int graad=1;
-    std::vector<double> knopen;    // volledige rij (graad+1 maal 0 ... graad+1 maal 1); leeg: gelijke vakken
-    std::vector<P> polen;
-    std::vector<double> gewichten; // leeg: alle 1
-    static Kromme lijn(P a,P b);
-    // Cirkelboog om middelpunt m in het vlak loodrecht op as, vanaf begin over graden (tegen de klok in om as).
-    static Kromme boog(P m,P as,P begin,double graden);
-    static Kromme spline(int graad,std::vector<P> polen,std::vector<double> knopen={},std::vector<double> gewichten={});
-    P punt(double t) const;
-    P begin() const { return polen.front(); }
-    P einde() const { return polen.back(); }
+// Space curve: clamped rational B-spline on [0, 1]. Line, polyline and circular arc are exact.
+struct Curve {
+    int degree=1;
+    std::vector<double> knots;    // full vector (degree+1 times 0 ... degree+1 times 1); empty: uniform spans
+    std::vector<P> poles;
+    std::vector<double> weights; // empty: all 1
+    static Curve line(P a,P b);
+    // Circular arc about center m in the plane perpendicular to axis, from begin over degrees (counter-clockwise
+    // about axis).
+    static Curve arc(P m,P axis,P begin,double degrees);
+    static Curve spline(int degree,std::vector<P> poles,std::vector<double> knots={},std::vector<double> weights={});
+    P point(double t) const;
+    P begin() const { return poles.front(); }
+    P ending() const { return poles.back(); }
 };
-// Aaneengesloten krommen (Allplan Path3D, Polyline3D, Polygon3D); gesloten als het einde het begin is.
-using Pad=std::vector<Kromme>;
-Pad polylijn(const std::vector<P>& punten,bool gesloten=false);
-Pad als_pad(const Schets&);
+// Connected curves (Allplan Path3D, Polyline3D, Polygon3D); closed when the end is the begin.
+using Path=std::vector<Curve>;
+Path polyline(const std::vector<P>& points,bool closed=false);
+Path as_path(const Sketch&);
 
-// ---------------------------------------------------------------- bouwen
-// CreateFrustumOfPyramid: rechthoek lengte x breedte in het vlak (o, u, v), bovenvlak op hoogte langs
-// u x v, aan elke zijde inspringing naar binnen.
-Lichaam piramidestomp(P o,P u,P v,double lengte,double breedte,double hoogte,double inspringing);
-// CreateRevolvedBRep3D: schets om de as door o over graden (0 < graden <= 360).
-Lichaam omwenteling(const Schets& profiel,P o,P as,double graden);
-// CreateLoftedBRep3D met binnenprofielen: de loft van de buitenprofielen min die van de binnenprofielen.
-Lichaam loft(const std::vector<Schets>& buiten,const std::vector<Schets>& binnen);
-// Idem met de doorsneden als gesloten paden in de ruimte (Allplan geeft Polyline3D): de punten gaan exact
-// de kern in, zonder de omweg over een schetsvlak (o + u x + v y rondt af: een doorsnede in x = -120 kwam
-// op -119,99999999999999 te liggen en viel dan niet meer samen met een vlak in x = -120).
-Lichaam loft(const std::vector<Pad>& buiten,const std::vector<Pad>& binnen);
-// CreatePlanarBRep3D: een vlak vlak binnen een gesloten pad, met gaten: een open vlakkenlichaam.
-Lichaam vlakstuk(const Pad& rand,const std::vector<Pad>& gaten={});
-// CreatePatchBRep3D: per gesloten pad een lap. Vlak pad: vlak vlak; anders een Coons-lap uit vier (of
-// drie) randen van veeltermkrommen. Open vlakkenlichamen.
-std::vector<Lichaam> lappen_uit_randen(const std::vector<Pad>& randen);
-// Een regelvlak tussen twee paden met evenveel stukken (open vlakkenlichaam), bv. als snijvlak.
-Lichaam regelvlak(const Pad& a,const Pad& b);
-// CreateRailSweptBRep3D: het profiel (gesloten: met kappen een lichaam) langs één rail (evenwijdig
-// verschoven) of twee rails (begin en einde van het profiel volgen rail 1 en rail 2: draaien en, met
-// schalen, gelijkmatig schalen). Rails beginnen in het begin- en eindpunt van het profiel.
-Lichaam railveeg(const Pad& profiel,const Pad& rail1,const Pad& rail2={},bool schalen=true);
-// CreateSweptBRep3D langs een kromme: het profiel langs het pad, meedraaiend met een draaiingsminimaliserend
-// raam (of evenwijdig verschoven). Het pad begint bij het profiel.
-Lichaam veeg_langs(const Pad& profiel,const Pad& pad,bool meedraaien=true);
-// Open vlakkenlichaam (vlak, lap, regelvlak) of gesloten lichaam.
-bool is_open(const Lichaam&);
-// CreateBRep3D(brep, faceindex): één vlak van een lichaam als open vlakkenlichaam.
-Lichaam vlak_los(const Lichaam&,int vlak);
-// Mirror en schalen (Transform): spiegelen in het vlak door punt met normaal; schalen om centrum.
-Lichaam gespiegeld(const Lichaam&,P punt,P normaal);
-Lichaam geschaald(const Lichaam&,double factor,P centrum={0,0,0});
+// ---------------------------------------------------------------- building
+// CreateFrustumOfPyramid: rectangle length x width in the plane (o, u, v), top face at height along
+// u x v, indented inward on every side.
+Solid pyramid_frustum(P o,P u,P v,double length,double width,double height,double indent);
+// CreateRevolvedBRep3D: sketch about the axis through o over degrees (0 < degrees <= 360).
+Solid revolution(const Sketch& profile,P o,P axis,double degrees);
+// CreateLoftedBRep3D with inner profiles: the loft of the outer profiles minus that of the inner profiles.
+Solid loft(const std::vector<Sketch>& outer,const std::vector<Sketch>& inner);
+// Same with the sections as closed paths in space (Allplan passes Polyline3D): the points enter the kernel
+// exactly, without the detour through a sketch plane (o + u x + v y rounds: a section at x = -120 landed
+// on -119.99999999999999 and no longer coincided with a face at x = -120).
+Solid loft(const std::vector<Path>& outer,const std::vector<Path>& inner);
+// CreatePlanarBRep3D: a planar face inside a closed path, with holes: an open sheet solid.
+Solid face_piece(const Path& edge,const std::vector<Path>& holes={});
+// CreatePatchBRep3D: one patch per closed path. Planar path: a planar face; otherwise a Coons patch from four
+// (or three) polynomial boundary curves. Open sheet solids.
+std::vector<Solid> patches_from_edges(const std::vector<Path>& edges);
+// A ruled surface between two paths with equal piece counts (open sheet solid), e.g. as a cutting surface.
+Solid ruled_face(const Path& a,const Path& b);
+// CreateRailSweptBRep3D: the profile (closed: capped into a solid) along one rail (translated in parallel)
+// or two rails (begin and end of the profile follow rail 1 and rail 2: rotate and, with scale_by, scale
+// uniformly). Rails start at the begin and end point of the profile.
+Solid rail_sweep(const Path& profile,const Path& rail1,const Path& rail2={},bool scale_by=true);
+// CreateSweptBRep3D along a curve: the profile along the path, co-rotating with a rotation-minimizing frame
+// (or translated in parallel). The path starts at the profile.
+Solid sweep_along(const Path& profile,const Path& path,bool corotate=true);
+// Open sheet solid (face, patch, ruled surface) or closed solid.
+bool is_open(const Solid&);
+// CreateBRep3D(brep, faceindex): one face of a solid as an open sheet solid.
+Solid face_loose(const Solid&,int face);
+// Mirror and scale (Transform): mirror in the plane through point with normal; scale about center.
+Solid mirrored(const Solid&,P point,P normal);
+Solid scaled(const Solid&,double factor,P center={0,0,0});
 
-// ---------------------------------------------------------------- booleans met lijsten
-Lichaam vereniging(const Lichaam& a,const std::vector<Lichaam>& b);
-Lichaam verschil(const Lichaam& a,const std::vector<Lichaam>& b);
-Lichaam doorsnede(const Lichaam& a,const std::vector<Lichaam>& b);
+// ---------------------------------------------------------------- booleans with lists
+Solid fuse(const Solid& a,const std::vector<Solid>& b);
+Solid difference(const Solid& a,const std::vector<Solid>& b);
+Solid section(const Solid& a,const std::vector<Solid>& b);
 
-// ---------------------------------------------------------------- snijden en delen
-// GetParts: de samenhangende delen, elk met zijn holten.
-std::vector<Lichaam> delen(const Lichaam&);
-// CutBrepWithPlane: (deel aan de kant van de normaal, deel erachter); een lege kant is Lichaam().
-std::pair<Lichaam,Lichaam> snijd_met_vlak(const Lichaam&,P punt,P normaal);
-// MakeSectionWithSurfaces: het lichaam gesneden met een open vlakkenlichaam dat er helemaal door gaat;
-// eerst de delen achter de vlakken (tegen hun normaal in), dan die ervoor.
-std::vector<Lichaam> snijd_met_vlakken(const Lichaam&,const Lichaam& vlakken);
+// ---------------------------------------------------------------- cutting and splitting
+// GetParts: the connected parts, each with its cavities.
+std::vector<Solid> parts(const Solid&);
+// CutBrepWithPlane: (part on the side of the normal, part behind it); an empty side is Solid().
+std::pair<Solid,Solid> cut_with_face(const Solid&,P point,P normal);
+// MakeSectionWithSurfaces: the solid cut by an open sheet solid that passes all the way through it;
+// first the parts behind the faces (against their normal), then those in front.
+std::vector<Solid> cut_with_faces(const Solid&,const Solid& faces);
 
-// ---------------------------------------------------------------- vlakbewerkingen
-// ImprintProfileOnFaces: het profiel loodrecht op zijn vlak (of langs richting) op de gekozen vlakken
-// geprent; de vlakken worden gesplitst, de vorm blijft. nieuwe_vlakken: de vlakken uit de gekozen.
-struct Inprent { Lichaam lichaam; std::vector<int> nieuwe_vlakken; };
-Inprent inprenten(const Lichaam&,const std::vector<int>& vlakken,const Pad& profiel,P richting={0,0,0});
-// FaceShell: hol maken met wanddikte naar binnen; de gekozen vlakken worden openingen (ook gekromde
-// wanden: exacte kern, of een 2,5D-lichaam op de algemene B-rep).
-Lichaam schil(const Lichaam&,const std::vector<int>& open_vlakken,double dikte);
-// FaceOffset: de gekozen vlakken over afstand langs hun buitennormaal; de buren volgen.
-Lichaam vlakken_verschoven(const Lichaam&,const std::vector<int>& vlakken,double afstand);
-// DeleteFace(s) met heling: de buren worden verlengd tot ze het gat sluiten.
-Lichaam vlakken_weg(const Lichaam&,const std::vector<int>& vlakken);
+// ---------------------------------------------------------------- face operations
+// ImprintProfileOnFaces: the profile imprinted on the chosen faces perpendicular to its plane (or along
+// direction); the faces are split, the shape stays. new_faces: the faces that came from the chosen ones.
+struct Imprint { Solid solid; std::vector<int> new_faces; };
+Imprint imprinting(const Solid&,const std::vector<int>& faces,const Path& profile,P direction={0,0,0});
+// FaceShell: hollow with wall thickness inward; the chosen faces become openings (curved walls too:
+// exact kernel, or a 2.5D solid on the general B-rep).
+Solid shell(const Solid&,const std::vector<int>& open_faces,double thickness);
+// FaceOffset: the chosen faces moved by distance along their outward normal; the neighbors follow.
+Solid faces_shifted(const Solid&,const std::vector<int>& faces,double distance);
+// DeleteFace(s) with healing: the neighbors are extended until they close the hole.
+Solid faces_away(const Solid&,const std::vector<int>& faces);
 
-// ---------------------------------------------------------------- vragen
-// Colliding: de binnenkanten overlappen (raken is geen botsing). Intersecting: overlappen of raken.
-bool botsen(const Lichaam&,const Lichaam&);
-bool snijden(const Lichaam&,const Lichaam&);
-// FindMinDistancePoint: het dichtste punt van de rand.
-struct Voetpunt { P punt; double afstand=0; int vlak=-1; };
-Voetpunt dichtste_punt(const Lichaam&,P);
-// IntersectRayBRep / PickFace: eerste snijpunt langs de straal (t >= 0); negatief_eerst: eerst t <= 0.
-struct Treffer { bool raak=false; P punt,normaal; int vlak=-1; double t=0; };
-Treffer straal(const Lichaam&,P oorsprong,P richting,bool negatief_eerst=false);
-// PickEdge(s): ribben binnen zoekstraal van de straal, dichtste eerst (afstand tot de straal).
-struct RibbeKeuze { int ribbe=-1; double afstand=0; P punt; };
-std::vector<RibbeKeuze> kies_ribben(const Lichaam&,P oorsprong,P richting,double zoekstraal);
-// CalcMinMax en CalcProjectedMinMax (in orthonormale assen ex, ey, ez): exacte omhullende doos.
-struct Doos { P laag,hoog; };
-Doos grenzen(const Lichaam&);
-Doos grenzen(const Lichaam&,P ex,P ey,P ez);
-// CalculateNormal: buitennormaal van de rand in het dichtste punt.
-P normaal(const Lichaam&,P punt);
-// PickVertex: hoekpunten binnen zoekstraal van de straal, dichtste eerst.
-struct HoekKeuze { int punt=-1; double afstand=0; P plaats; };
-std::vector<HoekKeuze> kies_hoekpunten(const Lichaam&,P oorsprong,P richting,double zoekstraal);
-// DeterminePosition: -1 binnen, 0 op de rand (binnen tol), 1 buiten.
-int ligging(const Lichaam&,P punt,double tol=1e-9);
+// ---------------------------------------------------------------- queries
+// Colliding: the interiors overlap (touching is no collision). Intersecting: overlap or touch.
+bool collide(const Solid&,const Solid&);
+bool cutting(const Solid&,const Solid&);
+// FindMinDistancePoint: the closest point of the boundary.
+struct FootPoint { P point; double distance=0; int face=-1; };
+FootPoint closest_point(const Solid&,P);
+// IntersectRayBRep / PickFace: first hit along the ray (t >= 0); negative_first: first t <= 0.
+struct Hit { bool touch=false; P point,normal; int face=-1; double t=0; };
+Hit radius(const Solid&,P origin,P direction,bool negative_first=false);
+// PickEdge(s): edges within search_radius of the ray, closest first (distance to the ray).
+struct EdgeChoice { int edge=-1; double distance=0; P point; };
+std::vector<EdgeChoice> choose_edges(const Solid&,P origin,P direction,double search_radius);
+// CalcMinMax and CalcProjectedMinMax (in orthonormal axes ex, ey, ez): exact bounding box.
+struct Box { P low,high; };
+Box bounds(const Solid&);
+Box bounds(const Solid&,P ex,P ey,P ez);
+// CalculateNormal: outward normal of the boundary at the closest point.
+P normal(const Solid&,P point);
+// PickVertex: vertices within search_radius of the ray, closest first.
+struct AngleChoice { int point=-1; double distance=0; P place; };
+std::vector<AngleChoice> choose_vertices(const Solid&,P origin,P direction,double search_radius);
+// DeterminePosition: -1 inside, 0 on the boundary (within tol), 1 outside.
+int location(const Solid&,P point,double tol=1e-9);
 
-// ---------------------------------------------------------------- overgang net en B-rep
-// Polyhedron3D: punten en vlakken (veelhoeken, tegen de klok in van buiten), gedeelde hoekpunten.
-struct Veelvlak { std::vector<P> punten; std::vector<std::vector<int>> vlakken; };
-Veelvlak veelvlak(const Lichaam&); // BRep -> Polyhedron: het gesloten net van de kern, vlakke vlakken heel
-Lichaam uit_veelvlak(const Veelvlak&);                // Polyhedron -> exacte B-rep, vlakke buren samen
+// ---------------------------------------------------------------- between mesh and B-rep
+// Polyhedron3D: points and faces (polygons, counter-clockwise seen from outside), shared vertices.
+struct Polyhedron { std::vector<P> points; std::vector<std::vector<int>> faces; };
+Polyhedron polyhedron(const Solid&); // BRep -> Polyhedron: the kernel's closed mesh, planar faces whole
+Solid from_polyhedron(const Polyhedron&);                // Polyhedron -> exact B-rep, coplanar neighbors merged
 
-// ---------------------------------------------------------------- bouwer vlak voor vlak (BRep3DBuilder)
-// Een lichaam uit zijn rand: hoekpunten, ribben (lijn, cirkel, ellips, B-spline tussen twee hoekpunten),
-// vlakken met een drager (vlak, cilinder, kegel, bol, torus, B-spline) en lussen. Voor het inlezen van
-// B-reps uit andere programma's (Parasolid, STEP): de invoer moet exact zijn; klaar() toetst dat (elke
-// ribbe en elk hoekpunt op de dragers van zijn vlakken tot op afrondruis, gesloten en gericht) en
-// weigert anders met de reden. Er wordt niets "tolerant" aan elkaar geplakt.
+// ---------------------------------------------------------------- face-by-face builder (BRep3DBuilder)
+// A solid from its boundary: vertices, edges (line, circle, ellipse, B-spline between two vertices),
+// faces with a surface (plane, cylinder, cone, sphere, torus, B-spline) and loops. For reading B-reps
+// from other programs (Parasolid, STEP): the input must be exact; done() checks that (every edge and every
+// vertex on the surfaces of its faces up to rounding noise, closed and oriented) and refuses otherwise with
+// the reason. Nothing is glued together "tolerantly".
 //
-// Natuurlijke normaal van een drager: vlak: as; cilinder, kegel, torus: van de as weg; bol: van het
-// middelpunt weg; B-spline: du x dv. zin = true: de buitennormaal van het vlak is de natuurlijke normaal.
-struct DragerVorm {
-    VlakSoort soort=VlakSoort::vlak;
-    P o{0,0,0};            // vlak: een punt; anders het centrum (op de as)
-    P as{0,0,1};           // vlak: normaal; anders de as
-    P x{0,0,0};            // x-as (loodrecht op as; nul: willekeurig)
-    double straal=0;       // cilinder, bol; kegel: straal in het vlak door o; torus: buisstraal
-    double grote_straal=0; // torus: straal van de middencirkel
-    double halve_hoek=0;   // kegel, graden (-90, 90): de straal groeit langs as met tan(halve_hoek)
-    int graad_u=0,graad_v=0;                    // B-spline (ingeklemd, knopen op elk interval)
-    std::vector<double> knopen_u,knopen_v;      // volledige rijen
-    std::vector<std::vector<P>> polen;          // [u][v]
-    std::vector<std::vector<double>> gewichten; // leeg: alle 1
+// Natural normal of a surface: plane: axis; cylinder, cone, torus: away from the axis; sphere: away from the
+// center; B-spline: du x dv. sense = true: the outward normal of the face is the natural normal.
+struct SurfaceShape {
+    FaceKind kind=FaceKind::plane;
+    P o{0,0,0};            // plane: a point; otherwise the center (on the axis)
+    P axis{0,0,1};           // plane: normal; otherwise the axis
+    P x{0,0,0};            // x axis (perpendicular to axis; zero: arbitrary)
+    double radius=0;       // cylinder, sphere; cone: radius in the plane through o; torus: tube radius
+    double large_radius=0; // torus: radius of the center circle
+    double half_angle=0;   // cone, degrees (-90, 90): the radius grows along axis with tan(half_angle)
+    int degree_u=0,degree_v=0;                    // B-spline (clamped, knots on every interval)
+    std::vector<double> knots_u,knots_v;      // full vectors
+    std::vector<std::vector<P>> poles;          // [u][v]
+    std::vector<std::vector<double>> weights; // empty: all 1
 };
-// Vorm van een ribbe tussen twee hoekpunten (van == naar: gesloten ribbe, bv. een volle cirkel).
-struct RibbeVorm {
-    enum Soort { lijn, cirkel, ellips, spline } soort=lijn;
-    P o{0,0,0},as{0,0,1},x{0,0,0}; // cirkel, ellips: middelpunt, normaal, grote as; de ribbe loopt tegen de klok in om as
-    double straal=0,kleine_straal=0; // cirkel: straal; ellips: halve grote (langs x) en kleine as
-    // spline: ingeklemde (rationale) B-spline op een willekeurig knoopinterval; de ribbe is het stuk
-    // tussen de voetpunten van de twee hoekpunten (in de zin van van naar naar).
-    int graad=0;
-    std::vector<double> knopen;
-    std::vector<P> polen;
-    std::vector<double> gewichten;
+// Shape of an edge between two vertices (from == to: closed edge, e.g. a full circle).
+struct EdgeShape {
+    enum OpKind { line, circle, ellipse, spline } kind=line;
+    P o{0,0,0},axis{0,0,1},x{0,0,0}; // circle, ellipse: center, normal, major axis; the edge runs CCW about axis
+    double radius=0,small_radius=0; // circle: radius; ellipse: semi-major (along x) and semi-minor axis
+    // spline: clamped (rational) B-spline on an arbitrary knot interval; the edge is the piece between the
+    // foot points of the two vertices (in the direction from -> to).
+    int degree=0;
+    std::vector<double> knots;
+    std::vector<P> poles;
+    std::vector<double> weights;
 };
-class Bouwer {
+class Builder {
 public:
-    int hoekpunt(P);                                   // AddVertex: nummer vanaf 0
-    int ribbe(int van,int naar,const RibbeVorm&);      // AddEdge: nummer vanaf 1
-    int vlak(const DragerVorm&,bool zin=true);             // AddFace: nummer vanaf 0
-    // AddLoop: ribbenummers, negatief = tegen de ribbe in. Elke lus loopt zo dat het vlak links ligt,
-    // gezien van buiten (buitenlus tegen de klok in, gaten met de klok mee).
-    void lus(int vlak,const std::vector<int>& ribben);
-    // Geldigheid zonder te bouwen: leeg = geldig, anders per probleem een regel.
-    std::vector<std::string> controle() const;
-    Lichaam klaar() const; // Complete: controle, dan het lichaam (of Fout met de eerste reden)
-    double grens() const;  // afrondgrens van de controle in mm (1e-10 van de maat van het lichaam)
+    int vertex(P);                                   // AddVertex: index from 0
+    int edge(int from,int to,const EdgeShape&);      // AddEdge: index from 1
+    int face(const SurfaceShape&,bool sense=true);             // AddFace: index from 0
+    // AddLoop: edge indices, negative = against the edge. Every loop runs with the face on its left,
+    // seen from outside (outer loop counter-clockwise, holes clockwise).
+    void loop(int face,const std::vector<int>& edges);
+    // Validity without building: empty = valid, otherwise one line per problem.
+    std::vector<std::string> validation() const;
+    Solid done() const; // Complete: validation, then the solid (or Error with the first reason)
+    double bound() const;  // rounding bound of the validation in mm (1e-10 of the size of the solid)
 private:
-    struct Ribbe_ { int van,naar; RibbeVorm vorm; };
-    struct Vlak_ { DragerVorm drager; bool zin; std::vector<std::vector<int>> lussen; };
-    std::vector<P> punten_;
-    std::vector<Ribbe_> ribben_;
-    std::vector<Vlak_> vlakken_;
+    struct Edge_ { int from,to; EdgeShape shape; };
+    struct Face_ { SurfaceShape surface; bool sense; std::vector<std::vector<int>> loops; };
+    std::vector<P> points_;
+    std::vector<Edge_> edges_;
+    std::vector<Face_> faces_;
 };
-// Inhoud, oppervlakte en zwaartepunt uit de kwadratuur van de kern, ook voor vrije vormen (het zwaartepunt
-// van massa() komt daar uit het net). Traagheid niet (nul).
-Massa massa_kwadratuur(const Lichaam&);
+// Volume, area and centroid from the kernel's quadrature, also for free forms (where the centroid of
+// mass() comes from the mesh). No inertia (zero).
+Mass mass_quadrature(const Solid&);
 
 } // namespace concrete
 
-#include "model.h" // bewerkbaar model: bouwboom met stabiele namen (docs/BEWERKBAAR.md)
+#include "model.h" // editable model: build tree with stable names (docs/API.md)

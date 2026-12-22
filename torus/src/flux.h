@@ -1,44 +1,43 @@
 #pragma once
-// Gerichte inhoud van begrensde torus- en kegelmantels uit hun randen (omwenteling::flux).
+// Oriented volume of bounded torus and cone laterals from their edges (revolution::flux).
 #include "torus.h"
 #include <optional>
 
-namespace omwenteling {
+namespace revolution {
 
-// Een tak in één meridiaan- en azimutkaart. Bij vaste t of s blijft f leeg.
-// In de andere gevallen is s de wortel met de gegeven rang in [-1,1]
-// van som f[j](t) s^j, geteld vanaf nul en zonder dubbelingen.
-struct TorusRand {
-    algebra::inhoud::Drie u,v;
+// A branch in one meridian and azimuth chart. For fixed t or s, f stays empty. Otherwise s is the root with the
+// given rank in [-1,1] of sum f[j](t) s^j, counted from zero and without duplicates.
+struct TorusEdge {
+    algebra::volume::Three u,v;
     int sector;
-    bool achter;
-    Reeel t0,t1,s0,s1;
+    bool behind;
+    Real t0,t1,s0,s1;
     std::vector<algebra::Poly> f;
-    int rang;
-    std::optional<Torus> bron;
+    int rank;
+    std::optional<Torus> source;
 };
 
-struct Gericht {
-    const Boog* boog;
-    int richting;  // +1 van -> tot, -1 tot -> van
-    // Subinterval in de stijgende boogparameter, ook bij richting -1.
-    // Een ontbrekende grens gebruikt het bijbehorende uiteinde van de boog.
-    std::optional<Reeel> laag = {},hoog = {};
+struct Directed {
+    const Arc* arc;
+    int direction;  // +1 from -> to, -1 to -> from
+    // Subinterval in the increasing arc parameter, also for direction -1. A missing bound uses the
+    // corresponding end of the arc.
+    std::optional<Real> low = {},high = {};
 };
-using Randen = std::vector<Gericht>;
+using Edges = std::vector<Directed>;
 
-// Gerichte rand van een gebied, met het materiaal links bij buitenaanzicht.
-// De torus kiest de vertegenwoordiger met hoekoppervlakte tussen 0 en 4π².
-// Een expliciete correctie telt zoveel hele torussen bij de ruwe randbijdrage.
-algebra::inhoud::Grenzen flux(const Torus&, const Randen&, std::size_t bits,
-                               std::optional<Geheel> correctie = {});
-algebra::inhoud::Grenzen flux(const Kegel&, const Randen&, std::size_t bits);
+// Oriented boundary of a region, material on the left seen from outside. The torus picks the representative
+// with angular area between 0 and 4π². An explicit correction adds that many whole tori to the raw edge
+// contribution.
+algebra::volume::Bounds flux(const Torus&, const Edges&, std::size_t bits,
+                               std::optional<BigInt> correction = {});
+algebra::volume::Bounds flux(const Cone&, const Edges&, std::size_t bits);
 
-// Vrij opgegeven, gesloten gerichte lussen in een enkele kaart. De parameters
-// zijn die van algebra::inhoud::flux. Gebruik deze ingang ook bij eigen trims.
-algebra::inhoud::Grenzen kaartflux(const Torus&, const std::vector<algebra::inhoud::Rand>&,
-                                    std::size_t bits, Vector basis = {}, bool achter = false);
-algebra::inhoud::Grenzen kaartflux(const Kegel&, const std::vector<algebra::inhoud::Rand>&,
-                                    std::size_t bits, Vector basis = {});
+// Freely given closed oriented loops in a single chart, with the parameters of algebra::volume::flux. Use this
+// entry for your own trims too.
+algebra::volume::Bounds chart_flux(const Torus&, const std::vector<algebra::volume::BoundaryFn>&,
+                                    std::size_t bits, Vector base = {}, bool behind = false);
+algebra::volume::Bounds chart_flux(const Cone&, const std::vector<algebra::volume::BoundaryFn>&,
+                                    std::size_t bits, Vector base = {});
 
-} // namespace omwenteling
+} // namespace revolution

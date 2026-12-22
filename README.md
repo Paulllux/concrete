@@ -48,11 +48,11 @@ dependencies. To get the brep-bench runner, add
 #include "concrete.h"
 using namespace concrete;
 
-Lichaam put = Lichaam::blok({0,0,0},{2000,1500,1800})
-            - Lichaam::blok({150,150,150},{1700,1200,1800})
-            - Lichaam::cilinder({-10,750,900},{1,0,0},250,170);   // base, axis, radius, height
-Massa m = put.massa();          // volume, area (with error bound), centroid, inertia
-put.schrijf_step("put.step");
+Solid manhole = Solid::block({0,0,0},{2000,1500,1800})
+              - Solid::block({150,150,150},{1700,1200,1800})
+              - Solid::cylinder({-10,750,900},{1,0,0},250,170);   // base, axis, radius, height
+Mass m = manhole.mass();          // volume, area (with error bound), centroid, inertia
+manhole.write_step("manhole.step");
 ```
 
 A body is an immutable value. Every operation returns a new body:
@@ -70,19 +70,19 @@ output.
 ```python
 from concrete import *
 
-@parameters(L=(800, 6000), B=(800, 6000), H=(500, 5000), wand=(80, 400), bodem=(80, 400))
-def put(L=2000, B=1500, H=1800, wand=150, bodem=150, r1=250, z1=900, schuin=30):
-    deel = Box(L, B, H, align=(Align.MIN,) * 3, label="put")
-    deel -= Pos(wand, wand, bodem) * Box(L - 2*wand, B - 2*wand, H, align=(Align.MIN,) * 3, label="binnen")
-    deel -= Pos(-10, B/2, z1) * Rot(0, 90, 0) * Cylinder(r1, wand + 20, align=(Align.CENTER, Align.CENTER, Align.MIN), label="gat1")
-    return chamfer(deel.edges("put/boven|put/*"), schuin)   # the top edges of the box
+@parameters(L=(800, 6000), B=(800, 6000), H=(500, 5000), wall=(80, 400), floor=(80, 400))
+def manhole(L=2000, B=1500, H=1800, wall=150, floor=150, r1=250, z1=900, slanted=30):
+    part = Box(L, B, H, align=(Align.MIN,) * 3, label="outside")
+    part -= Pos(wall, wall, floor) * Box(L - 2*wall, B - 2*wall, H, align=(Align.MIN,) * 3, label="inside")
+    part -= Pos(-10, B/2, z1) * Rot(0, 90, 0) * Cylinder(r1, wall + 20, align=(Align.CENTER, Align.CENTER, Align.MIN), label="opening")
+    return chamfer(part.edges("outside/boven|outside/*"), slanted)   # the top edges of the box
 ```
 
 - **build123d names:** the module follows build123d's names (`Box`, `Cylinder`, `Pos`, `Rot`, `fillet`,
   `chamfer`, selectors), so simple build123d scripts run on Concrete.
-- **Stable names:** every face and edge gets a name (`put/boven` = top face of the body labelled `put`).
+- **Stable names:** every face and edge gets a name (`outside/boven` = top face of the body labelled `outside`).
   That name survives later changes, so a model built from parameters stays editable.
-- **Examples:** in `kern/api/voorbeelden`.
+- **Examples:** in `kern/api/examples`.
 
 ### Recipes (brep-bench)
 
@@ -95,15 +95,16 @@ are in the brep-bench repository under `kernels/concrete/cases`.
 
 ## Layout
 
-- `kern/src`: the kernel. Geometry, exact predicates, booleans, blends, sweeps, the NURBS shell,
-  measurement, STL and STEP.
+- `kern/src`: the kernel, one folder per subject: `core`, `exact` (predicates), `topology`, `csg`, `solids`, `nurbs`,
+  `boolean`, `blend`, `offset`, `sweep`, `features`, `io` (STEP), `route` (recipes).
 - `kern/api`: the C++ API, the editable model (`model.h`) and the Python module.
-- `kern/tools`: the brep-bench runner and its recipe reader.
+- `kern/apps`: the brep-bench runner.
 - `algebra`: exact integer and rational arithmetic, polynomials, real algebraic numbers.
 - `torus`: torus intersections.
 - `frans`: semi-static floating-point filters.
 
-The source and its comments are in Dutch. Issues and pull requests in English are welcome.
+The source, its comments and its messages are in English since version 12. The keywords of the recipes and some face names
+(`boven` = top, `onder` = bottom) are still Dutch; they follow in the next version.
 
 ## Contributing
 

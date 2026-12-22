@@ -1,100 +1,100 @@
 ﻿#pragma once
-// Torus en Kegel als exacte dragers, hun klassering tegenover een partner en de snijkrommen in bogen.
+// Torus and Cone as exact surfaces, their classification against a partner and the intersection curves as arcs.
 #include "algebra.h"
 #include <functional>
 #include <variant>
 
-namespace omwenteling {
-using algebra::Breuk;
-using algebra::Geheel;
-using algebra::Maat;
+namespace revolution {
+using algebra::Fraction;
+using algebra::BigInt;
+using algebra::Coord;
 using algebra::Vector;
-using algebra::Punt;
-using algebra::Reeel;
-using algebra::Drager;
+using algebra::Point;
+using algebra::Real;
+using algebra::Surface;
 
 struct Torus {
-    Vector p, as;
-    Breuk R, r;
+    Vector p, axis;
+    Fraction R, r;
 };
-struct Kegel {
-    Vector p, as; // middelpunt van de onderrand, richting van onder naar boven
-    Maat onder, boven, hoogte;
+struct Cone {
+    Vector p, axis; // center of the lower edge, direction from bottom to top
+    Coord lower, upper, height;
 };
-using Partner = std::variant<Drager, Torus, Kegel>;
+using Partner = std::variant<Surface, Torus, Cone>;
 
 enum class Type {
-    onbekend, niet_ondersteund, leeg, samen, raakpunt, raakcirkel, cirkel,
-    twee_cirkels, villarceau, knoop, een_lus, twee_lussen, algemeen,
-    raakpunten, raakgeval, twee_knopen
+    unknown, unsupported, empty, together, touch_point, tangent_circle, circle,
+    two_circles, villarceau, node, one_loop, two_loops, general,
+    touch_points, touch_case, two_knots
 };
-struct Klasse {
-    Type type = Type::onbekend;
+struct Category {
+    Type type = Type::unknown;
     bool filter = false;
 };
-Klasse klasse(const Torus&, const Partner&);
-Klasse klasse(const Kegel&, const Partner&);
-const char* naam(Type);
+Category category(const Torus&, const Partner&);
+Category category(const Cone&, const Partner&);
+const char* name(Type);
 
-using Vak = std::array<std::array<Breuk,2>,3>;
+using Cell = std::array<std::array<Fraction,2>,3>;
 struct TorusParameter {
-    Torus drager;
-    algebra::inhoud::Drie u,v;
+    Torus surface;
+    algebra::volume::Three u,v;
     int sector;
-    bool achter;
-    Reeel t,s;
+    bool behind;
+    Real t,s;
 };
-struct Eindpunt {
-    std::function<Punt()> maak;
-    std::function<Vak(int)> bereik;
+struct EndPoint {
+    std::function<Point()> make;
+    std::function<Cell(int)> range;
     std::shared_ptr<const TorusParameter> torus;
-    Eindpunt(Punt p) : maak([p]{return p;}), bereik([p](int n){return p.omsluit(n);}) {}
-    Eindpunt(std::function<Punt()> m,std::function<Vak(int)> b)
-        : maak(std::move(m)),bereik(std::move(b)) {}
-    operator Punt() const { return maak(); }
-    Vak omsluit(int bits) const { return bereik(bits); }
+    EndPoint(Point p) : make([p]{return p;}), range([p](int n){return p.enclose(n);}) {}
+    EndPoint(std::function<Point()> m,std::function<Cell(int)> b)
+        : make(std::move(m)),range(std::move(b)) {}
+    operator Point() const { return make(); }
+    Cell enclose(int bits) const { return range(bits); }
 };
-struct Knoop {
-    Eindpunt punt;
-    bool singulier = false;
-    bool keerpunt = false;
-    bool rand = false;
+struct Node {
+    EndPoint point;
+    bool singular = false;
+    bool turning_point = false;
+    bool edge = false;
 };
-struct TorusRand;
-struct Boog {
-    std::size_t van, tot; // index in knopen, volgens stijgende parameter
-    Reeel laag, hoog;
-    std::function<Punt(const Breuk&)> monster; // open interval
-    int kaart = 0, tak = 0;
-    int orientatie = 1; // +1 in stijgende richting, -1 in dalende
-    std::function<algebra::inhoud::Reeks(const algebra::inhoud::Reeks&)> hoogte;
-    algebra::inhoud::Drie basis{};
-    std::shared_ptr<const TorusRand> torusrand;
-    bool rakend = false;
+struct TorusEdge;
+struct Arc {
+    std::size_t from, until; // index into the nodes, by increasing parameter
+    Real low, high;
+    std::function<Point(const Fraction&)> sample_point; // open interval
+    int chart = 0, branch = 0;
+    int orientation = 1; // +1 in increasing direction, -1 in decreasing
+    std::function<algebra::volume::Series(const algebra::volume::Series&)> height;
+    algebra::volume::Three base{};
+    std::shared_ptr<const TorusEdge> torus_edge;
+    bool tangential = false;
 };
-struct Stap {
-    std::size_t boog;
-    int richting;
+struct Step {
+    std::size_t arc;
+    int direction;
 };
-struct Stuk {
-    std::vector<Stap> stappen;
-    bool gesloten;
+struct Piece {
+    std::vector<Step> steps;
+    bool closed;
 };
-struct Plaats {
-    std::size_t boog;
-    Reeel parameter;
+struct Place {
+    std::size_t arc;
+    Real parameter;
 };
-struct Snede {
-    Type type = Type::algemeen;
-    std::vector<Knoop> knopen;
-    std::vector<Boog> bogen;
-    std::vector<Stuk> stukken;
+struct Slice {
+    Type type = Type::general;
+    std::vector<Node> knots;
+    std::vector<Arc> arcs;
+    std::vector<Piece> pieces;
 };
-// Verbind bogen door de gewone knopen en stop bij vertakkingen.
-void verbind(Snede&);
-// De eerste stap bepaalt de naad. Een knoop op twee buurbogen telt één keer.
-int vergelijk(const Snede&,const Stuk&,const Plaats&,const Plaats&);
-Breuk tussen(const Reeel&, const Reeel&);
-Snede snij(const Torus&, const Partner&);
-Snede snij(const Kegel&, const Partner&);
+// Joins arcs through the ordinary nodes and stops at branchings.
+void connect(Slice&);
+// The first step decides the seam. A node on two neighboring arcs counts once.
+int compare(const Slice&,const Piece&,const Place&,const Place&);
+Fraction between(const Real&, const Real&);
+Slice cut(const Torus&, const Partner&);
+Slice cut(const Cone&, const Partner&);
 }

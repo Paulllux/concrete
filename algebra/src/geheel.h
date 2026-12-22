@@ -1,5 +1,5 @@
 ﻿#pragma once
-// Geheel: geheel getal van willekeurige grootte (teken en grootte), met ggd en afronding van een breuk.
+// BigInt: arbitrary-size integer, with gcd and rounding of a fraction.
 
 #include <cstddef>
 #include <cstdint>
@@ -9,63 +9,63 @@
 
 namespace algebra {
 
-// Teken en grootte. Tot en met 128 bits zonder heap.
-class Geheel {
+// Sign and magnitude. Up to 128 bits without heap allocation.
+class BigInt {
 public:
-    Geheel() = default;
-    Geheel(std::int64_t n) noexcept : negatief_(n < 0) {
-        const auto u = static_cast<Woord>(n);
-        klein_[0] = negatief_ ? 0 - u : u;
+    BigInt() = default;
+    BigInt(std::int64_t n) noexcept : negative_(n < 0) {
+        const auto u = static_cast<Word>(n);
+        small_[0] = negative_ ? 0 - u : u;
     }
 
-    int teken() const noexcept {
-        return aantal() == 0 ? 0 : negatief_ ? -1 : 1;
+    int sign() const noexcept {
+        return count() == 0 ? 0 : negative_ ? -1 : 1;
     }
-    std::string tekst() const;
-    static Geheel lees(std::string_view getal);
-    double benadering() const noexcept; // Naar nul, hoogstens één stap afwijking.
-    Geheel schuif(std::size_t n) const;
-    Geheel rechts_vloer(std::size_t n) const;
-    Geheel deel_vloer(const Geheel& deler) const;
-    Geheel wortel_vloer() const;
+    std::string text() const;
+    static BigInt read(std::string_view number);
+    double approximation() const noexcept; // Toward zero, off by at most one step.
+    BigInt shift(std::size_t n) const;
+    BigInt right_floor(std::size_t n) const;
+    BigInt part_floor(const BigInt& divisor) const;
+    BigInt root_floor() const;
 
     std::size_t bits() const;
-    friend int vergelijk(const Geheel& a, const Geheel& b) noexcept;
-    friend Geheel operator/(const Geheel& a, const Geheel& b);
-    friend Geheel operator%(const Geheel& a, const Geheel& b);
-    friend Geheel ggd(Geheel a, Geheel b);
+    friend int compare(const BigInt& a, const BigInt& b) noexcept;
+    friend BigInt operator/(const BigInt& a, const BigInt& b);
+    friend BigInt operator%(const BigInt& a, const BigInt& b);
+    friend BigInt gcd(BigInt a, BigInt b);
 
-    Geheel operator-() const;
-    Geheel& operator+=(const Geheel& b);
-    Geheel& operator-=(const Geheel& b);
-    friend Geheel operator+(Geheel a, const Geheel& b) { a += b; return a; }
-    friend Geheel operator-(Geheel a, const Geheel& b) { a -= b; return a; }
-    friend Geheel operator*(const Geheel& a, const Geheel& b);
-    friend double rond_af(const Geheel& teller, const Geheel& noemer);
+    BigInt operator-() const;
+    BigInt& operator+=(const BigInt& b);
+    BigInt& operator-=(const BigInt& b);
+    friend BigInt operator+(BigInt a, const BigInt& b) { a += b; return a; }
+    friend BigInt operator-(BigInt a, const BigInt& b) { a -= b; return a; }
+    friend BigInt operator*(const BigInt& a, const BigInt& b);
+    friend double round_off(const BigInt& numerator, const BigInt& denominator);
 
 private:
-    using Woord = std::uint64_t;
-    Woord klein_[2]{};
-    std::vector<Woord> groot_;
-    bool negatief_ = false;
+    using Word = std::uint64_t;
+    Word small_[2]{};
+    std::vector<Word> large_;
+    bool negative_ = false;
 
-    std::size_t aantal() const noexcept {
-        return groot_.empty() ? (klein_[1] ? 2 : klein_[0] ? 1 : 0) : groot_.size();
+    std::size_t count() const noexcept {
+        return large_.empty() ? (small_[1] ? 2 : small_[0] ? 1 : 0) : large_.size();
     }
-    const Woord* data() const noexcept { return groot_.empty() ? klein_ : groot_.data(); }
-    Woord* data() noexcept { return groot_.empty() ? klein_ : groot_.data(); }
-    // Absolute deling, bron en deler mogen geen uitvoerargument zijn.
-    void deel(const Geheel& b, Geheel* q, Geheel& r) const;
-    void vergroot(std::size_t n);
-    void verkort();
-    int vergelijk_abs(const Geheel& b) const;
-    void tel(const Geheel& b, bool min);
+    const Word* data() const noexcept { return large_.empty() ? small_ : large_.data(); }
+    Word* data() noexcept { return large_.empty() ? small_ : large_.data(); }
+    // Division of magnitudes; source and divisor must not be an output argument.
+    void part(const BigInt& b, BigInt* q, BigInt& r) const;
+    void enlarge(std::size_t n);
+    void shorten();
+    int compare_abs(const BigInt& b) const;
+    void tally(const BigInt& b, bool min);
 
 };
 
-double rond_af(const Geheel& teller, const Geheel& noemer);
+double round_off(const BigInt& numerator, const BigInt& denominator);
 
-int vergelijk(const Geheel& a, const Geheel& b) noexcept;
-Geheel ggd(Geheel a, Geheel b);
-inline Geheel absoluut(const Geheel& a) { return a.teken() < 0 ? -a : a; }
+int compare(const BigInt& a, const BigInt& b) noexcept;
+BigInt gcd(BigInt a, BigInt b);
+inline BigInt absolute(const BigInt& a) { return a.sign() < 0 ? -a : a; }
 }

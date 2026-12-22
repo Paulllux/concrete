@@ -1,449 +1,449 @@
-﻿// Snijkrommen van een torus met een partnerdrager: kritieke vezels, takken en bogen in de azimutkaarten.
+﻿// Intersection curves of a torus with a partner surface: critical fibers, branches and arcs in the azimuth
+// charts.
 #include "flux.h"
 #include "vezel.h"
 #include <algorithm>
 #include <stdexcept>
 
-namespace omwenteling {
+namespace revolution {
 namespace {
 using namespace detail;
-using algebra::inhoud::Drie;
-using algebra::Soort;
-using algebra::teken;
-using algebra::vergelijk;
-using algebra::isoleer;
+using algebra::volume::Three;
+using algebra::Kind;
+using algebra::sign;
+using algebra::compare;
+using algebra::isolate;
 
-Drie drie(Vector a) { return {a[0],a[1],a[2]}; }
-Drie om(const Drie& a) { return {-a[0],-a[1],-a[2]}; }
-Geheel in(const Drie& a,const Drie& b) {
+Three three(Vector a) { return {a[0],a[1],a[2]}; }
+Three around(const Three& a) { return {-a[0],-a[1],-a[2]}; }
+BigInt in(const Three& a,const Three& b) {
     return a[0]*b[0]+a[1]*b[1]+a[2]*b[2];
 }
-Drie verschil(Vector a,Vector b) {
-    return {Geheel(a[0])-b[0],Geheel(a[1])-b[1],Geheel(a[2])-b[2]};
+Three difference(Vector a,Vector b) {
+    return {BigInt(a[0])-b[0],BigInt(a[1])-b[1],BigInt(a[2])-b[2]};
 }
-Drie kruis(const Drie& a,const Drie& b) {
+Three cross(const Three& a,const Three& b) {
     return {a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0]};
 }
-Drie vereenvoudig(const Drie& a) {
-    Geheel g=ggd(a[0],ggd(a[1],a[2]));
+Three simplify(const Three& a) {
+    BigInt g=gcd(a[0],gcd(a[1],a[2]));
     return {a[0]/g,a[1]/g,a[2]/g};
 }
-Drie basis(const Drie& n) {
-    if (!n[0].teken()) return {1,0,0};
-    if (!n[1].teken()) return {0,1,0};
-    if (!n[2].teken()) return {0,0,1};
-    return vereenvoudig({-n[1],n[0],0});
+Three base(const Three& n) {
+    if (!n[0].sign()) return {1,0,0};
+    if (!n[1].sign()) return {0,1,0};
+    if (!n[2].sign()) return {0,0,1};
+    return simplify({-n[1],n[0],0});
 }
-int som(const Poly& a,const Poly& b,const Poly& y,const Reeel& x) {
-    int i=teken(a,x),j=teken(b,x);
-    return !i ? j : (!j || i==j) ? i : i*teken(a*a-y*b*b,x);
+int sum(const Poly& a,const Poly& b,const Poly& y,const Real& x) {
+    int i=sign(a,x),j=sign(b,x);
+    return !i ? j : (!j || i==j) ? i : i*sign(a*a-y*b*b,x);
 }
-void normaliseer(std::vector<Poly>& rij,const Reeel& x) {
-    // Dezelfde positieve schaal voor de hele rij. Zo blijven ook tekens behouden.
+void normalize(std::vector<Poly>& row,const Real& x) {
+    // The same positive scale for the whole row, so signs are preserved too.
     int n=-1;
-    for (auto& f:rij) n=std::max(n,f.graad());
-    const auto& p=x.polynoom();
-    for (;n>=p.graad();--n) {
-        std::vector<Geheel> c(n-p.graad());
-        c.insert(c.end(),p.termen().begin(),p.termen().end());
+    for (auto& f:row) n=std::max(n,f.degree());
+    const auto& p=x.poly();
+    for (;n>=p.degree();--n) {
+        std::vector<BigInt> c(n-p.degree());
+        c.insert(c.end(),p.terms().begin(),p.terms().end());
         Poly g(std::move(c));
-        for (auto& f:rij) f=f*p[p.graad()]-g*f[n];
+        for (auto& f:row) f=f*p[p.degree()]-g*f[n];
     }
-    Geheel d;
-    for (auto& f:rij) for (auto& a:f.termen()) {
-        d=ggd(d,a);
+    BigInt d;
+    for (auto& f:row) for (auto& a:f.terms()) {
+        d=gcd(d,a);
         if (d.bits()==1) return;
     }
-    if (d.teken()) for (auto& f:rij) f=deel_exact(f,d);
+    if (d.sign()) for (auto& f:row) f=part_exact(f,d);
 }
 
-struct Kaart {
+struct Chart {
     Torus a;
-    Drie n,u,v;
-    Geheel N,U,V;
+    Three n,u,v;
+    BigInt N,U,V;
     int sector;
-    bool achter;
+    bool behind;
     Poly D,Z,P; // X = p + (Z n + P (u+s v)/√Y)/D
-    Biv A,B,Y,f; // oorspronkelijke toets A + B √Y, Y = U+V s²
+    Biv A,B,Y,f; // original test A + B √Y, Y = U+V s²
     Biv norm_s,norm_t;
-    Kaart(const Torus& ring,bool rug,int i,Drie e,Drie g)
-      : a(ring),n(drie(a.as)),u(e),v(g),N(in(n,n)),U(in(u,u)),V(in(v,v)),sector(i),achter(rug) {
+    Chart(const Torus& ring,bool spine,int i,Three e,Three g)
+      : a(ring),n(three(a.axis)),u(e),v(g),N(in(n,n)),U(in(u,u)),V(in(v,v)),sector(i),behind(spine) {
         const auto t=Poly::x();
-        const auto d=achter ? N+t*t : 1+N*t*t;
-        const auto c=achter ? t*t-N : 1-N*t*t;
+        const auto d=behind ? N+t*t : 1+N*t*t;
+        const auto c=behind ? t*t-N : 1-N*t*t;
         D=d*(a.R.n*a.r.n);
-        Z=t*(a.r.t*a.R.n*(achter ? -2 : 2));
+        Z=t*(a.r.t*a.R.n*(behind ? -2 : 2));
         P=d*(a.R.t*a.r.n)+c*(a.r.t*a.R.n);
         Y={U,0,V};
     }
-    void vergelijking(const Drager& b) {
-        auto m=b.soort==Soort::bol ? Drie{} : drie(b.as);
-        if (b.soort==Soort::vlak) {
+    void equation(const Surface& b) {
+        auto m=b.kind==Kind::sphere ? Three{} : three(b.axis);
+        if (b.kind==Kind::plane) {
             A={P*in(m,u),P*in(m,v)};
-            B={D*(in(m,drie(a.p))-b.d)+Z*in(m,n)};
+            B={D*(in(m,three(a.p))-b.d)+Z*in(m,n)};
         } else {
-            auto h=verschil(a.p,b.p);
-            auto K=b.soort==Soort::bol ? Geheel(1) : in(m,m);
-            Poly l=D*(in(h,h)-Geheel(b.r)*b.r)*D+2*D*Z*in(h,n)+Z*Z*N+P*P;
+            auto h=difference(a.p,b.p);
+            auto K=b.kind==Kind::sphere ? BigInt(1) : in(m,m);
+            Poly l=D*(in(h,h)-BigInt(b.r)*b.r)*D+2*D*Z*in(h,n)+Z*Z*N+P*P;
             auto w=D*in(h,m)+Z*in(n,m);
             Biv j{in(u,m),in(v,m)};
-            A=detail::min(maal(Y,{l*K-w*w}),maal(maal(j,j),{P*P}));
-            B=maal({2*P},detail::min({D*in(u,h)*K,D*in(v,h)*K},maal(j,{w})));
-            if (j[0].graad()<0 && j[1].graad()<0) {
+            A=detail::min(mul(Y,{l*K-w*w}),mul(mul(j,j),{P*P}));
+            B=mul({2*P},detail::min({D*in(u,h)*K,D*in(v,h)*K},mul(j,{w})));
+            if (j[0].degree()<0 && j[1].degree()<0) {
                 A=B;
                 B={l*K-w*w};
             }
         }
-        kort(A); kort(B);
-        if (A.empty() || B.empty()) f=reduceer(A.empty() ? B : A);
+        short_len(A); short_len(B);
+        if (A.empty() || B.empty()) f=reduce(A.empty() ? B : A);
         else {
-            auto norm=detail::min(maal(A,A),maal(maal(B,B),Y));
+            auto norm=detail::min(mul(A,A),mul(mul(B,B),Y));
             norm_s=ds(norm); norm_t=dt(norm);
-            f=reduceer(std::move(norm));
+            f=reduce(std::move(norm));
         }
-        if (f.empty()) throw std::logic_error("geen azimutvergelijking");
+        if (f.empty()) throw std::logic_error("no azimuth equation");
     }
-    // Beide termen van de wortelvorm op één positieve schaal.
-    std::pair<Poly,Poly> vorm(const Paar& p,const Biv& a0,const Biv& b0) const {
+    // Both terms of the root form on one positive scale.
+    std::pair<Poly,Poly> shape(const Pair& p,const Biv& a0,const Biv& b0) const {
         int n0=0,m=std::max(int(a0.size())-1,int(b0.size()));
-        for (auto l:{&a0,&b0}) for (auto& z:*l) n0=std::max(n0,z.graad());
-        auto waarde=[&](const Biv& q,int graad) {
+        for (auto l:{&a0,&b0}) for (auto& z:*l) n0=std::max(n0,z.degree());
+        auto value=[&](const Biv& q,int degree) {
             Poly y,d=1;
-            for (int j=graad;j>=0;--j) {
+            for (int j=degree;j>=0;--j) {
                 y=y*p.S;
-                if (j<int(q.size())) y=y+vul(q[j],p.T,p.D,n0)*d;
+                if (j<int(q.size())) y=y+fill(q[j],p.T,p.D,n0)*d;
                 d=d*p.E;
             }
             return y;
         };
-        return {waarde(a0,m),waarde(b0,m-1)};
+        return {value(a0,m),value(b0,m-1)};
     }
-    Poly rad(const Paar& p) const { return p.E*p.E*U+p.S*p.S*V; }
-    bool geldig(const Paar& p) const {
-        return teken_bij(f,A,p)*teken_bij(f,B,p)<=0;
+    Poly rad(const Pair& p) const { return p.E*p.E*U+p.S*p.S*V; }
+    bool valid(const Pair& p) const {
+        return sign_at(f,A,p)*sign_at(f,B,p)<=0;
     }
-    int afgeleid(const Paar& p,bool langs_s) const {
+    int derived(const Pair& p,bool along_s) const {
         if (!A.empty() && !B.empty()) {
-            int i=teken_bij(f,A,p);
-            if (i) return i*teken_bij(f,langs_s ? norm_s : norm_t,p);
+            int i=sign_at(f,A,p);
+            if (i) return i*sign_at(f,along_s ? norm_s : norm_t,p);
         }
-        auto h=langs_s ? maal({2},maal(Y,ds(A))) : dt(A);
-        auto j=langs_s ? detail::min(maal({2},maal(Y,ds(B))),maal({-1},maal(ds(Y),B))) : dt(B);
-        int i=teken_bij(f,h,p),l=teken_bij(f,j,p);
+        auto h=along_s ? mul({2},mul(Y,ds(A))) : dt(A);
+        auto j=along_s ? detail::min(mul({2},mul(Y,ds(B))),mul({-1},mul(ds(Y),B))) : dt(B);
+        int i=sign_at(f,h,p),l=sign_at(f,j,p);
         if (!i || !l || i==l) return i ? i : l;
-        return i*teken_bij(f,detail::min(maal(h,h),maal(maal(j,j),Y)),p);
+        return i*sign_at(f,detail::min(mul(h,h),mul(mul(j,j),Y)),p);
     }
-    Vak bereik(const Paar& p,int bits) const {
-        using namespace algebra::inhoud;
-        if (bits<0) throw std::invalid_argument("negatieve precisie");
+    Cell range(const Pair& p,int bits) const {
+        using namespace algebra::volume;
+        if (bits<0) throw std::invalid_argument("negative precision");
         for (size_t prec=size_t(bits)+48;;prec*=2) {
-            Reeks rij{prec,{{}}};
-            auto t=rij.constante(grenzen(p.t,prec)),s=rij.constante(grenzen(p.s,prec));
-            auto d=achter ? N+t*t : 1+N*(t*t);
-            auto c=achter ? t*t-N : 1-N*(t*t);
-            auto klein=rij.constante(grenzen(a.r));
-            auto z=klein*t*(achter ? -2 : 2)/d;
-            auto r=(rij.constante(grenzen(a.R))+klein*c/d)/wortel(U+V*(s*s));
-            Vak vak;
-            auto den=Geheel(1).schuif(prec);
-            bool klaar=true;
+            Series row{prec,{{}}};
+            auto t=row.constant(bounds(p.t,prec)),s=row.constant(bounds(p.s,prec));
+            auto d=behind ? N+t*t : 1+N*(t*t);
+            auto c=behind ? t*t-N : 1-N*(t*t);
+            auto small=row.constant(bounds(a.r));
+            auto z=small*t*(behind ? -2 : 2)/d;
+            auto r=(row.constant(bounds(a.R))+small*c/d)/root(U+V*(s*s));
+            Cell cell;
+            auto den=BigInt(1).shift(prec);
+            bool done=true;
             for (int i=0;i<3;i++) {
                 auto b=(a.p[i]+n[i]*z+r*(u[i]+s*v[i])).c[0];
-                if (vergelijk((b.h-b.l).schuif(bits),den)>0) klaar=false;
-                vak[i]={Breuk(b.l,den),Breuk(b.h,den)};
+                if (compare((b.h-b.l).shift(bits),den)>0) done=false;
+                cell[i]={Fraction(b.l,den),Fraction(b.h,den)};
             }
-            if (klaar) return vak;
+            if (done) return cell;
         }
     }
-    Punt punt(const Paar& p) const {
-        auto d=vul(D,p.T,p.D,2),z=vul(Z,p.T,p.D,2),r=vul(P,p.T,p.D,2);
+    Point point(const Pair& p) const {
+        auto d=fill(D,p.T,p.D,2),z=fill(Z,p.T,p.D,2),r=fill(P,p.T,p.D,2);
         std::vector<Poly> h{d,z,r*p.E,r*p.S};
-        auto [aa,bb]=vorm(p,A,B);
-        Reeel x=p.x;
+        auto [aa,bb]=shape(p,A,B);
+        Real x=p.x;
         Poly w,g;
-        if (teken(bb,x)) {
+        if (sign(bb,x)) {
             w=-aa; g=bb;
         } else {
-            auto ext=breid_uit(x,rad(p));
-            int graad=0;
-            for (auto& c:h) graad=std::max(graad,c.graad());
-            for (auto& c:h) c=vul(c,ext.t,ext.d,graad);
+            auto ext=extend(x,rad(p));
+            int degree=0;
+            for (auto& c:h) degree=std::max(degree,c.degree());
+            for (auto& c:h) c=fill(c,ext.t,ext.d,degree);
             x=ext.y; w=ext.w; g=ext.d;
         }
         std::vector<Poly> xyz;
         for (int i=0;i<3;i++)
             xyz.push_back((h[0]*a.p[i]+h[1]*n[i])*w+(h[2]*u[i]+h[3]*v[i])*g);
         xyz.push_back(h[0]*w);
-        normaliseer(xyz,x);
-        return Punt(x,{xyz[0],xyz[1],xyz[2]},xyz[3]);
+        normalize(xyz,x);
+        return Point(x,{xyz[0],xyz[1],xyz[2]},xyz[3]);
     }
-    Punt expliciet(const Paar& p) const {
-        // Waar beide worteltekens voldoen, geeft een lineaire term vaak
-        // direct s in Q(t). Vermijd daar een uitbreiding van de veel grotere
-        // eliminatieveelterm in s met alle nevenoplossingen.
-        if (!p.t.exact_rationaal() && !p.s.exact_rationaal()) {
+    Point is_explicit(const Pair& p) const {
+        // Where both root signs satisfy the equation, a linear term often gives s directly in Q(t). That avoids
+        // an extension by the much larger elimination polynomial in s with all its side solutions.
+        if (!p.t.exact_rational() && !p.s.exact_rational()) {
             for (auto g:{&B,&A}) if (g->size()==2) {
-                int zin=teken((*g)[1],p.t);
-                if (zin && !teken_bij(f,*g,p)) {
-                    Paar r{p.t,p.s,p.t,Poly::x(),1,-(*g)[0]*zin,(*g)[1]*zin};
-                    return punt(r);
+                int sense=sign((*g)[1],p.t);
+                if (sense && !sign_at(f,*g,p)) {
+                    Pair r{p.t,p.s,p.t,Poly::x(),1,-(*g)[0]*sense,(*g)[1]*sense};
+                    return point(r);
                 }
             }
         }
-        return punt(verenig(f,p));
+        return point(unite(f,p));
     }
-    std::shared_ptr<TorusRand> rand(Reeel t0,Reeel t1,Reeel s0,Reeel s1,int rang) const {
-        return std::make_shared<TorusRand>(TorusRand{u,v,sector,achter,t0,t1,s0,s1,f,rang,a});
+    std::shared_ptr<TorusEdge> edge(Real t0,Real t1,Real s0,Real s1,int rank) const {
+        return std::make_shared<TorusEdge>(TorusEdge{u,v,sector,behind,t0,t1,s0,s1,f,rank,a});
     }
 };
 
-// Rationale scheidingen tussen de verschillende wortels op één kritieke vezel.
-// Kies de proefvezel zo dichtbij dat geen wortel zo'n scheiding kan passeren.
-std::vector<size_t> aansluitingen(const Biv& f,const std::vector<Paar>& rij,
-                                  const Reeel& grens,const Breuk& midden,size_t aantal) {
-    if (!aantal) return {};
-    if (rij.empty()) throw std::logic_error("tak zonder eindpunt");
-    if (rij.size()==1) return std::vector<size_t>(aantal,0);
-    std::vector<Breuk> sneden;
-    auto links=vergelijk(grens,Reeel(midden))<0;
-    Reeel limiet(midden);
-    for (size_t j=1;j<rij.size();++j) {
-        auto s=tussen(rij[j-1].s,rij[j].s);
-        sneden.push_back(s);
-        for (auto& x:isoleer(vul_s(f,s))) {
-            if (links ? vergelijk(grens,x)<0 && vergelijk(x,limiet)<0 :
-                        vergelijk(x,grens)<0 && vergelijk(limiet,x)<0) limiet=x;
+// Rational separators between the distinct roots on one critical fiber. Choose the trial fiber so close that no
+// root can pass such a separator.
+std::vector<size_t> connections(const Biv& f,const std::vector<Pair>& row,
+                                  const Real& bound,const Fraction& middle,size_t count) {
+    if (!count) return {};
+    if (row.empty()) throw std::logic_error("branch without end point");
+    if (row.size()==1) return std::vector<size_t>(count,0);
+    std::vector<Fraction> slices;
+    auto left=compare(bound,Real(middle))<0;
+    Real limit(middle);
+    for (size_t j=1;j<row.size();++j) {
+        auto s=between(row[j-1].s,row[j].s);
+        slices.push_back(s);
+        for (auto& x:isolate(fill_s(f,s))) {
+            if (left ? compare(bound,x)<0 && compare(x,limit)<0 :
+                        compare(x,bound)<0 && compare(limit,x)<0) limit=x;
         }
     }
-    auto q=links ? tussen(grens,limiet) : tussen(limiet,grens);
-    auto proef=vezel(f,q);
-    if (proef.size()!=aantal) throw std::logic_error("onvolledige projectie");
-    std::vector<size_t> uit;
+    auto q=left ? between(bound,limit) : between(limit,bound);
+    auto test=fiber(f,q);
+    if (test.size()!=count) throw std::logic_error("incomplete projection");
+    std::vector<size_t> out;
     size_t i=0;
-    for (auto& p:proef) {
-        while (i<sneden.size() && vergelijk(p.s,Reeel(sneden[i]))>0) ++i;
-        uit.push_back(i);
+    for (auto& p:test) {
+        while (i<slices.size() && compare(p.s,Real(slices[i]))>0) ++i;
+        out.push_back(i);
     }
-    return uit;
+    return out;
 }
 
-void voeg(std::vector<Reeel>& lijst,const Poly& p) {
-    if (p.graad()<1) return;
-    for (auto& x:isoleer(p)) {
-        if (vergelijk(x,-1)<=0 || vergelijk(x,1)>=0) continue;
-        auto it=std::lower_bound(lijst.begin(),lijst.end(),x,
-            [](auto& a,const Reeel& b) {return vergelijk(a,b)<0;});
-        if (it==lijst.end() || vergelijk(*it,x)) lijst.insert(it,x);
+void append(std::vector<Real>& list,const Poly& p) {
+    if (p.degree()<1) return;
+    for (auto& x:isolate(p)) {
+        if (compare(x,-1)<=0 || compare(x,1)>=0) continue;
+        auto it=std::lower_bound(list.begin(),list.end(),x,
+            [](auto& a,const Real& b) {return compare(a,b)<0;});
+        if (it==list.end() || compare(*it,x)) list.insert(it,x);
     }
 }
-std::vector<Reeel> projectie(const Biv& f) {
-    std::vector<Reeel> lijst{-1,0,1};
-    voeg(lijst,f.back());
-    voeg(lijst,vul_s(f,-1));
-    voeg(lijst,vul_s(f,1));
+std::vector<Real> projection(const Biv& f) {
+    std::vector<Real> list{-1,0,1};
+    append(list,f.back());
+    append(list,fill_s(f,-1));
+    append(list,fill_s(f,1));
     auto d=resultant(f,ds(f));
-    // Scheid factoren met verschillende multipliciteit. Dit beperkt de
-    // graad van de eindpuntdefinities bij symmetrie en bij graadverlies.
-    auto p=kwadraatvrij(d);
-    while (p.graad()>0) {
-        d=deel_exact(d,p);
-        auto h=ggd(d,p);
-        auto factor=deel_exact(p,h);
-        // De wortels van de leidende coëfficiënt zijn al apart behandeld.
-        voeg(lijst,deel_exact(factor,ggd(factor,f.back())));
+    // Separate factors of different multiplicity. This limits the degree of the end point definitions under
+    // symmetry and on degree loss.
+    auto p=squarefree(d);
+    while (p.degree()>0) {
+        d=part_exact(d,p);
+        auto h=gcd(d,p);
+        auto factor=part_exact(p,h);
+        // The roots of the leading coefficient have already been handled separately.
+        append(list,part_exact(factor,gcd(factor,f.back())));
         p=h;
     }
-    return lijst;
+    return list;
 }
-struct Sleutel {
-    bool achter;
+struct Key {
+    bool behind;
     int sector;
-    Reeel t,s;
+    Real t,s;
 };
-struct Projectie {
-    std::vector<Reeel> grenzen;
-    std::vector<std::vector<Paar>> rijen,monsters;
-    std::vector<std::vector<size_t>> links,rechts;
-    explicit Projectie(const Biv& f) : grenzen(projectie(f)) {
-        for (auto& t:grenzen) rijen.emplace_back(vezel(f,t));
-        for (size_t i=1;i<grenzen.size();++i) {
-            auto q=tussen(grenzen[i-1],grenzen[i]);
-            auto& m=monsters.emplace_back(vezel(f,q));
-            links.push_back(aansluitingen(f,rijen[i-1],grenzen[i-1],q,m.size()));
-            rechts.push_back(aansluitingen(f,rijen[i],grenzen[i],q,m.size()));
+struct Projection {
+    std::vector<Real> bounds;
+    std::vector<std::vector<Pair>> rows,samples;
+    std::vector<std::vector<size_t>> left,right;
+    explicit Projection(const Biv& f) : bounds(projection(f)) {
+        for (auto& t:bounds) rows.emplace_back(fiber(f,t));
+        for (size_t i=1;i<bounds.size();++i) {
+            auto q=between(bounds[i-1],bounds[i]);
+            auto& m=samples.emplace_back(fiber(f,q));
+            left.push_back(connections(f,rows[i-1],bounds[i-1],q,m.size()));
+            right.push_back(connections(f,rows[i],bounds[i],q,m.size()));
         }
     }
 };
-struct Graaf {
-    Snede uit;
-    std::vector<Sleutel> sleutels;
-    size_t punt(const std::shared_ptr<Kaart>& kaart,const Paar& p,bool singulier=false,bool keer=false,bool rand=false) {
-        const auto& k=*kaart;
-        Sleutel h{k.achter,k.sector,p.t,p.s};
-        if (!vergelijk(h.s,1)) { h.s=-1; h.sector=(h.sector+1)%4; }
-        if (!vergelijk(h.t,1)) { h.t=-1; h.achter=!h.achter; }
-        for (size_t i=0;i<sleutels.size();++i) {
-            const auto& q=sleutels[i];
-            if (h.achter==q.achter && h.sector==q.sector &&
-                !vergelijk(h.t,q.t) && !vergelijk(h.s,q.s)) {
-                auto& kn=uit.knopen[i];
-                kn.singulier|=singulier; kn.keerpunt|=keer; kn.rand|=rand;
+struct Graph {
+    Slice out;
+    std::vector<Key> keys;
+    size_t point(const std::shared_ptr<Chart>& chart,const Pair& p,bool singular=false,bool times=false,bool edge=false) {
+        const auto& k=*chart;
+        Key h{k.behind,k.sector,p.t,p.s};
+        if (!compare(h.s,1)) { h.s=-1; h.sector=(h.sector+1)%4; }
+        if (!compare(h.t,1)) { h.t=-1; h.behind=!h.behind; }
+        for (size_t i=0;i<keys.size();++i) {
+            const auto& q=keys[i];
+            if (h.behind==q.behind && h.sector==q.sector &&
+                !compare(h.t,q.t) && !compare(h.s,q.s)) {
+                auto& kn=out.knots[i];
+                kn.singular|=singular; kn.turning_point|=times; kn.edge|=edge;
                 return i;
             }
         }
-        sleutels.push_back(h);
-        Eindpunt eind([kaart,p]{ return kaart->expliciet(p); },
-                       [kaart,p](int bits){ return kaart->bereik(p,bits); });
-        eind.torus=std::make_shared<TorusParameter>(TorusParameter{k.a,k.u,k.v,k.sector,k.achter,p.t,p.s});
-        uit.knopen.push_back({std::move(eind),singulier,keer,rand});
-        return sleutels.size()-1;
+        keys.push_back(h);
+        EndPoint end([chart,p]{ return chart->is_explicit(p); },
+                       [chart,p](int bits){ return chart->range(p,bits); });
+        end.torus=std::make_shared<TorusParameter>(TorusParameter{k.a,k.u,k.v,k.sector,k.behind,p.t,p.s});
+        out.knots.push_back({std::move(end),singular,times,edge});
+        return keys.size()-1;
     }
-    void cel(std::shared_ptr<Kaart> k,const Projectie& project) {
-        const auto& grenzen=project.grenzen;
-        const auto& rijen=project.rijen;
-        const auto geen=size_t(-1);
+    void grid_cell(std::shared_ptr<Chart> k,const Projection& project) {
+        const auto& bounds=project.bounds;
+        const auto& rows=project.rows;
+        const auto none=size_t(-1);
         std::vector<std::vector<size_t>> ids;
-        for (auto& rij:rijen) {
-            auto& kolom=ids.emplace_back();
-            for (auto& p:rij) {
-                if (!k->geldig(p)) { kolom.push_back(geen); continue; }
-                bool keer=!k->afgeleid(p,true);
-                bool sing=keer && !k->afgeleid(p,false) && uit.type!=Type::raakcirkel;
-                kolom.push_back(punt(k,p,sing,keer));
+        for (auto& row:rows) {
+            auto& column=ids.emplace_back();
+            for (auto& p:row) {
+                if (!k->valid(p)) { column.push_back(none); continue; }
+                bool times=!k->derived(p,true);
+                bool sing=times && !k->derived(p,false) && out.type!=Type::tangent_circle;
+                column.push_back(point(k,p,sing,times));
             }
         }
-        for (size_t i=1;i<grenzen.size();++i) {
-            auto lo=grenzen[i-1],hi=grenzen[i];
-            auto& monster=project.monsters[i-1];
-            if (monster.empty()) continue;
-            auto& l=project.links[i-1];
-            auto& h=project.rechts[i-1];
-            for (size_t j=0;j<monster.size();++j) {
-                auto& p=monster[j];
-                if (!k->geldig(p) || vergelijk(p.s,1)==0) continue;
+        for (size_t i=1;i<bounds.size();++i) {
+            auto lo=bounds[i-1],hi=bounds[i];
+            auto& sample_point=project.samples[i-1];
+            if (sample_point.empty()) continue;
+            auto& l=project.left[i-1];
+            auto& h=project.right[i-1];
+            for (size_t j=0;j<sample_point.size();++j) {
+                auto& p=sample_point[j];
+                if (!k->valid(p) || compare(p.s,1)==0) continue;
                 auto a=ids[i-1][l[j]],b=ids[i][h[j]];
-                if (a==geen || b==geen) throw std::logic_error("schijntak aan echt stuk");
-                auto rand=k->rand(lo,hi,rijen[i-1][l[j]].s,rijen[i][h[j]].s,int(j));
-                if (!vergelijk(rand->s0,rand->s1) && !vergelijk(p.s,rand->s0)) {
-                    // Een vaste richting is een factor van elke coëfficiënt in t.
-                    bool vast_s=true;
+                if (a==none || b==none) throw std::logic_error("spurious branch at a real piece");
+                auto edge=k->edge(lo,hi,rows[i-1][l[j]].s,rows[i][h[j]].s,int(j));
+                if (!compare(edge->s0,edge->s1) && !compare(p.s,edge->s0)) {
+                    // A fixed direction is a factor of every coefficient in t.
+                    bool fixed_s=true;
                     auto g=k->f;
                     while (!g.empty()) {
-                        if (teken(vul_t(g,0),p.s)) { vast_s=false; break; }
+                        if (sign(fill_t(g,0),p.s)) { fixed_s=false; break; }
                         g=dt(g);
                     }
-                    if (vast_s) rand->f.clear();
+                    if (fixed_s) edge->f.clear();
                 }
-                auto maak=[k,j,lo,hi](const Breuk& x) {
-                    if (vergelijk(Reeel(x),lo)<=0 || vergelijk(Reeel(x),hi)>=0)
-                        throw std::out_of_range("buiten torusboog");
-                    return k->punt(vezel(k->f,x).at(j));
+                auto make=[k,j,lo,hi](const Fraction& x) {
+                    if (compare(Real(x),lo)<=0 || compare(Real(x),hi)>=0)
+                        throw std::out_of_range("outside the torus arc");
+                    return k->point(fiber(k->f,x).at(j));
                 };
-                int zin=k->afgeleid(p,true);
-                uit.bogen.push_back({a,b,lo,hi,maak,k->sector+4*k->achter,int(j),
-                                    zin ? zin : 1,{},k->u,rand,!zin});
+                int sense=k->derived(p,true);
+                out.arcs.push_back({a,b,lo,hi,make,k->sector+4*k->behind,int(j),
+                                    sense ? sense : 1,{},k->u,edge,!sense});
             }
         }
     }
-    void cirkel(const std::shared_ptr<Kaart>& k,const Reeel& t,int zin,bool op_rand) {
-        auto a=punt(k,vast(t,-1),false,false,op_rand);
-        auto b=punt(k,vast(t,1),false,false,op_rand);
-        auto maak=[k,t](const Breuk& s) {
-            if (vergelijk(s,-1)<=0 || vergelijk(s,1)>=0)
-                throw std::out_of_range("buiten cirkelboog");
-            return k->punt(vast(t,s));
+    void circle(const std::shared_ptr<Chart>& k,const Real& t,int sense,bool on_edge) {
+        auto a=point(k,fixed(t,-1),false,false,on_edge);
+        auto b=point(k,fixed(t,1),false,false,on_edge);
+        auto make=[k,t](const Fraction& s) {
+            if (compare(s,-1)<=0 || compare(s,1)>=0)
+                throw std::out_of_range("outside the circle arc");
+            return k->point(fixed(t,s));
         };
-        uit.bogen.push_back({a,b,-1,1,maak,k->sector+4*k->achter,0,
-                             zin ? zin : 1,{},k->u,k->rand(t,t,-1,1,0),!zin});
+        out.arcs.push_back({a,b,-1,1,make,k->sector+4*k->behind,0,
+                             sense ? sense : 1,{},k->u,k->edge(t,t,-1,1,0),!sense});
     }
 };
 
-bool coaxiaal(const Torus& a,const Partner& b) {
-    auto d=std::get_if<Drager>(&b);
-    if (!d) return true; // andere standen al afgewezen in klasse()
-    auto n=drie(a.as);
-    if (d->soort!=Soort::bol && in(kruis(n,drie(d->as)),kruis(n,drie(d->as))).teken())
+bool coaxial(const Torus& a,const Partner& b) {
+    auto d=std::get_if<Surface>(&b);
+    if (!d) return true; // other positions already rejected in classify()
+    auto n=three(a.axis);
+    if (d->kind!=Kind::sphere && in(cross(n,three(d->axis)),cross(n,three(d->axis))).sign())
         return false;
-    auto h=kruis(n,verschil(a.p,d->p));
-    return d->soort==Soort::vlak || !in(h,h).teken();
+    auto h=cross(n,difference(a.p,d->p));
+    return d->kind==Kind::plane || !in(h,h).sign();
 }
-void parallellen(Graaf& g,const std::shared_ptr<Kaart>& k,const Partner& b) {
+void parallels(Graph& g,const std::shared_ptr<Chart>& k,const Partner& b) {
     const auto& a=k->a;
     const auto D=k->D,Z=k->Z,P=k->P;
-    Poly f,j,axiaal;
-    Geheel M=1,H=0;
-    if (auto d=std::get_if<Drager>(&b)) {
-        auto m=drie(d->as);
-        if (d->soort==Soort::vlak) f=D*(in(m,drie(a.p))-d->d)+Z*in(k->n,m);
+    Poly f,j,axial;
+    BigInt M=1,H=0;
+    if (auto d=std::get_if<Surface>(&b)) {
+        auto m=three(d->axis);
+        if (d->kind==Kind::plane) f=D*(in(m,three(a.p))-d->d)+Z*in(k->n,m);
         else {
-            auto h=verschil(a.p,d->p);
-            f=P*P-D*D*(Geheel(d->r)*d->r);
-            if (d->soort==Soort::bol) f=f+D*D*in(h,h)+2*Z*D*in(h,k->n)+Z*Z*k->N;
+            auto h=difference(a.p,d->p);
+            f=P*P-D*D*(BigInt(d->r)*d->r);
+            if (d->kind==Kind::sphere) f=f+D*D*in(h,h)+2*Z*D*in(h,k->n)+Z*Z*k->N;
         }
     } else if (auto t=std::get_if<Torus>(&b)) {
-        auto h=verschil(a.p,t->p);
+        auto h=difference(a.p,t->p);
         auto q=P*t->R.n-D*t->R.t;
         f=(q*q+(D*D*in(h,h)+2*Z*D*in(h,k->n)+Z*Z*k->N)*(t->R.n*t->R.n))*
              (t->r.n*t->r.n)-D*D*(t->r.t*t->r.t*t->R.n*t->R.n);
     } else {
-        const auto& c=std::get<Kegel>(b);
-        auto m=drie(c.as);
-        M=in(m,m); H=c.hoogte;
-        axiaal=D*in(verschil(a.p,c.p),m)+Z*in(k->n,m);
-        f=-axiaal*(Geheel(c.boven)-c.onder);
-        j=(P-D*c.onder)*H;
-        auto w=M.wortel_vloer();
-        if (!vergelijk(w*w,M)) { f=f+j*w; j=0; }
+        const auto& c=std::get<Cone>(b);
+        auto m=three(c.axis);
+        M=in(m,m); H=c.height;
+        axial=D*in(difference(a.p,c.p),m)+Z*in(k->n,m);
+        f=-axial*(BigInt(c.upper)-c.lower);
+        j=(P-D*c.lower)*H;
+        auto w=M.root_floor();
+        if (!compare(w*w,M)) { f=f+j*w; j=0; }
     }
-    auto norm=j.graad()<0 ? f : f*f-j*j*M;
-    if (norm.graad()<0) throw std::logic_error("samenvallende meridianen");
-    for (auto& t:isoleer(norm)) {
-        if (vergelijk(t,-1)<0 || vergelijk(t,1)>=0 || som(f,j,M,t)) continue;
-        bool rand=false;
-        if (H.teken()) {
-            int l=teken(axiaal,t),u=som(axiaal,-D*H,M,t);
+    auto norm=j.degree()<0 ? f : f*f-j*j*M;
+    if (norm.degree()<0) throw std::logic_error("coincident meridians");
+    for (auto& t:isolate(norm)) {
+        if (compare(t,-1)<0 || compare(t,1)>=0 || sum(f,j,M,t)) continue;
+        bool edge=false;
+        if (H.sign()) {
+            int l=sign(axial,t),u=sum(axial,-D*H,M,t);
             if (l<0 || u>0) continue;
-            rand=!l || !u;
+            edge=!l || !u;
         }
-        int zin=-som(afgeleide(f),afgeleide(j),M,t);
-        auto kaart=k;
+        int sense=-sum(derivative(f),derivative(j),M,t);
+        auto chart=k;
         for (int i=0;i<4;i++) {
-            g.cirkel(kaart,t,zin,rand);
-            if (i<3) kaart=std::make_shared<Kaart>(a,k->achter,i+1,kaart->v,om(kaart->u));
+            g.circle(chart,t,sense,edge);
+            if (i<3) chart=std::make_shared<Chart>(a,k->behind,i+1,chart->v,around(chart->u));
         }
     }
 }
 } // namespace
 
-Snede snij(const Torus& a,const Partner& b) {
-    if (auto d=std::get_if<Drager>(&b); d && d->soort==Soort::torus)
-        return snij(a,Torus{d->p,d->as,d->R,d->r});
-    Graaf g;
-    g.uit.type=klasse(a,b).type;
-    if (g.uit.type==Type::leeg || g.uit.type==Type::samen || g.uit.type==Type::niet_ondersteund)
-        return g.uit;
-    auto n=drie(a.as),u=basis(n),v=vereenvoudig(kruis(n,u));
-    bool coax=coaxiaal(a,b);
+Slice cut(const Torus& a,const Partner& b) {
+    if (auto d=std::get_if<Surface>(&b); d && d->kind==Kind::torus)
+        return cut(a,Torus{d->p,d->axis,d->R,d->r});
+    Graph g;
+    g.out.type=category(a,b).type;
+    if (g.out.type==Type::empty || g.out.type==Type::together || g.out.type==Type::unsupported)
+        return g.out;
+    auto n=three(a.axis),u=base(n),v=simplify(cross(n,u));
+    bool coax=coaxial(a,b);
     for (int i=0;i<(coax?1:2);i++) {
-        for (bool achter:{false,true}) {
-            auto k=std::make_shared<Kaart>(a,achter,i,u,v);
-            if (coax) parallellen(g,k,b);
+        for (bool behind:{false,true}) {
+            auto k=std::make_shared<Chart>(a,behind,i,u,v);
+            if (coax) parallels(g,k,b);
             else {
-                k->vergelijking(std::get<Drager>(b));
+                k->equation(std::get<Surface>(b));
                 if (k->f.size()<=1) continue;
-                // De tegengestelde azimutkaart wisselt alleen het teken van
-                // één term in de wortelvorm en heeft dezelfde projectie.
-                Projectie project(k->f);
-                g.cel(k,project);
-                auto tegen=std::make_shared<Kaart>(a,achter,i+2,om(u),om(v));
-                tegen->vergelijking(std::get<Drager>(b));
-                g.cel(tegen,project);
+                // The opposite azimuth chart only flips the sign of one term in the root form and has the same
+                // projection.
+                Projection project(k->f);
+                g.grid_cell(k,project);
+                auto opposite=std::make_shared<Chart>(a,behind,i+2,around(u),around(v));
+                opposite->equation(std::get<Surface>(b));
+                g.grid_cell(opposite,project);
             }
         }
-        auto w=om(u); u=v; v=w;
+        auto w=around(u); u=v; v=w;
     }
-    verbind(g.uit);
-    if (g.uit.knopen.empty()) throw std::logic_error("lege graaf bij niet-lege klasse");
-    return std::move(g.uit);
+    connect(g.out);
+    if (g.out.knots.empty()) throw std::logic_error("empty graph for a non-empty class");
+    return std::move(g.out);
 }
-} // namespace omwenteling
+} // namespace revolution

@@ -19,10 +19,10 @@ bit for bit. Run its harness (`harness/run.py --kernel Concrete`) before and aft
 1. **No tolerant modeling.** Don't make an epsilon larger to let a case through, and don't treat "almost
    equal" as equal. Decide touching and coinciding exactly (filtered predicates, then exact arithmetic),
    or refuse with a reason.
-2. **No silent wrong answers.** If an operation can't be done correctly, throw `concrete::Fout` with the
+2. **No silent wrong answers.** If an operation can't be done correctly, throw `concrete::Error` with the
    reason.
 3. **Same bits on every platform:**
-   - no `std::sin`, `std::exp` and friends: use the kernel's own functions in `wis::`;
+   - no `std::sin`, `std::exp` and friends: use the kernel's own functions in `dmath::`;
    - no FMA contraction or fast-math;
    - `std::stable_sort` instead of `std::sort`;
    - no iteration over unordered containers where the order decides anything.
@@ -31,18 +31,4 @@ bit for bit. Run its harness (`harness/run.py --kernel Concrete`) before and aft
 
 ## Code
 
-The source and comments are in Dutch. Write new code in the same style; English comments in a pull request
-are fine. A few words that help:
-
-| Dutch | English |
-|---|---|
-| lichaam | body, solid |
-| vlak | face, plane |
-| ribbe | edge |
-| hoekpunt | vertex |
-| drager | carrier surface |
-| snijden, snijlijn | intersect, intersection curve |
-| afronden, afschuinen | fillet, chamfer |
-| vegen | sweep |
-| weigeren | refuse |
-| meting | measurement (mass properties) |
+The source and comments are in English. The recipe keywords are still Dutch; `kern/src/route/recipe.cpp` lists them.

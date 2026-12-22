@@ -1,48 +1,47 @@
 ﻿#pragma once
-// Breuk: exact rationaal getal met gehele teller en positieve noemer, canoniek.
+// Fraction: exact rational number with integer numerator and positive denominator, canonical.
 #include "geheel.h"
 #include <stdexcept>
 #include <utility>
 
 namespace algebra {
 
-// Canonieke representatie met positieve noemer.
-struct Breuk {
-    Geheel t, n;
-    Breuk(std::int64_t a = 0) : t(a), n(1) {}
-    Breuk(Geheel a) : t(std::move(a)), n(1) {}
-    Breuk(Geheel a, Geheel b) : t(std::move(a)), n(std::move(b)) {
-        if (!n.teken()) throw std::domain_error("noemer nul");
-        if (!t.teken()) { n = 1; return; }
-        if (n.teken() < 0) { n = -n; t = -t; }
+struct Fraction {
+    BigInt t, n;
+    Fraction(std::int64_t a = 0) : t(a), n(1) {}
+    Fraction(BigInt a) : t(std::move(a)), n(1) {}
+    Fraction(BigInt a, BigInt b) : t(std::move(a)), n(std::move(b)) {
+        if (!n.sign()) throw std::domain_error("zero denominator");
+        if (!t.sign()) { n = 1; return; }
+        if (n.sign() < 0) { n = -n; t = -t; }
         if (n.bits() > 1) {
-            const auto g = ggd(t,n);
+            const auto g = gcd(t,n);
             if (g.bits() > 1) { t = t/g; n = n/g; }
         }
     }
-    int teken() const noexcept { return t.teken(); }
-    double waarde() const { return rond_af(t,n); }
+    int sign() const noexcept { return t.sign(); }
+    double value() const { return round_off(t,n); }
 };
 
-inline int vergelijk(const Breuk& a, const Breuk& b) {
-    if (!vergelijk(a.n,b.n)) return vergelijk(a.t,b.t);
-    return vergelijk(a.t*b.n,b.t*a.n);
+inline int compare(const Fraction& a, const Fraction& b) {
+    if (!compare(a.n,b.n)) return compare(a.t,b.t);
+    return compare(a.t*b.n,b.t*a.n);
 }
-inline Breuk operator-(Breuk a) { a.t = -a.t; return a; }
-inline Breuk operator+(const Breuk& a, const Breuk& b) {
-    if (!a.teken()) return b;
-    if (!b.teken()) return a;
-    if (!vergelijk(a.n,b.n)) return {a.t+b.t,a.n};
+inline Fraction operator-(Fraction a) { a.t = -a.t; return a; }
+inline Fraction operator+(const Fraction& a, const Fraction& b) {
+    if (!a.sign()) return b;
+    if (!b.sign()) return a;
+    if (!compare(a.n,b.n)) return {a.t+b.t,a.n};
     return {a.t*b.n+b.t*a.n,a.n*b.n};
 }
-inline Breuk operator-(const Breuk& a, const Breuk& b) {
-    if (!vergelijk(a.n,b.n)) return {a.t-b.t,a.n};
+inline Fraction operator-(const Fraction& a, const Fraction& b) {
+    if (!compare(a.n,b.n)) return {a.t-b.t,a.n};
     return {a.t*b.n-b.t*a.n,a.n*b.n};
 }
-inline Breuk operator*(const Breuk& a, const Breuk& b) {
+inline Fraction operator*(const Fraction& a, const Fraction& b) {
     return {a.t*b.t,a.n*b.n};
 }
-inline Breuk operator/(const Breuk& a, const Breuk& b) {
+inline Fraction operator/(const Fraction& a, const Fraction& b) {
     return {a.t*b.n,a.n*b.t};
 }
 

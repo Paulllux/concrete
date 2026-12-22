@@ -1,28 +1,28 @@
 #pragma once
-// Biv: bivariate gehele veelterm in t en s, met de bewerkingen voor kritieke vezels.
+// Biv: bivariate integer polynomial in t and s, with the operations for critical fibers.
 #include "torus.h"
-namespace omwenteling::detail {
+namespace revolution::detail {
 using algebra::Poly;
-using Biv = std::vector<Poly>; // oplopend in s, elk lid in Z[t]
-void kort(Biv&);
-Biv maal(const Biv&,const Biv&);
+using Biv = std::vector<Poly>; // ascending in s, each term in Z[t]
+void short_len(Biv&);
+Biv mul(const Biv&,const Biv&);
 Biv min(Biv, const Biv&);
 Biv ds(const Biv&);
 Biv dt(Biv);
-Poly inhoud(const Biv&);
-Biv reduceer(Biv);
-Poly vul_s(const Biv&, const Breuk&);
-Poly vul_t(const Biv&, const Breuk&);
-struct Paar {
-    Reeel t,s;
-    Reeel x;
+Poly volume(const Biv&);
+Biv reduce(Biv);
+Poly fill_s(const Biv&, const Fraction&);
+Poly fill_t(const Biv&, const Fraction&);
+struct Pair {
+    Real t,s;
+    Real x;
     Poly T,D,S,E; // t=T(x)/D(x), s=S(x)/E(x)
-    bool gekoppeld=false;
+    bool coupled=false;
 };
-int teken_bij(const Biv& f,const Biv& g,const Paar& a);
-Paar verenig(const Biv& f,const Paar& a);
-Poly vul(const Biv&,const Paar&);
-Poly vul(const Poly&,const Poly& teller,const Poly& noemer,int graad);
-Paar vast(const Reeel& t,const Reeel& s);
-std::vector<Paar> vezel(const Biv&,const Reeel& t);
+int sign_at(const Biv& f,const Biv& g,const Pair& a);
+Pair unite(const Biv& f,const Pair& a);
+Poly fill(const Biv&,const Pair&);
+Poly fill(const Poly&,const Poly& numerator,const Poly& denominator,int degree);
+Pair fixed(const Real& t,const Real& s);
+std::vector<Pair> fiber(const Biv&,const Real& t);
 }

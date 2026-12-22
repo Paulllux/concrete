@@ -1,55 +1,54 @@
 #pragma once
-// Tellers en klokken om de rekenlaag te profileren (alleen met WK_PROFIEL).
-
-// Alleen de afzonderlijke profielbouw verzamelt deze gegevens.
-#ifdef WK_PROFIEL
+// Counters and clocks for profiling the arithmetic layer. Only the separate
+// profiling build (WK_PROFILE) collects this data.
+#ifdef WK_PROFILE
 #include <chrono>
 #include <cstdint>
 #include <ostream>
 namespace wkprof {
-enum Vraag { positie,paar,volgorde,cirkel,drager,blok,blokgelijk,veelterm,polynoom,radicaal,aantal };
-enum Trap { dubbel,geheeldouble,semi,horner,interval,geheel,twijfel,trappen };
-enum Deel { randen,wortels,inhoud,toets,net,delen };
-using Klok=std::chrono::steady_clock;
+enum Query { position,pairing,order,circle,surface,block,block_equal,polynomial,poly,radical,count };
+enum Stage { is_double,integer_double,semi,horner,interval,integer,doubt,stairs };
+enum Part { edges,roots,volume,check,mesh,parts };
+using Clock=std::chrono::steady_clock;
 struct Data {
-    std::uint64_t telling[aantal][trappen]{};
-    Klok::duration tijd[delen]{};
+    std::uint64_t counter[count][stairs]{};
+    Clock::duration time[parts]{};
 };
 inline thread_local Data data;
-inline thread_local Deel actief=delen;
-inline thread_local Klok::time_point sinds;
-inline void wissel(Deel d) {
-    auto nu=Klok::now();
-    if (actief!=delen) data.tijd[actief]+=nu-sinds;
-    actief=d;
-    sinds=nu;
+inline thread_local Part active=parts;
+inline thread_local Clock::time_point since;
+inline void swap_ends(Part d) {
+    auto t_now=Clock::now();
+    if (active!=parts) data.time[active]+=t_now-since;
+    active=d;
+    since=t_now;
 }
 struct Timer {
-    Deel vorige=actief;
-    explicit Timer(Deel d) { wissel(d); }
-    ~Timer() { wissel(vorige); }
+    Part previous=active;
+    explicit Timer(Part d) { swap_ends(d); }
+    ~Timer() { swap_ends(previous); }
 };
-inline void schrijf(std::ostream& uit) {
-    uit<<",\"profiel\":{";
-    const char* namen[]={"positie","paar","volgorde","cirkel","drager","blok","blokgelijk","veelterm","polynoom","radicaal"};
-    for (int i=0;i<aantal;++i) {
-        uit<<'"'<<namen[i]<<"\":[";
-        for (int j=0;j<trappen;++j) uit<<(j?",":"")<<data.telling[i][j];
-        uit<<"],";
+inline void write(std::ostream& out) {
+    out<<",\"profiel\":{";
+    const char* names[]={"position","pair","order","circle","surface","block","block_equal","polynomial","polynomial_node","radical"};
+    for (int i=0;i<count;++i) {
+        out<<'"'<<names[i]<<"\":[";
+        for (int j=0;j<stairs;++j) out<<(j?",":"")<<data.counter[i][j];
+        out<<"],";
     }
-    uit<<"\"ms\":[";
-    for (int i=0;i<delen;++i) uit<<(i?",":"")<<std::chrono::duration<double,std::milli>(data.tijd[i]).count();
-    uit<<"]}";
+    out<<"\"ms\":[";
+    for (int i=0;i<parts;++i) out<<(i?",":"")<<std::chrono::duration<double,std::milli>(data.time[i]).count();
+    out<<"]}";
     data={};
 }
 }
-#define WK_TEL(v,t) (++::wkprof::data.telling[::wkprof::v][::wkprof::t])
-#define WK_TIJD(d) ::wkprof::Timer tijdvak(::wkprof::d)
-#define WK_WISSEL(d) ::wkprof::wissel(::wkprof::d)
-#define WK_SCHRIJF(u) ::wkprof::schrijf(u)
+#define WK_COUNT(v,t) (++::wkprof::data.counter[::wkprof::v][::wkprof::t])
+#define WK_TIME(d) ::wkprof::Timer time_slot(::wkprof::d)
+#define WK_SWAP(d) ::wkprof::swap_ends(::wkprof::d)
+#define WK_WRITE(u) ::wkprof::write(u)
 #else
-#define WK_TEL(v,t) ((void)0)
-#define WK_TIJD(d) ((void)0)
-#define WK_WISSEL(d) ((void)0)
-#define WK_SCHRIJF(u) ((void)0)
+#define WK_COUNT(v,t) ((void)0)
+#define WK_TIME(d) ((void)0)
+#define WK_SWAP(d) ((void)0)
+#define WK_WRITE(u) ((void)0)
 #endif

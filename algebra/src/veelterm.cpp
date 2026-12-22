@@ -1,4 +1,4 @@
-// Gehele veeltermen: pseudodeling, subresultanten, ggd, resultant en exacte isolatie van reële wortels.
+// Integer polynomials: pseudo-division, subresultants, gcd, resultant and exact isolation of real roots.
 #include "telprofiel.h"
 #include "horner.h"
 #include "veelterm.h"
@@ -9,129 +9,127 @@
 
 namespace algebra {
 namespace {
-using Rij = std::vector<Geheel>;
+using Row = std::vector<BigInt>;
 
-bool nul(const Geheel& x) { return !x.teken(); }
-bool nul(const Poly& x) { return x.graad() < 0; }
+bool zero(const BigInt& x) { return !x.sign(); }
+bool zero(const Poly& x) { return x.degree() < 0; }
 
-Geheel deelbaar(const Geheel& x, const Geheel& y) {
-    if (!vergelijk(y,1)) return x;
-    if (!vergelijk(y,-1)) return -x;
+BigInt divisible(const BigInt& x, const BigInt& y) {
+    if (!compare(y,1)) return x;
+    if (!compare(y,-1)) return -x;
     auto q = x / y;
-    if (vergelijk(q*y, x)) throw std::domain_error("geen gehele deling");
+    if (compare(q*y, x)) throw std::domain_error("no exact division");
     return q;
 }
 
-Poly deelbaar(const Poly& x, const Poly& y) { return deel_exact(x,y); }
+Poly divisible(const Poly& x, const Poly& y) { return part_exact(x,y); }
 
-template<class T> void kort(std::vector<T>& a) {
-    while (!a.empty() && nul(a.back())) a.pop_back();
+template<class T> void short_len(std::vector<T>& a) {
+    while (!a.empty() && zero(a.back())) a.pop_back();
 }
 
-// Bij een primitieve deler is deelbaarheid over Q ook deelbaarheid over Z.
-// Test direct, zodat bij een exacte nul geen machten van lc(b) ontstaan.
-bool delen(const Poly& a, const Poly& b, Rij* uit) {
-    if (nul(a)) return true;
-    if (b.graad() > a.graad()) return false;
-    if (uit) uit->resize(std::size_t(a.graad()-b.graad())+1);
-    Rij r = a.termen();
-    const auto& d = b[b.graad()];
-    while (r.size() >= b.termen().size()) {
-        const auto k = r.size() - b.termen().size();
-        Geheel q;
-        if (d.bits() == 1) q = d.teken() > 0 ? r.back() : -r.back();
+// For a primitive divisor, divisibility over Q is divisibility over Z. Test directly, so that an exact zero
+// creates no powers of lc(b).
+bool parts(const Poly& a, const Poly& b, Row* out) {
+    if (zero(a)) return true;
+    if (b.degree() > a.degree()) return false;
+    if (out) out->resize(std::size_t(a.degree()-b.degree())+1);
+    Row r = a.terms();
+    const auto& d = b[b.degree()];
+    while (r.size() >= b.terms().size()) {
+        const auto k = r.size() - b.terms().size();
+        BigInt q;
+        if (d.bits() == 1) q = d.sign() > 0 ? r.back() : -r.back();
         else {
             q = r.back()/d;
-            if (vergelijk(q*d,r.back())) return false;
+            if (compare(q*d,r.back())) return false;
         }
         r.pop_back();
-        for (int j = 0; j < b.graad(); ++j) if (!nul(b[j])) r[k+j] -= q*b[j];
-        if (uit) (*uit)[k] = std::move(q);
-        kort(r);
+        for (int j = 0; j < b.degree(); ++j) if (!zero(b[j])) r[k+j] -= q*b[j];
+        if (out) (*out)[k] = std::move(q);
+        short_len(r);
     }
     return r.empty();
 }
 
-template<class T> T macht(T x, int n) {
+template<class T> T power(T x, int n) {
     if (!n) return T(1);
     if (n == 1) return x;
-    T y = macht(x*x, n/2);
+    T y = power(x*x, n/2);
     return (n & 1) ? x*y : std::move(y);
 }
 
-// Pseudorest lc(b)^(m-n+1) * (a mod b). Ook bij een graadsprong
-// moeten de overgeslagen factoren in de uitkomst zitten.
-template<class T> void pseudorest(std::vector<T>& a, const std::vector<T>& b) {
+// Pseudo-remainder lc(b)^(m-n+1) * (a mod b). On a degree jump the skipped factors must be in the result too.
+template<class T> void pseudo_remainder(std::vector<T>& a, const std::vector<T>& b) {
     const int n = int(b.size()) - 1;
-    int stappen = int(a.size()) - n;
+    int steps = int(a.size()) - n;
     while (a.size() >= b.size()) {
         const auto k = a.size() - b.size();
         T top = std::move(a.back());
         a.pop_back();
-        for (auto& t : a) if (!nul(t)) t = t * b.back();
+        for (auto& t : a) if (!zero(t)) t = t * b.back();
         for (int j = 0; j < n; ++j)
-            if (!nul(b[j])) a[k+j] = a[k+j] - b[j]*top;
-        kort(a);
-        --stappen;
+            if (!zero(b[j])) a[k+j] = a[k+j] - b[j]*top;
+        short_len(a);
+        --steps;
     }
-    if (stappen && !a.empty()) {
-        const T f = macht(b.back(), stappen);
+    if (steps && !a.empty()) {
+        const T f = power(b.back(), steps);
         for (auto& t : a) t = t * f;
     }
 }
 
-// Subresultanten (Brown-Traub). Dezelfde recursie in Z en Z[x].
-// De laatste niet-nulle rest is op inhoud na de ggd. Bij een laatste
-// graadsprong > 1 is de constante rest zelf nog niet de resultant.
-template<class T> T prs(std::vector<T> a, std::vector<T> b, std::vector<T>* deler = nullptr) {
-    kort(a);
-    kort(b);
-    bool omkeer = false;
+// Subresultants (Brown-Traub). The same recursion in Z and Z[x]. The last nonzero remainder is the gcd up to
+// content. On a final degree jump > 1 the constant remainder itself is not yet the resultant.
+template<class T> T prs(std::vector<T> a, std::vector<T> b, std::vector<T>* divisor = nullptr) {
+    short_len(a);
+    short_len(b);
+    bool reverse = false;
     if (a.size() < b.size()) {
-        omkeer = !(a.size() & 1) && !(b.size() & 1);
+        reverse = !(a.size() & 1) && !(b.size() & 1);
         a.swap(b);
     }
     if (b.empty()) {
-        if (deler) *deler = std::move(a);
+        if (divisor) *divisor = std::move(a);
         return T();
     }
     int n = int(b.size()) - 1;
     int d = int(a.size() - b.size());
-    T c = -macht(b.back(),d);
+    T c = -power(b.back(),d);
     T beta((d & 1) ? 1 : -1);
     while (n > 0) {
-        pseudorest(a,b);
+        pseudo_remainder(a,b);
         if (a.empty()) {
-            if (deler) *deler = std::move(b);
+            if (divisor) *divisor = std::move(b);
             return T();
         }
-        for (auto& t : a) if (!nul(t)) t = deelbaar(t,beta);
+        for (auto& t : a) if (!zero(t)) t = divisible(t,beta);
         a.swap(b);
         d = int(a.size() - b.size());
         n -= d;
-        if (!n && deler) break;
-        if (n) beta = -a.back()*macht(c,d);
-        c = d == 1 ? -b.back() : deelbaar(macht(-b.back(),d),macht(c,d-1));
+        if (!n && divisor) break;
+        if (n) beta = -a.back()*power(c,d);
+        c = d == 1 ? -b.back() : divisible(power(-b.back(),d),power(c,d-1));
     }
-    if (deler) *deler = {T(1)};
-    return omkeer ? c : -c;
+    if (divisor) *divisor = {T(1)};
+    return reverse ? c : -c;
 }
 
-// Eén priem volstaat als certificaat van onderlinge ondeelbaarheid,
-// mits beide graden behouden blijven. Anders volgt de gehele berekening.
-bool relatief_priem(const Poly& x, const Poly& y) {
+// One prime suffices as certificate of coprimality, provided both degrees are preserved. Otherwise the full
+// computation follows.
+bool coprime(const Poly& x, const Poly& y) {
     using U = std::uint64_t;
     constexpr U p = 1000000007;
-    const auto beeld = [&](const Poly& f) {
+    const auto image = [&](const Poly& f) {
         std::vector<U> r;
-        r.reserve(f.termen().size());
-        for (const auto& c : f.termen()) {
-            const auto v = static_cast<std::int64_t>((c % Geheel(p)).benadering());
+        r.reserve(f.terms().size());
+        for (const auto& c : f.terms()) {
+            const auto v = static_cast<std::int64_t>((c % BigInt(p)).approximation());
             r.push_back(v < 0 ? U(v) + p : U(v));
         }
         return r;
     };
-    auto a = beeld(x), b = beeld(y);
+    auto a = image(x), b = image(y);
     if (!a.back() || !b.back()) return false;
     if (a.size() < b.size()) a.swap(b);
     while (b.size() > 1) {
@@ -152,72 +150,72 @@ bool relatief_priem(const Poly& x, const Poly& y) {
 } // namespace
 
 Poly operator+(const Poly& a, const Poly& b) {
-    Rij r = a.termen();
-    if (b.graad() > a.graad()) r.resize(b.termen().size());
-    for (int i = 0; i <= b.graad(); ++i) r[i] += b[i];
+    Row r = a.terms();
+    if (b.degree() > a.degree()) r.resize(b.terms().size());
+    for (int i = 0; i <= b.degree(); ++i) r[i] += b[i];
     return Poly(std::move(r));
 }
 
 Poly operator-(const Poly& a, const Poly& b) {
-    Rij r = a.termen();
-    if (b.graad() > a.graad()) r.resize(b.termen().size());
-    for (int i = 0; i <= b.graad(); ++i) r[i] -= b[i];
+    Row r = a.terms();
+    if (b.degree() > a.degree()) r.resize(b.terms().size());
+    for (int i = 0; i <= b.degree(); ++i) r[i] -= b[i];
     return Poly(std::move(r));
 }
 Poly operator-(const Poly& a) { return Poly() - a; }
 
 Poly operator*(const Poly& a, const Poly& b) {
-    if (nul(a) || nul(b)) return {};
-    Rij r(std::size_t(a.graad()) + b.graad() + 1);
-    for (int i = 0; i <= a.graad(); ++i) if (!nul(a[i]))
-        for (int j = 0; j <= b.graad(); ++j) if (!nul(b[j]))
+    if (zero(a) || zero(b)) return {};
+    Row r(std::size_t(a.degree()) + b.degree() + 1);
+    for (int i = 0; i <= a.degree(); ++i) if (!zero(a[i]))
+        for (int j = 0; j <= b.degree(); ++j) if (!zero(b[j]))
             r[i+j] += a[i]*b[j];
     return Poly(std::move(r));
 }
 
-Poly afgeleide(const Poly& a) {
-    Rij r;
-    for (int i = 1; i <= a.graad(); ++i) r.push_back(Geheel(i)*a[i]);
+Poly derivative(const Poly& a) {
+    Row r;
+    for (int i = 1; i <= a.degree(); ++i) r.push_back(BigInt(i)*a[i]);
     return Poly(std::move(r));
 }
 
-Poly primitief(const Poly& a) {
-    if (nul(a)) return {};
-    Geheel g;
-    for (const auto& t : a.termen()) {
-        g = ggd(g,t);
-        if (!vergelijk(g,1)) return a[a.graad()].teken() > 0 ? a : -a;
+Poly prim(const Poly& a) {
+    if (zero(a)) return {};
+    BigInt g;
+    for (const auto& t : a.terms()) {
+        g = gcd(g,t);
+        if (!compare(g,1)) return a[a.degree()].sign() > 0 ? a : -a;
     }
-    if (a[a.graad()].teken() < 0) g = -g;
-    Rij r = a.termen();
+    if (a[a.degree()].sign() < 0) g = -g;
+    Row r = a.terms();
     for (auto& t : r) t = t/g;
     return Poly(std::move(r));
 }
 
-Poly ggd(const Poly& a, const Poly& b) {
-    if (nul(a)) return primitief(b);
-    if (nul(b)) return primitief(a);
-    if (!a.graad() || !b.graad() || relatief_priem(a,b)) return 1;
-    Rij r;
-    prs(primitief(a).termen(),primitief(b).termen(),&r);
-    return primitief(Poly(std::move(r)));
+Poly gcd(const Poly& a, const Poly& b) {
+    if (zero(a)) return prim(b);
+    if (zero(b)) return prim(a);
+    if (!a.degree() || !b.degree() || coprime(a,b)) return 1;
+    Row r;
+    prs(prim(a).terms(),prim(b).terms(),&r);
+    return prim(Poly(std::move(r)));
 }
 
-Poly deel_exact(const Poly& a, const Poly& b) {
-    if (nul(b)) throw std::domain_error("deling door nulveelterm");
-    Rij q;
-    if (!delen(a,b,&q)) throw std::domain_error("veelterm niet deelbaar");
+Poly part_exact(const Poly& a, const Poly& b) {
+    if (zero(b)) throw std::domain_error("division by the zero polynomial");
+    Row q;
+    if (!parts(a,b,&q)) throw std::domain_error("polynomial not divisible");
     return Poly(std::move(q));
 }
 
-Poly kwadraatvrij(const Poly& a) {
-    auto q = primitief(a);
-    if (q.graad() <= 1) return q;
-    auto g = ggd(q,afgeleide(q));
-    return g.graad() ? deel_exact(q,g) : q;
+Poly squarefree(const Poly& a) {
+    auto q = prim(a);
+    if (q.degree() <= 1) return q;
+    auto g = gcd(q,derivative(q));
+    return g.degree() ? part_exact(q,g) : q;
 }
 
-Geheel resultant(const Poly& a, const Poly& b) { return prs(a.termen(),b.termen()); }
+BigInt resultant(const Poly& a, const Poly& b) { return prs(a.terms(),b.terms()); }
 Poly resultant(std::vector<Poly> a, std::vector<Poly> b) {
     return prs(std::move(a),std::move(b));
 }
@@ -225,120 +223,119 @@ Poly resultant(std::vector<Poly> a, std::vector<Poly> b) {
 namespace {
 using Exp = std::int64_t;
 
-// Een isolerend vak [u, u+1] * 2^-k. Bij gehele grenzen kan k negatief zijn.
-Breuk roosterpunt(const Geheel& u, Exp k) {
-    if (k <= 0) return Breuk(u.schuif(-k));
-    if (!u.teken()) return Breuk();
-    // Maak de noemer canoniek zonder een algemene ggd bij elke verfijning.
+// An isolating cell [u, u+1] * 2^-k. For integer bounds k can be negative.
+Fraction grid_point(const BigInt& u, Exp k) {
+    if (k <= 0) return Fraction(u.shift(-k));
+    if (!u.sign()) return Fraction();
+    // Make the denominator canonical without a general gcd at every refinement.
     auto t = u;
-    while (k && t.teken()) {
-        const auto half = t.rechts_vloer(1);
-        if (vergelijk(half + half,t)) break;
+    while (k && t.sign()) {
+        const auto half = t.right_floor(1);
+        if (compare(half + half,t)) break;
         t = half;
         --k;
     }
-    Breuk b(std::move(t));
-    b.n = Geheel(1).schuif(k);
+    Fraction b(std::move(t));
+    b.n = BigInt(1).shift(k);
     return b;
 }
 
-struct Rooster {
-    Geheel u;
+struct Grid {
+    BigInt u;
     Exp k;
-    explicit Rooster(const Reeel& x) {
-        const auto& l = x.laag();
-        const auto& h = x.hoog();
+    explicit Grid(const Real& x) {
+        const auto& l = x.low();
+        const auto& h = x.high();
         const auto d = std::max(l.n.bits(),h.n.bits());
-        auto links = l.t.schuif(d - l.n.bits());
-        auto rechts = h.t.schuif(d - h.n.bits());
-        const auto z = (rechts-links).bits() - 1;
-        u = links.rechts_vloer(z);
+        auto left = l.t.shift(d - l.n.bits());
+        auto right = h.t.shift(d - h.n.bits());
+        const auto z = (right-left).bits() - 1;
+        u = left.right_floor(z);
         k = Exp(d) - 1 - Exp(z);
     }
 };
 
-// Evaluatie met de positieve factor 2^(graad * max(k,0)).
-Geheel waarde(const Poly& p, const Geheel& u, Exp k) {
-    if (!u.teken() || p.graad() <= 0)
-        return p[0].schuif(k > 0 && p.graad() > 0 ? k*p.graad() : 0);
-    auto y = p[p.graad()];
+// Evaluation with the positive factor 2^(degree * max(k,0)).
+BigInt value(const Poly& p, const BigInt& u, Exp k) {
+    if (!u.sign() || p.degree() <= 0)
+        return p[0].shift(k > 0 && p.degree() > 0 ? k*p.degree() : 0);
+    auto y = p[p.degree()];
     if (k <= 0) {
-        const auto t = u.schuif(-k);
-        for (int i = p.graad()-1; i >= 0; --i) y = y*t + p[i];
+        const auto t = u.shift(-k);
+        for (int i = p.degree()-1; i >= 0; --i) y = y*t + p[i];
     } else {
-        for (int i = p.graad()-1; i >= 0; --i)
-            y = y*u + p[i].schuif(k*(p.graad()-i));
+        for (int i = p.degree()-1; i >= 0; --i)
+            y = y*u + p[i].shift(k*(p.degree()-i));
     }
     return y;
 }
 
-// Lever bij een gehele berekening ook de waarde voor de volgende
-// secant. Bij een gefilterd teken blijft de meegegeven nul staan.
-int roosterteken(const Poly& p,const Geheel& u,Exp k,Geheel* volledig=nullptr) {
-    if (p.graad()<=horner::maximum && k>=-384 && k<=384) {
-        const double t=u.benadering();
+// An integer computation also delivers the value for the next secant. For a filtered sign the given zero stays.
+int grid_sign(const Poly& p,const BigInt& u,Exp k,BigInt* complete=nullptr) {
+    if (p.degree()<=horner::maximum && k>=-384 && k<=384) {
+        const double t=u.approximation();
         if (std::abs(t)<0x1p53) {
             double x=std::ldexp(t,-int(k));
             if (k<=0 && std::abs(x)<0x1p53) {
-                // Een geheel getal dat naar |d| < 2^53 afrondt, is d zelf.
+                // An integer that rounds to |d| < 2^53 is d itself.
                 double r=0;
-                int j=p.graad();
+                int j=p.degree();
                 for (;j>=0;--j) {
-                    double a=p[j].benadering(),q=r*x;
+                    double a=p[j].approximation(),q=r*x;
                     if (!(std::abs(a)<0x1p53 && std::abs(q)<0x1p53)) break;
                     r=q+a;
                     if (!(std::abs(r)<0x1p53)) break;
                 }
                 if (j<0) {
-                    WK_TEL(veelterm,geheeldouble);
-                    if (volledig) *volledig=Geheel(std::int64_t(r)); // k <= 0, schaal 1
+                    WK_COUNT(polynomial,integer_double);
+                    if (complete) *complete=BigInt(std::int64_t(r)); // k <= 0, scale 1
                     return (r>0)-(r<0);
                 }
             }
-            auto v=horner::teken(p,{x,0});
-            if (v.teken) {
-                if (v.trap==horner::Trap::dubbel) WK_TEL(veelterm,dubbel);
-                else WK_TEL(veelterm,horner);
-                return v.teken;
+            auto v=horner::sign(p,{x,0});
+            if (v.sign) {
+                if (v.stage==horner::Stage::is_double) WK_COUNT(polynomial,is_double);
+                else WK_COUNT(polynomial,horner);
+                return v.sign;
             }
         }
     }
-    WK_TEL(veelterm,geheel);
-    auto y=waarde(p,u,k);
-    int s=y.teken();
-    if (volledig) *volledig=std::move(y);
+    WK_COUNT(polynomial,integer);
+    auto y=value(p,u,k);
+    int s=y.sign();
+    if (complete) *complete=std::move(y);
     return s;
 }
 
-// Vervang z door 1 + z via Pascal.
-void plus_een(Rij& a) {
+// Replace z by 1 + z via Pascal.
+void plus_one(Row& a) {
     for (std::size_t j = 1; j < a.size(); ++j)
         for (auto i = a.size(); i-- > j;) a[i-1] += a[i];
 }
 
-int wissels(const Rij& a) {
+int swaps(const Row& a) {
     int s = 0, n = 0;
-    for (const auto& t : a) if (const int v = t.teken()) {
+    for (const auto& t : a) if (const int v = t.sign()) {
         if (s && s != v && ++n > 1) return n;
         s = v;
     }
     return n;
 }
 
-// q(z) = (1+z)^n * p((l+h*z)/(1+z)), op positieve schaal.
-// Rechts wordt q(1+2z) en links hetzelfde op de omgekeerde rij.
-void rechterhelft(Rij& q) {
-    plus_een(q);
-    for (std::size_t i = 1; i < q.size(); ++i) q[i] = q[i].schuif(i);
+// q(z) = (1+z)^n * p((l+h*z)/(1+z)), up to a positive scale. The right half becomes q(1+2z), the left half the
+// same on the reversed row.
+void right_half(Row& q) {
+    plus_one(q);
+    for (std::size_t i = 1; i < q.size(); ++i) q[i] = q[i].shift(i);
 }
 
-// Voor ieder niet-leidend lid geldt |a_i/a_n| <= 2^(e*(n-i)).
-// De som van de verhoudingen tot de leidende term is strikt < 1 vanaf 2^(e+1).
-Exp grens(const Poly& p) {
-    const int n = p.graad();
+// Every non-leading term satisfies |a_i/a_n| <= 2^(e*(n-i)). The sum of the ratios to the leading term is
+// strictly < 1 from 2^(e+1).
+Exp bound(const Poly& p) {
+    const int n = p.degree();
     const Exp b = Exp(p[n].bits());
     Exp e = 0;
-    for (int i = 0; i < n; ++i) if (p[i].teken()) {
+    for (int i = 0; i < n; ++i) if (p[i].sign()) {
         const auto d = n-i;
         e = std::max(e, (Exp(p[i].bits())-b+d)/d);
     }
@@ -346,333 +343,332 @@ Exp grens(const Poly& p) {
 }
 } // namespace
 
-Reeel::Reeel(const Breuk& q)
-    : p_(std::make_shared<Poly>(Rij{-q.t,q.n})), l_(q), h_(q), links_(0) {}
+Real::Real(const Fraction& q)
+    : p_(std::make_shared<Poly>(Row{-q.t,q.n})), l_(q), h_(q), left_(0) {}
 
-std::vector<Reeel> isoleer(const Poly& f) {
-    WK_TIJD(wortels);
-    if (nul(f)) throw std::invalid_argument("nulveelterm heeft oneindig veel wortels");
-    if (!f.graad()) return {};
-    auto p = std::make_shared<const Poly>(kwadraatvrij(f));
-    const int n = p->graad();
-    if (n == 1) return {Reeel(Breuk(-(*p)[0],(*p)[1]))};
-    std::vector<Reeel> uit;
-    uit.reserve(n);
-    const Exp e = grens(*p);
-    struct Vak { Geheel u; Exp k; Rij q; };
-    std::vector<Vak> stapel;
-    Rij pos, neg;
+std::vector<Real> isolate(const Poly& f) {
+    WK_TIME(roots);
+    if (zero(f)) throw std::invalid_argument("the zero polynomial has infinitely many roots");
+    if (!f.degree()) return {};
+    auto p = std::make_shared<const Poly>(squarefree(f));
+    const int n = p->degree();
+    if (n == 1) return {Real(Fraction(-(*p)[0],(*p)[1]))};
+    std::vector<Real> out;
+    out.reserve(n);
+    const Exp e = bound(*p);
+    struct Cell { BigInt u; Exp k; Row q; };
+    std::vector<Cell> stack;
+    Row pos, neg;
     for (int i = 0; i <= n; ++i) {
-        pos.push_back((*p)[i].schuif(e*i));
+        pos.push_back((*p)[i].shift(e*i));
         neg.push_back((i & 1) ? -pos.back() : pos.back());
     }
     std::reverse(pos.begin(),pos.end());
-    plus_een(pos);
+    plus_one(pos);
     std::reverse(pos.begin(),pos.end());
     std::reverse(neg.begin(),neg.end());
-    plus_een(neg);
-    stapel.push_back({0,-e,std::move(pos)});
-    if (!(*p)[0].teken()) stapel.push_back({0,0,{}});
-    stapel.push_back({-1,-e,std::move(neg)});
-    while (!stapel.empty()) {
-        auto v = std::move(stapel.back());
-        stapel.pop_back();
+    plus_one(neg);
+    stack.push_back({0,-e,std::move(pos)});
+    if (!(*p)[0].sign()) stack.push_back({0,0,{}});
+    stack.push_back({-1,-e,std::move(neg)});
+    while (!stack.empty()) {
+        auto v = std::move(stack.back());
+        stack.pop_back();
         if (v.q.empty()) {
-            uit.emplace_back(roosterpunt(v.u,v.k));
+            out.emplace_back(grid_point(v.u,v.k));
             continue;
         }
-        const int aantal = wissels(v.q);
-        if (!aantal) continue;
-        if (aantal == 1 && v.q.front().teken() && v.q.back().teken()) {
-            uit.push_back(Reeel(p,roosterpunt(v.u,v.k),roosterpunt(v.u+1,v.k),
-                                 v.q.front().teken()));
+        const int count = swaps(v.q);
+        if (!count) continue;
+        if (count == 1 && v.q.front().sign() && v.q.back().sign()) {
+            out.push_back(Real(p,grid_point(v.u,v.k),grid_point(v.u+1,v.k),
+                                 v.q.front().sign()));
             continue;
         }
-        auto rechts = v.q;
-        rechterhelft(rechts);
-        const bool midden = !rechts.front().teken();
+        auto right = v.q;
+        right_half(right);
+        const bool middle = !right.front().sign();
         std::reverse(v.q.begin(),v.q.end());
-        rechterhelft(v.q);
+        right_half(v.q);
         std::reverse(v.q.begin(),v.q.end());
         v.u += v.u;
         ++v.k;
-        stapel.push_back({v.u+1,v.k,std::move(rechts)});
-        if (midden) stapel.push_back({v.u+1,v.k,{}});
-        stapel.push_back(std::move(v));
+        stack.push_back({v.u+1,v.k,std::move(right)});
+        if (middle) stack.push_back({v.u+1,v.k,{}});
+        stack.push_back(std::move(v));
     }
-    return uit;
+    return out;
 }
 
-void Reeel::verfijn() const {
-    if (!links_) return;
-    venster_bekend_=false;
-    auto r = Rooster(*this);
+void Real::refine() const {
+    if (!left_) return;
+    window_known_=false;
+    auto r = Grid(*this);
     auto m = r.u+r.u+1;
-    const auto s = roosterteken(*p_,m,r.k+1);
-    auto b = roosterpunt(m,r.k+1);
+    const auto s = grid_sign(*p_,m,r.k+1);
+    auto b = grid_point(m,r.k+1);
     if (!s) {
-        links_ = 0;
+        left_ = 0;
         l_ = h_ = b;
-    } else if (s == links_) l_ = std::move(b);
+    } else if (s == left_) l_ = std::move(b);
     else h_ = std::move(b);
 }
 
-void Reeel::verfijn(int bits) const {
-    if (!links_) return;
-    // In [u,u+1] * 2^-k is een van de twee tellers oneven. Voor
-    // k > 0 heeft de grootste canonieke noemer dus precies k+1 bits.
+void Real::refine(int bits) const {
+    if (!left_) return;
+    // In [u,u+1] * 2^-k one of the two numerators is odd. For k > 0 the largest canonical denominator thus has
+    // exactly k+1 bits.
     if (bits>0 && std::max(l_.n.bits(),h_.n.bits())>std::size_t(bits)) return;
-    auto r = Rooster(*this);
+    auto r = Grid(*this);
     if (r.k >= bits) return;
-    venster_bekend_=false;
-    // Kwadratische intervalverfijning (QIR). De secant schat een deelvak
-    // van breedte 2^-stap. Alleen een exact bewezen tekenwisseling telt.
-    Exp stap = 2;
-    Geheel a, b;
-    bool bekend = false;
+    window_known_=false;
+    // Quadratic interval refinement (QIR). The secant estimates a subcell of width 2^-step. Only an exactly
+    // proven sign change counts.
+    Exp step = 2;
+    BigInt a, b;
+    bool known = false;
     while (r.k < bits) {
-        stap = std::min(stap, bits-r.k);
-        auto links = r.u.schuif(stap);
-        Geheel i;
-        if (stap > 1) {
-            if (!bekend) {
-                a = waarde(*p_,r.u,r.k);
-                b = waarde(*p_,r.u+1,r.k);
-                bekend = true;
+        step = std::min(step, bits-r.k);
+        auto left = r.u.shift(step);
+        BigInt i;
+        if (step > 1) {
+            if (!known) {
+                a = value(*p_,r.u,r.k);
+                b = value(*p_,r.u+1,r.k);
+                known = true;
             }
-            i = a.schuif(stap)/(a-b);
+            i = a.shift(step)/(a-b);
         }
-        auto t = links+i;
-        const auto k = r.k+stap;
-        Geheel eerste,tweede;
-        const auto s = i.teken() ? roosterteken(*p_,t,k,&eerste) : links_;
+        auto t = left+i;
+        const auto k = r.k+step;
+        BigInt first,second;
+        const auto s = i.sign() ? grid_sign(*p_,t,k,&first) : left_;
         if (!s) {
-            l_ = h_ = roosterpunt(t,k);
-            links_ = 0;
+            l_ = h_ = grid_point(t,k);
+            left_ = 0;
             return;
         }
-        const auto andere = s == links_ ? t+1 : t-1;
-        const auto teken2 = roosterteken(*p_,andere,k,&tweede);
-        if (!teken2) {
-            l_ = h_ = roosterpunt(andere,k);
-            links_ = 0;
+        const auto other = s == left_ ? t+1 : t-1;
+        const auto sign2 = grid_sign(*p_,other,k,&second);
+        if (!sign2) {
+            l_ = h_ = grid_point(other,k);
+            left_ = 0;
             return;
         }
-        if (stap == 1 || teken2 != s) {
-            if (stap == 1) r.u = teken2 == links_ ? andere : t;
-            else r.u = s == links_ ? t : andere;
+        if (step == 1 || sign2 != s) {
+            if (step == 1) r.u = sign2 == left_ ? other : t;
+            else r.u = s == left_ ? t : other;
             r.k = k;
-            // Beide nieuwe grenzen hebben dezelfde positieve schaal
-            // 2^(graad*max(k,0)). De secant vraagt precies deze waarden.
-            // Een echte nul is hierboven al afgehandeld.
-            bekend = k<bits && eerste.teken() && tweede.teken();
-            if (bekend) {
-                a=std::move(s==links_ ? eerste : tweede);
-                b=std::move(s==links_ ? tweede : eerste);
+            // Both new bounds have the same positive scale 2^(degree*max(k,0)). The secant needs exactly these
+            // values. A true zero was already handled above.
+            known = k<bits && first.sign() && second.sign();
+            if (known) {
+                a=std::move(s==left_ ? first : second);
+                b=std::move(s==left_ ? second : first);
             }
-            stap *= 2;
+            step *= 2;
         } else {
-            stap /= 2;
+            step /= 2;
         }
     }
-    l_ = roosterpunt(r.u,r.k);
-    h_ = roosterpunt(r.u+1,r.k);
+    l_ = grid_point(r.u,r.k);
+    h_ = grid_point(r.u+1,r.k);
 }
 
-int teken(const Poly& p, const Breuk& q) {
-    if (p.graad() <= 0 || !q.teken()) return p[0].teken();
+int sign(const Poly& p, const Fraction& q) {
+    if (p.degree() <= 0 || !q.sign()) return p[0].sign();
     const auto k = q.n.bits() - 1;
-    if (!vergelijk(q.n,Geheel(1).schuif(k))) return roosterteken(p,q.t,Exp(k));
-    if (auto z=horner::teken(p,horner::punt(q)).teken) return z;
-    auto y = p[p.graad()], d = q.n;
-    for (int i = p.graad()-1; i >= 0; --i) {
+    if (!compare(q.n,BigInt(1).shift(k))) return grid_sign(p,q.t,Exp(k));
+    if (auto z=horner::sign(p,horner::point(q)).sign) return z;
+    auto y = p[p.degree()], d = q.n;
+    for (int i = p.degree()-1; i >= 0; --i) {
         y = y*q.t + p[i]*d;
         if (i) d = d*q.n;
     }
-    return y.teken();
+    return y.sign();
 }
 
 namespace {
-// Horner op de gehele uiteinden, telkens met dezelfde noemer.
-int intervalteken(const Poly& p, const Reeel& x) {
-    const auto& l = x.laag();
-    const auto& h = x.hoog();
-    // Test de hele isolatie rond de benadering van de linkergrens.
-    // Het teken in alleen het midden zou hier niet volstaan.
-    auto links=horner::punt(l),rechts=horner::punt(h);
-    links.e=(std::abs(rechts.h-links.h)+(links.e+rechts.e))*(1+0x1p-49);
-    if (auto z=horner::teken(p,links).teken) return z;
+// Horner at the integer ends, always with the same denominator.
+int interval_sign(const Poly& p, const Real& x) {
+    const auto& l = x.low();
+    const auto& h = x.high();
+    // Test the whole isolation around the approximation of the left bound. The sign at the middle alone would
+    // not suffice here.
+    auto left=horner::point(l),right=horner::point(h);
+    left.e=(std::abs(right.h-left.h)+(left.e+right.e))*(1+0x1p-49);
+    if (auto z=horner::sign(p,left).sign) return z;
     const auto k = std::max(l.n.bits(),h.n.bits()) - 1;
-    auto u = l.t.schuif(k+1-l.n.bits()), v = h.t.schuif(k+1-h.n.bits());
-    auto a = p[p.graad()], b = a;
-    for (int i = p.graad()-1; i >= 0; --i) {
-        // Het vak ligt aan één kant van nul. Bij negatieve parameters
-        // wisselen de onderste en bovenste vermenigvuldigingsfactor.
-        if (u.teken() < 0) std::swap(a,b);
-        auto aa = a*(a.teken() < 0 ? v : u);
-        auto bb = b*(b.teken() < 0 ? u : v);
-        auto t = p[i].schuif(k*(p.graad()-i));
+    auto u = l.t.shift(k+1-l.n.bits()), v = h.t.shift(k+1-h.n.bits());
+    auto a = p[p.degree()], b = a;
+    for (int i = p.degree()-1; i >= 0; --i) {
+        // The cell lies on one side of zero. For negative parameters the lower and upper multiplication factors
+        // swap.
+        if (u.sign() < 0) std::swap(a,b);
+        auto aa = a*(a.sign() < 0 ? v : u);
+        auto bb = b*(b.sign() < 0 ? u : v);
+        auto t = p[i].shift(k*(p.degree()-i));
         a = aa+t;
         b = bb+t;
     }
-    return a.teken() > 0 ? 1 : b.teken() < 0 ? -1 : 0;
+    return a.sign() > 0 ? 1 : b.sign() < 0 ? -1 : 0;
 }
 
-void smaller(const Reeel& x) {
-    if (x.exact_rationaal()) return;
-    const auto k = Rooster(x).k;
-    x.verfijn(int(std::max<Exp>(8,k*2)));
+void narrower(const Real& x) {
+    if (x.exact_rational()) return;
+    const auto k = Grid(x).k;
+    x.refine(int(std::max<Exp>(8,k*2)));
 }
 } // namespace
 
-int teken(const Poly& p, const Reeel& x) {
-    if (p.graad() <= 0) return p[0].teken();
-    if (&p == &x.polynoom()) return 0;
-    bool getest = false;
-    while (!x.exact_rationaal()) {
-        if (const int s = intervalteken(p,x)) return s;
-        if (!getest) {
-            if (delen(p,x.polynoom(),nullptr)) return 0;
-            // De ggd deelt een kwadraatvrije veelterm met precies één
-            // wortel in het gesloten interval. Een tekenwissel bewijst nul.
-            const auto g = ggd(p,x.polynoom());
-            if (g.graad() && teken(g,x.laag()) != teken(g,x.hoog())) return 0;
-            getest = true;
+int sign(const Poly& p, const Real& x) {
+    if (p.degree() <= 0) return p[0].sign();
+    if (&p == &x.poly()) return 0;
+    bool tested = false;
+    while (!x.exact_rational()) {
+        if (const int s = interval_sign(p,x)) return s;
+        if (!tested) {
+            if (parts(p,x.poly(),nullptr)) return 0;
+            // The gcd divides a square-free polynomial with exactly one root in the closed interval. A sign
+            // change proves zero.
+            const auto g = gcd(p,x.poly());
+            if (g.degree() && sign(g,x.low()) != sign(g,x.high())) return 0;
+            tested = true;
         }
-        smaller(x);
+        narrower(x);
     }
-    return teken(p,x.laag());
+    return sign(p,x.low());
 }
 
-int vergelijk(const Reeel& a, const Reeel& b) {
+int compare(const Real& a, const Real& b) {
     if (&a == &b) return 0;
-    bool getest = false;
+    bool tested = false;
     for (;;) {
-        if (a.exact_rationaal() && b.exact_rationaal()) return vergelijk(a.laag(),b.laag());
-        if (vergelijk(a.hoog(),b.laag()) <= 0) return -1;
-        if (vergelijk(b.hoog(),a.laag()) <= 0) return 1;
-        // Kopieën van dezelfde isolatie kunnen hoogstens voor dezelfde
-        // wortel overlappen. Verfijning kan die intervallen enkel verkleinen.
-        if (&a.polynoom() == &b.polynoom()) return 0;
-        if (a.exact_rationaal()) return -teken(Poly(Rij{-a.laag().t,a.laag().n}),b);
-        if (b.exact_rationaal()) return teken(Poly(Rij{-b.laag().t,b.laag().n}),a);
-        if (!getest) {
-            const auto g = ggd(a.polynoom(),b.polynoom());
-            if (g.graad()) {
-                const auto& l = vergelijk(a.laag(),b.laag()) >= 0 ? a.laag() : b.laag();
-                const auto& h = vergelijk(a.hoog(),b.hoog()) <= 0 ? a.hoog() : b.hoog();
-                if (teken(g,l) != teken(g,h)) return 0;
+        if (a.exact_rational() && b.exact_rational()) return compare(a.low(),b.low());
+        if (compare(a.high(),b.low()) <= 0) return -1;
+        if (compare(b.high(),a.low()) <= 0) return 1;
+        // Copies of the same isolation can overlap only for the same root. Refinement can only shrink those
+        // intervals.
+        if (&a.poly() == &b.poly()) return 0;
+        if (a.exact_rational()) return -sign(Poly(Row{-a.low().t,a.low().n}),b);
+        if (b.exact_rational()) return sign(Poly(Row{-b.low().t,b.low().n}),a);
+        if (!tested) {
+            const auto g = gcd(a.poly(),b.poly());
+            if (g.degree()) {
+                const auto& l = compare(a.low(),b.low()) >= 0 ? a.low() : b.low();
+                const auto& h = compare(a.high(),b.high()) <= 0 ? a.high() : b.high();
+                if (sign(g,l) != sign(g,h)) return 0;
             }
-            getest = true;
+            tested = true;
         }
-        smaller(a);
-        smaller(b);
+        narrower(a);
+        narrower(b);
     }
 }
 
 namespace {
-enum class Bewerking { plus, min, maal, deel };
+enum class Operation { plus, min, mul, part };
 
-Breuk pas_toe(Bewerking op, const Breuk& a, const Breuk& b) {
+Fraction apply_map(Operation op, const Fraction& a, const Fraction& b) {
     switch (op) {
-    case Bewerking::plus: return a+b;
-    case Bewerking::min: return a-b;
-    case Bewerking::maal: return a*b;
-    case Bewerking::deel: return a/b;
+    case Operation::plus: return a+b;
+    case Operation::min: return a-b;
+    case Operation::mul: return a*b;
+    case Operation::part: return a/b;
     }
-    throw std::logic_error("onbekende bewerking");
+    throw std::logic_error("unknown operation");
 }
 
-Poly definitie(const Reeel& x) {
-    if (x.exact_rationaal()) return Poly(Rij{-x.laag().t,x.laag().n});
-    return x.polynoom();
+Poly definition(const Real& x) {
+    if (x.exact_rational()) return Poly(Row{-x.low().t,x.low().n});
+    return x.poly();
 }
 
-// Laat y=b en x de uitkomst zijn. Na substitutie van a wordt zijn
-// definitie achtereenvolgens A(x-y), A(x+y), y^m A(x/y) of A(x*y).
-Poly elimineer(Bewerking op, const Poly& a, const Poly& b) {
-    const int m = a.graad();
+// Let y=b and x the result. After substituting a, its definition is A(x-y), A(x+y), y^m A(x/y) or A(x*y),
+// respectively.
+Poly eliminate(Operation op, const Poly& a, const Poly& b) {
+    const int m = a.degree();
     std::vector<Poly> f, g;
-    for (const auto& c : b.termen()) g.emplace_back(c);
-    if (op == Bewerking::plus || op == Bewerking::min) {
+    for (const auto& c : b.terms()) g.emplace_back(c);
+    if (op == Operation::plus || op == Operation::min) {
         const Poly x = Poly::x();
         f.emplace_back(a[m]);
         for (int i = m-1; i >= 0; --i) {
             f.emplace_back();
             for (int j = m-i; j > 0; --j)
-                f[j] = f[j]*x + (op == Bewerking::plus ? -f[j-1] : f[j-1]);
+                f[j] = f[j]*x + (op == Operation::plus ? -f[j-1] : f[j-1]);
             f[0] = f[0]*x + a[i];
         }
     } else {
         f.resize(m+1);
         for (int i = 0; i <= m; ++i) {
-            Rij r(i+1);
+            Row r(i+1);
             r.back() = a[i];
-            f[op == Bewerking::maal ? m-i : i] = Poly(std::move(r));
+            f[op == Operation::mul ? m-i : i] = Poly(std::move(r));
         }
-        // y=0 kan een nevenwortel van b zijn. Deze factor mag bij deling
-        // nooit bijdragen en zou bij A(0)=0 de resultant identiek nul maken.
-        if (op == Bewerking::deel && !b[0].teken()) g.erase(g.begin());
+        // y=0 can be a side root of b. In a division this factor must never contribute; with A(0)=0 it would
+        // make the resultant identically zero.
+        if (op == Operation::part && !b[0].sign()) g.erase(g.begin());
     }
     return resultant(std::move(f),std::move(g));
 }
 
-Reeel reken(Bewerking op, const Reeel& a, const Reeel& b) {
-    if (op == Bewerking::deel) {
-        if (!teken(Poly::x(),b)) throw std::domain_error("deling door nul");
-        while (b.laag().teken()*b.hoog().teken() <= 0) smaller(b);
+Real calc(Operation op, const Real& a, const Real& b) {
+    if (op == Operation::part) {
+        if (!sign(Poly::x(),b)) throw std::domain_error("division by zero");
+        while (b.low().sign()*b.high().sign() <= 0) narrower(b);
     }
-    if (a.exact_rationaal() && b.exact_rationaal())
-        return Reeel(pas_toe(op,a.laag(),b.laag()));
-    if (op == Bewerking::min && &a == &b) return 0;
-    if (op == Bewerking::deel && &a == &b) return 1;
-    auto kandidaten = isoleer(elimineer(op,definitie(a),definitie(b)));
-    while (kandidaten.size() > 1) {
-        Breuk l = pas_toe(op,a.laag(),b.laag()), h = l;
-        for (auto u : {&a.laag(),&a.hoog()}) for (auto v : {&b.laag(),&b.hoog()}) {
-            auto t = pas_toe(op,*u,*v);
-            if (vergelijk(t,l) < 0) l = t;
-            if (vergelijk(t,h) > 0) h = t;
+    if (a.exact_rational() && b.exact_rational())
+        return Real(apply_map(op,a.low(),b.low()));
+    if (op == Operation::min && &a == &b) return 0;
+    if (op == Operation::part && &a == &b) return 1;
+    auto candidates = isolate(eliminate(op,definition(a),definition(b)));
+    while (candidates.size() > 1) {
+        Fraction l = apply_map(op,a.low(),b.low()), h = l;
+        for (auto u : {&a.low(),&a.high()}) for (auto v : {&b.low(),&b.high()}) {
+            auto t = apply_map(op,*u,*v);
+            if (compare(t,l) < 0) l = t;
+            if (compare(t,h) > 0) h = t;
         }
-        auto weg = [&](const Reeel& t) {
-            return vergelijk(t.hoog(),l) < 0 || vergelijk(t.laag(),h) > 0;
+        auto away = [&](const Real& t) {
+            return compare(t.high(),l) < 0 || compare(t.low(),h) > 0;
         };
-        kandidaten.erase(std::remove_if(kandidaten.begin(),kandidaten.end(),weg),kandidaten.end());
-        if (kandidaten.size() > 1) {
-            smaller(a);
-            smaller(b);
-            for (auto& t : kandidaten) smaller(t);
+        candidates.erase(std::remove_if(candidates.begin(),candidates.end(),away),candidates.end());
+        if (candidates.size() > 1) {
+            narrower(a);
+            narrower(b);
+            for (auto& t : candidates) narrower(t);
         }
     }
-    if (kandidaten.empty()) throw std::logic_error("geen wortel bij algebraische bewerking");
-    return std::move(kandidaten.front());
+    if (candidates.empty()) throw std::logic_error("no root for the algebraic operation");
+    return std::move(candidates.front());
 }
 } // namespace
 
-Reeel operator+(const Reeel& a, const Reeel& b) { return reken(Bewerking::plus,a,b); }
-Reeel operator-(const Reeel& a, const Reeel& b) { return reken(Bewerking::min,a,b); }
-Reeel operator-(const Reeel& a) { return Reeel(0)-a; }
-Reeel operator*(const Reeel& a, const Reeel& b) { return reken(Bewerking::maal,a,b); }
-Reeel operator/(const Reeel& a, const Reeel& b) { return reken(Bewerking::deel,a,b); }
+Real operator+(const Real& a, const Real& b) { return calc(Operation::plus,a,b); }
+Real operator-(const Real& a, const Real& b) { return calc(Operation::min,a,b); }
+Real operator-(const Real& a) { return Real(0)-a; }
+Real operator*(const Real& a, const Real& b) { return calc(Operation::mul,a,b); }
+Real operator/(const Real& a, const Real& b) { return calc(Operation::part,a,b); }
 
-Reeel vierkantswortel(const Reeel& a) {
+Real square_root(const Real& a) {
     const auto x = Poly::x();
-    const auto s = teken(x,a);
-    if (s < 0) throw std::domain_error("negatief worteltal");
+    const auto s = sign(x,a);
+    if (s < 0) throw std::domain_error("negative radicand");
     if (!s) return 0;
-    if (a.exact_rationaal()) {
-        auto t = a.laag().t.wortel_vloer(), n = a.laag().n.wortel_vloer();
-        if (!vergelijk(t*t,a.laag().t) && !vergelijk(n*n,a.laag().n))
-            return Reeel(Breuk(t,n));
+    if (a.exact_rational()) {
+        auto t = a.low().t.root_floor(), n = a.low().n.root_floor();
+        if (!compare(t*t,a.low().t) && !compare(n*n,a.low().n))
+            return Real(Fraction(t,n));
     }
-    auto p = definitie(a);
-    Rij c(2*p.graad()+1);
-    for (int i = 0; i <= p.graad(); ++i) c[2*i] = p[i];
-    auto l = x*x*a.laag().n-a.laag().t;
-    auto h = x*x*a.hoog().n-a.hoog().t;
-    for (auto& w : isoleer(Poly(std::move(c))))
-        if (teken(x,w) > 0 && teken(l,w) >= 0 && teken(h,w) <= 0) return w;
-    throw std::logic_error("geen positieve vierkantswortel");
+    auto p = definition(a);
+    Row c(2*p.degree()+1);
+    for (int i = 0; i <= p.degree(); ++i) c[2*i] = p[i];
+    auto l = x*x*a.low().n-a.low().t;
+    auto h = x*x*a.high().n-a.high().t;
+    for (auto& w : isolate(Poly(std::move(c))))
+        if (sign(x,w) > 0 && sign(l,w) >= 0 && sign(h,w) <= 0) return w;
+    throw std::logic_error("no positive square root");
 }
 
 } // namespace algebra

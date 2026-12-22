@@ -1,0 +1,64 @@
+#pragma once
+// Internals of the API: the state of a solid and the bridge to the kernel's routes.
+#include "concrete.h"
+#include "../src/core/types.h"
+#include "../src/nurbs/nurbs.h"
+#include <optional>
+
+namespace wkern::feat { struct Model; }
+
+namespace concrete {
+
+// One operation of the recipe for the exact kernel (same language as the brep-bench recipes).
+struct ExactOp {
+    std::string kind; // basis, min, plus, snij, afschuin, afrond, schil, offset
+    std::string shape;  // JSON of the shape for basis/min/plus/snij
+    std::vector<std::array<P,2>> edges; // afschuin/afrond: envelope per edge
+    std::vector<P> face_points;           // schil: a point inside every open face
+    double size=0;                       // distance, radius, thickness
+    std::string json() const;
+};
+
+struct State {
+    // Recipe for the exact kernel; empty for a free form (only the shell below).
+    std::vector<ExactOp> ops;
+    // Result of the exact kernel (one of the two) ...
+    std::shared_ptr<const wkern::BRep> brep;
+    std::shared_ptr<const wkern::feat::Model> model;
+    // ... and the general B-rep with NURBS faces: at once for a free form, otherwise on first demand (mesh,
+    // edges, faces, an operation outside the exact kernel).
+    mutable std::shared_ptr<const wkern::nurbs::Solid> shell;
+    bool open=false; // open sheet solid (shell only): edges with a single face, no volume
+    mutable std::shared_ptr<const Mass> mass;
+    mutable std::shared_ptr<const Display> display; // last requested, with its chord
+    mutable double chord=0;
+    // A rotated solid also remembers the solid before the rotation and the rotations themselves, symbolically
+    // (point, axis and angle as given, on their grid). Two solids with exactly the same rotations are combined
+    // in their own frame and the result is rotated afterwards: touching and coincidence are then decided on the
+    // unrotated sizes (whole mm stay whole mm), not on the coordinates rounded after cos and sin.
+    struct Rotation { P point,axis; double degrees=0; };
+    std::shared_ptr<const State> local;
+    std::vector<Rotation> rotations;
+};
+
+const wkern::nurbs::Solid& shell_of(const State&);
+
+// A recipe (the operations as JSON, without the brackets of the list) through the exact kernel, as Model builds
+// it (model.cpp). empty: the kernel proved that the result has no volume (touching does not count); the state
+// is then empty. A refusal throws, with the reason.
+struct RecipeOutcome { std::shared_ptr<State> state; bool empty=false; };
+RecipeOutcome build_ops(const std::string& ops);
+
+// Mesh for the viewport (api/concrete_mesh.cpp).
+Display remesh(const wkern::nurbs::Solid&,double chord);
+// Points along an edge within the chord (both ends included).
+std::vector<wkern::nurbs::P> sample_mesh(const wkern::nurbs::Curve&,double chord);
+
+// The kernel's reasons that code tests for.
+inline bool is_empty_solid(const std::string& reason) { return reason=="empty solid"; }
+inline bool mentions(const std::string& reason,std::initializer_list<const char*> texts) {
+    for (const char* t:texts) if (reason.find(t)!=std::string::npos) return true;
+    return false;
+}
+
+} // namespace concrete

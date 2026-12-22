@@ -1,26 +1,25 @@
 #pragma once
-// Model: een bewerkbaar 3D-model als bouwboom (zie native/kern/docs/BEWERKBAAR.md).
+// Model: an editable 3D model as a build tree (see native/kern/docs/API.md).
 //
 //   using namespace concrete;
-//   Model m = Model::lees(tekst);                 // een recept (receptformaat van de kern) met namen
-//   Lichaam l = m.lichaam();                       // rekent wat nodig is
-//   m.zet_variabele("H", 2000);                   // of m.zet_parameter("put", "hoogte", 2000)
-//   m.duw("put/boven", 200);                      // vlak langs zijn normaal: wordt H += 200
-//   m.verwijder("gat1/wand");                     // de opening weg (bewerking gat1 uit de boom)
-//   int id = m.vlak("put/boven");                 // vlak-ID in m.lichaam()
+//   Model m = Model::read(text);                  // a recipe (the kernel's recipe format) with names
+//   Solid s = m.solid();                          // computes what is needed
+//   m.set_variable("H", 2000);                    // or m.set_parameter("put", "hoogte", 2000)
+//   m.push("put/boven", 200);                     // face along its normal: becomes H += 200
+//   m.remove("gat1/wand");                        // the opening gone (operation gat1 out of the tree)
+//   int id = m.face("put/boven");                 // face id in m.solid()
 //
-// Het model IS het recept: een geordende lijst bewerkingen in het receptformaat van de kern
-// (proeven/kern/varianten/BEWERKINGEN.md), met openbare parameters en uitdrukkingen ("=H-150",
-// tools/parameters.h). Daarnaast heeft elke bewerking een naam, en bewerkingen die randen of vlakken
-// kiezen, verwijzen met stabiele namen ("put/boven|put/voor") in plaats van met coördinaten. Bij elke
-// berekening worden die namen opgelost op het lichaam van de vorige stap; het opgeloste recept is een
-// gewoon recept dat de runner ook bouwt (recept()).
+// The model IS the recipe: an ordered list of operations in the kernel's recipe format
+// (proeven/kern/varianten/BEWERKINGEN.md), with public parameters and expressions ("=H-150",
+// src/core/recipe_json.h). In addition every operation has a name, and operations that choose edges or faces
+// refer by stable names ("put/boven|put/voor") instead of coordinates. At every computation those names are
+// resolved on the solid of the previous step; the resolved recipe is an ordinary recipe that the runner builds
+// too (recipe()).
 //
-// Stabiele namen: een vlak heet naar de bewerking en het element dat het maakte ("put/boven",
-// "gat1/wand", "prisma1/zijde3"); een vlak van een rand- of schilbewerking naar de rand of het vlak
-// waaruit het ontstond ("schuin[put/boven|put/voor]"); een ribbe naar haar twee vlakken ("A|B").
-// Een gesplitst vlak krijgt "#1", "#2" ..., een herhaalde ribbe "~1", "~2" .... Verwijzingen zonder
-// achtervoegsel nemen alle delen.
+// Stable names: a face is named after the operation and the element that made it ("put/boven", "gat1/wand",
+// "prisma1/zijde3"); a face of an edge or shell operation after the edge or face it arose from
+// ("schuin[put/boven|put/voor]"); an edge after its two faces ("A|B"). A split face gets "#1", "#2" ..., a
+// repeated edge "~1", "~2" .... References without a suffix take all parts.
 #include "concrete.h"
 
 #include <memory>
@@ -31,117 +30,116 @@
 namespace concrete {
 
 struct ModelParameter {
-    std::string naam;   // "hoogte", "straal", "basis", "afstand", ...
-    std::string soort;  // "getal", "punt", "tekst", "lijst", "keuze"
-    double getal=0;     // ingevulde waarde (getal)
-    P punt;             // ingevulde waarde (punt)
-    std::string tekst;  // zoals opgeslagen: getal, uitdrukking ("=H/2"), as ("x"), JSON
+    std::string name;   // "hoogte", "straal", "basis", "afstand", ...
+    std::string kind;  // "getal", "punt", "tekst", "lijst", "keuze"
+    double number=0;     // filled-in value (number)
+    P point;             // filled-in value (point)
+    std::string text;  // as stored: number, expression ("=H/2"), axis ("x"), JSON
 };
 
-struct ModelBewerking {
-    std::string naam;   // "gat1"
-    std::string soort;  // basis, min, plus, snij, afschuin, afrond, lossing, schil, verdik, offset,
+struct ModelOperation {
+    std::string name;   // "gat1"
+    std::string kind;  // basis, min, plus, snij, afschuin, afrond, lossing, schil, verdik, offset,
                         // verwijder, verplaats, verschuif
-    std::string vorm;   // box, cyl, kegel, bol, torus, omw, prism_x/y/z ("" bij een andere bewerking)
-    bool actief=true;   // false: ["als", voorwaarde, ...] met voorwaarde 0
+    std::string shape;   // box, cyl, kegel, bol, torus, omw, prism_x/y/z ("" for another operation)
+    bool active=true;   // false: ["als", condition, ...] with condition 0
     std::vector<ModelParameter> parameters;
-    std::vector<std::string> verwijzingen;
+    std::vector<std::string> references;
 };
 
-// Waar een vlak vandaan komt, en wat een duw/trek eraan zou veranderen.
-struct Herkomst {
-    std::string vlak;        // stabiele naam
-    std::string bewerking;   // naam van de bewerking die het maakte ("" onbekend)
+// Where a face comes from, and what a push/pull on it would change.
+struct Provenance {
+    std::string face;        // stable name
+    std::string operation;   // name of the operation that made it ("" unknown)
     std::string element;     // "boven", "wand", "zijde3", "[put/boven|put/voor]", ...
-    std::string soort;       // "vorm", "rand", "hoek", "afgeleid", "verplaatst", "onbekend"
-    std::string greep;       // parameter die duw verandert: "H", "gat1.straal", ... ("" = directe bewerking)
-    double waarde=0;         // huidige waarde van die parameter
+    std::string kind;       // "vorm", "rand", "hoek", "afgeleid", "verplaatst", "onbekend"
+    std::string grip;       // parameter that push changes: "H", "gat1.straal", ... ("" = direct operation)
+    double value=0;         // current value of that parameter
 };
 
 class Model {
 public:
     Model();
-    // Een geval {"naam", "parameters", "ops", "boom"}, een bank (eerste geval) of een kale lijst bewerkingen.
-    static Model lees(const std::string& json);
-    // Hetzelfde model met een eigen, lege cache (een gewone kopie deelt de cache): voor modellen die in
-    // verschillende draden tegelijk rekenen (project.h).
-    Model apart() const;
-    std::string json() const;    // het model zelf: uitdrukkingen, namen, verwijzingen
-    std::string recept() const;  // opgelost: vaste getallen en keuzes op coördinaten (runner-klaar)
+    // A case {"naam", "parameters", "ops", "boom"}, a bank (first case) or a bare list of operations.
+    static Model read(const std::string& json);
+    // The same model with its own, empty cache (an ordinary copy shares the cache): for models that compute in
+    // different threads at once (project.h).
+    Model separate() const;
+    std::string json() const;    // the model itself: expressions, names, references
+    std::string recipe() const;  // resolved: fixed numbers and choices by coordinates (runner-ready)
 
-    // Openbare parameters (variabelen in de uitdrukkingen).
-    std::vector<std::pair<std::string,double>> variabelen() const;
-    double variabele(const std::string& naam) const;
-    void zet_variabele(const std::string& naam,double waarde);
+    // Public parameters (variables in the expressions).
+    std::vector<std::pair<std::string,double>> variables() const;
+    double variable(const std::string& name) const;
+    void set_variable(const std::string& name,double value);
 
-    // De boom.
-    // Voeg een bewerking toe (JSON in het receptformaat). Bij een rand- of vlakkeuze mag de keuze leeg zijn
-    // ({"soort": "randen", "lijst": []}): de verwijzingen bepalen haar. Geeft de (unieke) naam terug.
-    std::string voeg_toe(const std::string& bewerking,const std::string& naam={},
-                         const std::vector<std::string>& verwijzingen={});
-    void verwijder_bewerking(const std::string& naam);
-    int aantal_bewerkingen() const;
-    int index(const std::string& naam) const; // -1 als onbekend
-    ModelBewerking bewerking(int i) const;
-    ModelBewerking bewerking(const std::string& naam) const;
-    // Parameter op naam ("hoogte", "basis", "basis.z", "maten.2", "profiel.3", ...). Een parameter die
-    // alleen naar een variabele verwijst ("=H"), verandert de variabele. Bewerking "" = variabele.
-    void zet_parameter(const std::string& bewerking,const std::string& parameter,double waarde);
-    void zet_parameter(const std::string& bewerking,const std::string& parameter,P waarde);
-    void zet_parameter(const std::string& bewerking,const std::string& parameter,const std::string& tekst);
-    void zet_verwijzingen(const std::string& bewerking,const std::vector<std::string>& namen);
+    // The tree. Add an operation (JSON in the recipe format). For an edge or face choice the choice may be
+    // empty ({"soort": "randen", "lijst": []}): the references determine it. Returns the (unique) name.
+    std::string add(const std::string& operation,const std::string& name={},
+                         const std::vector<std::string>& references={});
+    void remove_operation(const std::string& name);
+    int num_operations() const;
+    int index(const std::string& name) const; // -1 when unknown
+    ModelOperation operation(int i) const;
+    ModelOperation operation(const std::string& name) const;
+    // Parameter by name ("hoogte", "basis", "basis.z", "maten.2", "profiel.3", ...). A parameter that only
+    // refers to a variable ("=H") changes the variable. Operation "" = variable.
+    void set_parameter(const std::string& operation,const std::string& parameter,double value);
+    void set_parameter(const std::string& operation,const std::string& parameter,P value);
+    void set_parameter(const std::string& operation,const std::string& parameter,const std::string& text);
+    void set_references(const std::string& operation,const std::vector<std::string>& names);
 
-    // Het resultaat (rekent alleen wat veranderde; gooit Fout met de bewerking bij een weigering).
-    Lichaam lichaam() const;
-    Lichaam lichaam_na(const std::string& bewerking) const;
-    const std::vector<std::string>& vlaknamen() const; // index = vlak-ID in lichaam()
-    const std::vector<std::string>& ribbenamen() const;
-    int vlak(const std::string& naam) const;  // -1 als onbekend; zonder achtervoegsel: het eerste deel
-    int ribbe(const std::string& naam) const;
-    Herkomst herkomst(const std::string& vlak) const;
-    // Namen in het lichaam na een bewerking (voor verwijzingen naar tussenstanden).
-    std::vector<std::string> vlaknamen_na(const std::string& bewerking) const;
-    std::vector<std::string> ribbenamen_na(const std::string& bewerking) const;
+    // The result (computes only what changed; throws Error with the operation on a refusal).
+    Solid solid() const;
+    Solid solid_after(const std::string& operation) const;
+    const std::vector<std::string>& face_names() const; // index = face id in solid()
+    const std::vector<std::string>& edge_names() const;
+    int face(const std::string& name) const;  // -1 when unknown; without a suffix: the first part
+    int edge(const std::string& name) const;
+    Provenance provenance(const std::string& face) const;
+    // Names in the solid after an operation (for references to intermediate states).
+    std::vector<std::string> face_names_after(const std::string& operation) const;
+    std::vector<std::string> edge_names_after(const std::string& operation) const;
 
-    // Rechtstreekse bewerkingen op het resultaat (vlaknamen van lichaam()). Komt het vlak uit een bewerking
-    // van de boom, dan wordt het een wijziging van haar parameter; anders komt er een bewerking achteraan.
-    void duw(const std::string& vlak,double afstand);  // langs de buitennormaal; cilinder en bol: straal
-    void verplaats(const std::string& vlak,P verschuiving);
-    void draai(const std::string& vlak,P punt,P as,double graden);
-    void verwijder(const std::string& vlak);            // met heling
-    void zet_straal(const std::string& vlak,double straal);
-    // Een maat intikken: de parameter van herkomst(vlak).greep krijgt deze waarde; zonder greep een duw.
-    void zet_maat(const std::string& vlak,double waarde);
-    std::string melding() const; // wat de laatste bewerking deed
+    // Direct operations on the result (face names of solid()). If the face comes from an operation of the tree,
+    // it becomes a change of its parameter; otherwise an operation is appended.
+    void push(const std::string& face,double distance);  // along the outward normal; cylinder and sphere: radius
+    void displace(const std::string& face,P translation);
+    void rotate(const std::string& face,P point,P axis,double degrees);
+    void remove(const std::string& face);            // with healing
+    void set_radius(const std::string& face,double radius);
+    // Typing a size: the parameter of provenance(face).grip gets this value; without a grip a push.
+    void set_size(const std::string& face,double value);
+    std::string message() const; // what the last operation did
 
-    // ms_bouw: de exacte kern; ms_schil: omzetting naar de algemene B-rep; ms_net: net; ms_namen: benoemen.
-    struct Meting { double ms=0; int gebouwd=0,hergebruikt=0,benoemd=0; double ms_bouw=0,ms_schil=0,ms_net=0,ms_namen=0; };
-    Meting meting() const; // van de laatste berekening
+    // ms_build: the exact kernel; ms_shell: conversion to the general B-rep; ms_mesh: mesh; ms_names: naming.
+    struct Measurement { double ms=0; int built=0,reused=0,named=0; double ms_build=0,ms_shell=0,ms_mesh=0,ms_names=0; };
+    Measurement measurement() const; // of the last computation
 
-    // ---- Scripten: de Python-module concrete (namen van build123d) en KernModel in GDScript bouwen hierop.
-    static Model nieuw(const std::string& naam);
-    // Een openbare parameter met standaardwaarde en bereik: de bewerkbare maten en grepen in Godot.
-    void parameter(const std::string& naam,double waarde,double min=-1e300,double max=1e300);
-    std::pair<double,double> bereik(const std::string& naam) const;
-    // Vlakken en ribben van lichaam() met hun meetkunde (index = ID), voor kiezers als sort_by en group_by.
-    struct VlakInfo {
-        std::string naam;
-        VlakSoort soort=VlakSoort::vlak;
-        P midden,normaal,punt; // zwaartepunt (op een vlak vlak exact in de normaalrichting), normaal in punt
-        double oppervlakte=0;
+    // ---- Scripting: the Python module concrete (build123d names) and KernelModel in GDScript build on this.
+    static Model created(const std::string& name);
+    // A public parameter with default value and range: the editable sizes and handles in Godot.
+    void parameter(const std::string& name,double value,double min=-1e300,double max=1e300);
+    std::pair<double,double> range(const std::string& name) const;
+    // Faces and edges of solid() with their geometry (index = id), for selectors like sort_by and group_by.
+    struct FaceInfo {
+        std::string name;
+        FaceKind kind=FaceKind::plane;
+        P middle,normal,point; // centroid (exact in the normal direction on a planar face), normal at point
+        double total_area=0;
     };
-    struct RibbeInfo {
-        std::string naam,soort; // "lijn", "cirkel" of "kromme"
-        P begin,eind,midden;    // midden: zwaartepunt van de ribbe
-        double lengte=0,straal=0;
+    struct EdgeInfo {
+        std::string name,kind; // "lijn", "cirkel" of "kromme"
+        P begin,end,middle;    // middle: centroid of the edge
+        double length=0,radius=0;
     };
-    std::vector<VlakInfo> vlakken_info() const;
-    std::vector<RibbeInfo> ribben_info() const;
+    std::vector<FaceInfo> faces_info() const;
+    std::vector<EdgeInfo> edges_info() const;
 
-    struct Binnen;
+    struct Inner;
 private:
-    std::shared_ptr<Binnen> b_;
-    Binnen& eigen();
+    std::shared_ptr<Inner> b_;
+    Inner& own();
 };
 
 } // namespace concrete

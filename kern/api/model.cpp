@@ -1,25 +1,25 @@
-// Model: bouwboom met stabiele namen en rechtstreekse bewerkingen (zie model.h en docs/BEWERKBAAR.md).
+// Model: build tree with stable names and direct operations (see model.h and docs/API.md).
 //
-// Opbouw:
-//   - Gegevens: de bewerkingen in het receptformaat (wkern::parameters::W), elk met een naam en
-//     verwijzingen; de openbare parameters (variabelen van de uitdrukkingen).
-//   - Berekening: per stap wordt de bewerking ingevuld (uitdrukkingen), worden de verwijzingen opgelost op
-//     het lichaam van de vorige stap, en vormt het opgeloste recept tot en met die stap de sleutel van een
-//     cache. Een stap met dezelfde sleutel als een vorige berekening wordt hergebruikt; alleen vanaf de
-//     eerste gewijzigde bewerking wordt opnieuw gebouwd. Een lichaam wordt alleen gebouwd waar het nodig
-//     is: voor een verwijzing van de volgende stap, het eindresultaat of een vraag naar een tussenstand.
-//   - Namen: elke vorm-bewerking legt dragers vast (vlak, cilinder, kegel, bol, torus met naam en zin).
-//     Een vlak van het resultaat dat op een drager ligt (randen en binnenpunt, met dezelfde buitenzin),
-//     krijgt diens naam. De overige vlakken komen uit rand- en schilbewerkingen: hun naam volgt uit de
-//     buren (de twee vlakken van de afgeronde ribbe) of uit een verschoven drager. Zie BEWERKBAAR.md.
+// Structure:
+//   - Data: the operations in the recipe format (wkern::parameters::W), each with a name and
+//     references; the public parameters (variables of the expressions).
+//   - Computation: per step the operation is filled in (expressions), the references are resolved on the
+//     solid of the previous step, and the resolved recipe up to and including that step is the key of a
+//     cache. A step with the same key as in an earlier computation is reused; only from the first changed
+//     operation on is it rebuilt. A solid is built only where needed: for a reference of the next step,
+//     the final result or a query about an intermediate state.
+//   - Names: every shape operation records surfaces (plane, cylinder, cone, sphere, torus, with name and
+//     sense). A face of the result that lies on such a surface (edges and interior point, same outward
+//     sense) gets its name. The other faces come from edge and shell operations: their name follows from
+//     their neighbors (the two faces of the filleted edge) or from an offset surface.
 #include "model.h"
-#include "concrete_intern.h"
-#include "../src/invoertoets.h"
-#include "../src/model9.h"
-#include "../src/veeg10.h"
-#include "../src/wis.h"
-#include "../tools/invoer.h"
-#include "../tools/parameters.h"
+#include "concrete_internal.h"
+#include "../src/route/input_check.h"
+#include "../src/features/feature_model.h"
+#include "../src/features/profile_sweep.h"
+#include "../src/core/libm.h"
+#include "../src/route/recipe.h"
+#include "../src/core/recipe_json.h"
 #include <algorithm>
 #include <cctype>
 #include <charconv>
@@ -33,348 +33,349 @@ namespace concrete {
 namespace {
 namespace N=wkern::nurbs;
 namespace prm=wkern::parameters;
-using NP=wkern::vrij11::P;
+using NP=wkern::free11::P;
 using W=prm::W;
-using wkern::vrij11::dot;
-using wkern::vrij11::kruis;
-using wkern::vrij11::norm;
+using wkern::free11::dot;
+using wkern::free11::cross;
+using wkern::free11::norm;
 
-void eis(bool ok,const std::string& reden) { if (!ok) throw Fout(reden); }
+void require(bool ok,const std::string& reason) { if (!ok) throw Error(reason); }
 
 // ---------------------------------------------------------------- JSON
-W lees_w(const std::string& t) {
-    prm::Lezer l{t};
-    W w=l.waarde();
+W read_w(const std::string& t) {
+    prm::Reader l{t};
+    W w=l.value();
     return w;
 }
-std::string tekst(const W& w) {
+std::string text(const W& w) {
     std::string u;
-    prm::schrijf(w,u);
+    prm::write(w,u);
     return u;
 }
-std::string getal(double x) {
-    eis(std::isfinite(x),"maat is geen eindig getal");
+std::string number(double x) {
+    require(std::isfinite(x),"size is not a finite number");
     if (x==0) return "0";
     char b[40];
     auto r=std::to_chars(b,b+sizeof b,x);
     return std::string(b,r.ptr);
 }
-W w_getal(double x) { W w; w.soort='#'; w.s=getal(x); return w; }
-W w_tekst(const std::string& s) { W w; w.soort='"'; w.s=s; return w; }
-W w_lijst() { W w; w.soort='['; return w; }
-W w_punt(NP p) { W w=w_lijst(); w.a={w_getal(p.x),w_getal(p.y),w_getal(p.z)}; return w; }
+W w_number(double x) { W w; w.kind='#'; w.s=number(x); return w; }
+W w_text(const std::string& s) { W w; w.kind='"'; w.s=s; return w; }
+W w_list() { W w; w.kind='['; return w; }
+W w_point(NP p) { W w=w_list(); w.a={w_number(p.x),w_number(p.y),w_number(p.z)}; return w; }
 double num(const W& w) {
-    eis(w.soort=='#',"getal verwacht, gevonden: "+tekst(w));
+    require(w.kind=='#',"number expected, found: "+text(w));
     double x=0;
     auto r=std::from_chars(w.s.data(),w.s.data()+w.s.size(),x);
-    eis(r.ec==std::errc(),"onleesbaar getal "+w.s);
+    require(r.ec==std::errc(),"unreadable number "+w.s);
     return x;
 }
-NP punt3(const W& w) {
-    eis(w.soort=='[' && w.a.size()==3,"punt verwacht, gevonden: "+tekst(w));
+NP point3(const W& w) {
+    require(w.kind=='[' && w.a.size()==3,"point expected, found: "+text(w));
     return {num(w.a[0]),num(w.a[1]),num(w.a[2])};
 }
 NP np(P p) { return {p.x,p.y,p.z}; }
 P cp(NP p) { return {p.x,p.y,p.z}; }
-NP eenheid(NP p) { const double l=norm(p); return l>0?p/l:NP{}; }
-bool is_uitdrukking(const W& w) { return w.soort=='"' && !w.s.empty() && w.s[0]=='='; }
+NP unit(NP p) { const double l=norm(p); return l>0?p/l:NP{}; }
+bool is_expression(const W& w) { return w.kind=='"' && !w.s.empty() && w.s[0]=='='; }
 std::string trim(std::string s) {
     while (!s.empty() && s.front()==' ') s.erase(s.begin());
     while (!s.empty() && s.back()==' ') s.pop_back();
     return s;
 }
 
-// ---------------------------------------------------------------- beweging
-struct Beweging {
+// ---------------------------------------------------------------- motion
+struct Motion {
     double r[3][3]={{1,0,0},{0,1,0},{0,0,1}};
     NP t;
-    NP draai(NP p) const { return {r[0][0]*p.x+r[0][1]*p.y+r[0][2]*p.z,r[1][0]*p.x+r[1][1]*p.y+r[1][2]*p.z,
+    NP rotate(NP p) const { return {r[0][0]*p.x+r[0][1]*p.y+r[0][2]*p.z,r[1][0]*p.x+r[1][1]*p.y+r[1][2]*p.z,
                                    r[2][0]*p.x+r[2][1]*p.y+r[2][2]*p.z}; }
-    NP operator()(NP p) const { return draai(p)+t; }
-    // eerst b, dan deze
-    Beweging na(const Beweging& b) const {
-        Beweging c;
+    NP operator()(NP p) const { return rotate(p)+t; }
+    // first b, then this one
+    Motion after(const Motion& b) const {
+        Motion c;
         for (int i=0;i<3;++i) for (int j=0;j<3;++j) {
             double s=0;
             for (int k=0;k<3;++k) s+=r[i][k]*b.r[k][j];
             c.r[i][j]=s;
         }
-        c.t=draai(b.t)+t;
+        c.t=rotate(b.t)+t;
         return c;
     }
-    Beweging inverse() const {
-        Beweging c;
+    Motion inverse() const {
+        Motion c;
         for (int i=0;i<3;++i) for (int j=0;j<3;++j) c.r[i][j]=r[j][i];
-        c.t=c.draai(t)*-1.;
+        c.t=c.rotate(t)*-1.;
         return c;
     }
 };
-// Draaiing om as door punt c over graden (rechterhand), zoals "draai" in de kern; veelvouden van 90 exact.
-Beweging rotatie(NP c,NP as,double graden) {
-    const double l=norm(as);
-    eis(l>0,"draaiing: as nul");
-    as=as/l;
-    const double a=graden*wkern::pi_d/180;
-    double co=wkern::wis::cos(a),si=wkern::wis::sin(a);
+// Rotation about the axis through point c over degrees (right hand), like "draai" in the kernel; multiples of
+// 90 exact.
+Motion rotation(NP c,NP axis,double degrees) {
+    const double l=norm(axis);
+    require(l>0,"rotation: zero axis");
+    axis=axis/l;
+    const double a=degrees*wkern::pi_d/180;
+    double co=wkern::dmath::cos(a),si=wkern::dmath::sin(a);
     for (double* x:{&co,&si}) if (std::abs(*x)<1e-15) *x=0; else if (std::abs(std::abs(*x)-1)<1e-15) *x=*x>0?1:-1;
-    Beweging b;
-    const double u[3]={as.x,as.y,as.z};
+    Motion b;
+    const double u[3]={axis.x,axis.y,axis.z};
     for (int i=0;i<3;++i) for (int j=0;j<3;++j) {
         double e=(1-co)*u[i]*u[j]+(i==j?co:0);
         const int k=3-i-j;
         if (i!=j) e+=((j==(i+1)%3)?-1:1)*si*u[k];
         b.r[i][j]=e;
     }
-    b.t=c-b.draai(c);
+    b.t=c-b.rotate(c);
     return b;
 }
-Beweging verschuiving(NP d) { Beweging b; b.t=d; return b; }
+Motion translation(NP d) { Motion b; b.t=d; return b; }
 
-// ---------------------------------------------------------------- dragers
-// Een oppervlak dat een bewerking maakt, met naam en buitenzin (de zin van het lichaam na de bewerking).
-struct Drager {
-    int soort=0; // 0 vlak, 1 cilinder, 2 kegel, 3 bol, 4 torus
-    NP o,z;      // vlak: punt en normaal; anders basis/centrum en as (eenheid)
-    double r=0,k=0; // cilinder/bol: straal; kegel: straal in o, k = dr/dt; torus: r = buis, k = grote straal
-    double teken=1;  // buitennormaal = teken * gradiënt (vlak: z; anders radiaal naar buiten)
-    std::string naam,element;
-    int stap=-1;
-    int bron=-1; // index van de drager waaruit deze verplaatst werd (directe bewerking), anders -1
+// ---------------------------------------------------------------- surfaces
+// A surface made by an operation, with name and outward sense (the sense of the solid after the operation).
+struct Surface {
+    int kind=0; // 0 plane, 1 cylinder, 2 cone, 3 sphere, 4 torus
+    NP o,z;      // plane: point and normal; otherwise base/center and axis (unit)
+    double r=0,k=0; // cylinder/sphere: radius; cone: radius at o, k = dr/dt; torus: r = tube, k = large radius
+    double sign=1;  // outward normal = sign * gradient (plane: z; otherwise radially outward)
+    std::string name,element;
+    int step=-1;
+    int source=-1; // index of the surface this one was moved from (direct operation), otherwise -1
 };
-double afstand(const Drager& d,NP p) {
+double distance(const Surface& d,NP p) {
     const NP q=p-d.o;
-    switch (d.soort) {
+    switch (d.kind) {
     case 0: return dot(d.z,q);
     case 1: { const NP rad=q-d.z*dot(q,d.z); return norm(rad)-d.r; }
     case 2: { const double t=dot(q,d.z); const NP rad=q-d.z*t;
               return (norm(rad)-(d.r+d.k*t))/std::sqrt(1+d.k*d.k); }
     case 3: return norm(q)-d.r;
     default: { const double h=dot(q,d.z); const NP rad=q-d.z*h; const double rho=norm(rad);
-               return wkern::wis::hypot(rho-d.k,h)-d.r; }
+               return wkern::dmath::hypot(rho-d.k,h)-d.r; }
     }
 }
-NP gradient(const Drager& d,NP p) {
+NP gradient(const Surface& d,NP p) {
     const NP q=p-d.o;
     NP g;
-    switch (d.soort) {
+    switch (d.kind) {
     case 0: g=d.z; break;
-    case 1: g=eenheid(q-d.z*dot(q,d.z)); break;
-    case 2: { const NP rad=eenheid(q-d.z*dot(q,d.z)); g=(rad-d.z*d.k)/std::sqrt(1+d.k*d.k); break; }
-    case 3: g=eenheid(q); break;
-    default: { const NP rad=eenheid(q-d.z*dot(q,d.z)); g=eenheid(q-rad*d.k); break; }
+    case 1: g=unit(q-d.z*dot(q,d.z)); break;
+    case 2: { const NP rad=unit(q-d.z*dot(q,d.z)); g=(rad-d.z*d.k)/std::sqrt(1+d.k*d.k); break; }
+    case 3: g=unit(q); break;
+    default: { const NP rad=unit(q-d.z*dot(q,d.z)); g=unit(q-rad*d.k); break; }
     }
-    return g*d.teken;
+    return g*d.sign;
 }
-Drager beweeg(Drager d,const Beweging& b) {
+Surface apply_motion(Surface d,const Motion& b) {
     d.o=b(d.o);
-    d.z=eenheid(b.draai(d.z));
+    d.z=unit(b.rotate(d.z));
     return d;
 }
-// Verschoven langs de buitennormaal over s.
-Drager verschoven(Drager d,double s) {
-    switch (d.soort) {
-    case 0: d.o=d.o+d.z*(d.teken*s); break;
-    case 2: d.r+=d.teken*s*std::sqrt(1+d.k*d.k); break;
-    default: d.r+=d.teken*s;
+// Offset along the outward normal by s.
+Surface shifted(Surface d,double s) {
+    switch (d.kind) {
+    case 0: d.o=d.o+d.z*(d.sign*s); break;
+    case 2: d.r+=d.sign*s*std::sqrt(1+d.k*d.k); break;
+    default: d.r+=d.sign*s;
     }
     return d;
 }
-Drager vlakdrager(NP o,NP n,const std::string& el) { Drager d; d.soort=0; d.o=o; d.z=eenheid(n); d.element=el; return d; }
+Surface plane_surface(NP o,NP n,const std::string& el) { Surface d; d.kind=0; d.o=o; d.z=unit(n); d.element=el; return d; }
 
-NP as_van(const W& w) {
-    if (w.soort=='"') {
-        eis(w.s.size()==1 && w.s[0]>='x' && w.s[0]<='z',"onbekende as "+w.s);
+NP axis_of(const W& w) {
+    if (w.kind=='"') {
+        require(w.s.size()==1 && w.s[0]>='x' && w.s[0]<='z',"unknown axis "+w.s);
         NP a; (w.s[0]=='x'?a.x:w.s[0]=='y'?a.y:a.z)=1;
         return a;
     }
-    return eenheid(punt3(w));
+    return unit(point3(w));
 }
 
-// Dragers van een profiel (gesloten veelhoek in (u, v)) langs as k of rond de z-as.
-void profieldragers(const std::vector<std::array<double,2>>& pr,std::vector<Drager>& uit,
-                    int as,double begin,double lengte,NP basis,bool omw) {
+// Surfaces of a profile (closed polygon in (u, v)) along axis k or about the z axis.
+void profile_surfaces(const std::vector<std::array<double,2>>& pr,std::vector<Surface>& out,
+                    int axis,double begin,double length,NP base,bool rev) {
     const std::size_t n=pr.size();
-    double opp=0;
-    for (std::size_t i=0;i<n;++i) { const auto& a=pr[i]; const auto& b=pr[(i+1)%n]; opp+=a[0]*b[1]-b[0]*a[1]; }
-    const double zin=opp>0?1:-1; // tegen de klok in: materiaal links, buitennormaal rechts
-    const int u=as==0?1:0,v=as==2?1:2;
+    double area=0;
+    for (std::size_t i=0;i<n;++i) { const auto& a=pr[i]; const auto& b=pr[(i+1)%n]; area+=a[0]*b[1]-b[0]*a[1]; }
+    const double sense=area>0?1:-1; // counter-clockwise: material on the left, outward normal on the right
+    const int u=axis==0?1:0,v=axis==2?1:2;
     auto e=[](int k){ NP p; (k==0?p.x:k==1?p.y:p.z)=1; return p; };
     for (std::size_t i=0;i<n;++i) {
         const auto& a=pr[i]; const auto& b=pr[(i+1)%n];
         const double da=b[0]-a[0],db=b[1]-a[1];
         if (da==0 && db==0) continue;
-        const double na=db*zin,nb=-da*zin; // buitennormaal in het profielvlak
+        const double after=db*sense,nb=-da*sense; // outward normal in the profile plane
         const std::string el="zijde"+std::to_string(i+1);
-        if (!omw) {
-            NP p=e(u)*a[0]+e(v)*a[1]+e(as)*begin;
-            uit.push_back(vlakdrager(p,e(u)*na+e(v)*nb,el));
+        if (!rev) {
+            NP p=e(u)*a[0]+e(v)*a[1]+e(axis)*begin;
+            out.push_back(plane_surface(p,e(u)*after+e(v)*nb,el));
             continue;
         }
-        // Omwenteling: (r, z) rond de z-as door basis.
-        if (a[0]==0 && b[0]==0) continue; // op de as
-        Drager d;
+        // Revolution: (r, z) about the z axis through base.
+        if (a[0]==0 && b[0]==0) continue; // on the axis
+        Surface d;
         d.element=el;
         d.z={0,0,1};
-        if (db==0) { d=vlakdrager(basis+NP{0,0,a[1]},{0,0,nb},el); }
-        else if (da==0) { d.soort=1; d.o=basis; d.r=a[0]; d.teken=na>0?1:-1; }
-        else { d.soort=2; d.o=basis+NP{0,0,a[1]}; d.r=a[0]; d.k=da/db; d.teken=na>0?1:-1; }
-        uit.push_back(d);
+        if (db==0) { d=plane_surface(base+NP{0,0,a[1]},{0,0,nb},el); }
+        else if (da==0) { d.kind=1; d.o=base; d.r=a[0]; d.sign=after>0?1:-1; }
+        else { d.kind=2; d.o=base+NP{0,0,a[1]}; d.r=a[0]; d.k=da/db; d.sign=after>0?1:-1; }
+        out.push_back(d);
     }
-    if (!omw) {
-        uit.push_back(vlakdrager(e(as)*begin,e(as)*-1.,"begin"));
-        uit.push_back(vlakdrager(e(as)*(begin+lengte),e(as),"eind"));
+    if (!rev) {
+        out.push_back(plane_surface(e(axis)*begin,e(axis)*-1.,"begin"));
+        out.push_back(plane_surface(e(axis)*(begin+length),e(axis),"eind"));
     }
 }
 
-std::vector<std::array<double,2>> profiel_van(const W& w) {
-    eis(w.soort=='[',"profiel verwacht");
+std::vector<std::array<double,2>> profile_of(const W& w) {
+    require(w.kind=='[',"profile expected");
     std::vector<std::array<double,2>> p;
     for (auto& q:w.a) {
-        eis(q.soort=='[' && q.a.size()==2,"profielpunt [a, b] verwacht");
+        require(q.kind=='[' && q.a.size()==2,"profile point [a, b] expected");
         p.push_back({num(q.a[0]),num(q.a[1])});
     }
     return p;
 }
 
-// Dragers van een ingevulde vorm, geplaatst met b.
-void vormdragers(const W& v,const Beweging& b,std::vector<Drager>& uit) {
-    eis(v.soort=='[' && !v.a.empty() && v.a[0].soort=='"',"vorm verwacht");
+// Surfaces of a filled-in shape, placed with b.
+void shape_surfaces(const W& v,const Motion& b,std::vector<Surface>& out) {
+    require(v.kind=='[' && !v.a.empty() && v.a[0].kind=='"',"shape expected");
     const std::string& s=v.a[0].s;
     const auto& a=v.a;
-    std::vector<Drager> d;
+    std::vector<Surface> d;
     if (s=="draai" && a.size()==6) {
-        const NP c=punt3(a[4]),sch=punt3(a[5]);
-        const Beweging r=verschuiving(sch).na(rotatie(c,punt3(a[2]),num(a[3])));
-        vormdragers(a[1],b.na(r),uit);
+        const NP c=point3(a[4]),sch=point3(a[5]);
+        const Motion r=translation(sch).after(rotation(c,point3(a[2]),num(a[3])));
+        shape_surfaces(a[1],b.after(r),out);
         return;
     }
     if (s=="box" && a.size()==3) {
-        const NP h=punt3(a[1]),m=punt3(a[2]),g=h+m;
-        d.push_back(vlakdrager(h,{-1,0,0},"links"));
-        d.push_back(vlakdrager(g,{1,0,0},"rechts"));
-        d.push_back(vlakdrager(h,{0,-1,0},"voor"));
-        d.push_back(vlakdrager(g,{0,1,0},"achter"));
-        d.push_back(vlakdrager(h,{0,0,-1},"onder"));
-        d.push_back(vlakdrager(g,{0,0,1},"boven"));
+        const NP h=point3(a[1]),m=point3(a[2]),g=h+m;
+        d.push_back(plane_surface(h,{-1,0,0},"links"));
+        d.push_back(plane_surface(g,{1,0,0},"rechts"));
+        d.push_back(plane_surface(h,{0,-1,0},"voor"));
+        d.push_back(plane_surface(g,{0,1,0},"achter"));
+        d.push_back(plane_surface(h,{0,0,-1},"onder"));
+        d.push_back(plane_surface(g,{0,0,1},"boven"));
     } else if ((s=="cyl" && a.size()==5) || (s=="kegel" && a.size()==6)) {
-        const NP o=punt3(a[1]),u=as_van(a.back());
+        const NP o=point3(a[1]),u=axis_of(a.back());
         const double r0=num(a[2]),r1=s=="cyl"?r0:num(a[3]),L=num(a[a.size()-2]);
-        Drager m;
-        m.soort=s=="cyl"?1:2; m.o=o; m.z=u; m.r=r0; m.k=(r1-r0)/L; m.element="wand";
+        Surface m;
+        m.kind=s=="cyl"?1:2; m.o=o; m.z=u; m.r=r0; m.k=(r1-r0)/L; m.element="wand";
         d.push_back(m);
-        if (r0>0) d.push_back(vlakdrager(o,u*-1.,"onder"));
-        if (r1>0) d.push_back(vlakdrager(o+u*L,u,"boven"));
+        if (r0>0) d.push_back(plane_surface(o,u*-1.,"onder"));
+        if (r1>0) d.push_back(plane_surface(o+u*L,u,"boven"));
     } else if (s=="bol" && a.size()==3) {
-        Drager m; m.soort=3; m.o=punt3(a[1]); m.r=num(a[2]); m.element="oppervlak";
+        Surface m; m.kind=3; m.o=point3(a[1]); m.r=num(a[2]); m.element="oppervlak";
         d.push_back(m);
     } else if (s=="torus" && a.size()==6) {
-        const NP c=punt3(a[1]);
-        Drager m; m.soort=4; m.o=c; m.z={0,0,1}; m.k=num(a[2]); m.r=num(a[3]); m.element="wand";
+        const NP c=point3(a[1]);
+        Surface m; m.kind=4; m.o=c; m.z={0,0,1}; m.k=num(a[2]); m.r=num(a[3]); m.element="wand";
         d.push_back(m);
         const double b0=num(a[4])*wkern::pi_d/180,b1=num(a[5])*wkern::pi_d/180;
         if (std::abs(num(a[5])-num(a[4]))<360) {
-            d.push_back(vlakdrager(c,{wkern::wis::sin(b0),-wkern::wis::cos(b0),0},"begin"));
-            d.push_back(vlakdrager(c,{-wkern::wis::sin(b1),wkern::wis::cos(b1),0},"eind"));
+            d.push_back(plane_surface(c,{wkern::dmath::sin(b0),-wkern::dmath::cos(b0),0},"begin"));
+            d.push_back(plane_surface(c,{-wkern::dmath::sin(b1),wkern::dmath::cos(b1),0},"eind"));
         }
     } else if (s=="omw" && a.size()==3) {
-        profieldragers(profiel_van(a[1]),d,2,0,0,punt3(a[2]),true);
+        profile_surfaces(profile_of(a[1]),d,2,0,0,point3(a[2]),true);
     } else if ((s=="prism_x" || s=="prism_y" || s=="prism_z") && a.size()==4) {
-        profieldragers(profiel_van(a[1]),d,s.back()-'x',num(a[2]),num(a[3]),{},false);
-    } else return; // onbekende vorm: geen dragers (vlakken krijgen een naam uit hun buren of "onbekend")
-    for (auto& x:d) uit.push_back(beweeg(x,b));
+        profile_surfaces(profile_of(a[1]),d,s.back()-'x',num(a[2]),num(a[3]),{},false);
+    } else return; // unknown shape: no surfaces (faces get a name from their neighbors or "onbekend")
+    for (auto& x:d) out.push_back(apply_motion(x,b));
 }
 
-// Alle dragers van een vorm-bewerking (basis, min, plus, snij), met patronen.
-std::vector<Drager> bewerkingsdragers(const W& op,const std::string& naam,int stap) {
-    std::vector<Drager> uit;
+// All surfaces of a shape operation (basis, min, plus, snij), with patterns.
+std::vector<Surface> operation_surfaces(const W& op,const std::string& name,int step) {
+    std::vector<Surface> out;
     const std::string& s=op.a[0].s;
-    if (s!="basis" && s!="min" && s!="plus" && s!="snij") return uit;
+    if (s!="basis" && s!="min" && s!="plus" && s!="snij") return out;
     const W& v=op.a[1];
-    const double teken=s=="min"?-1:1;
-    auto voeg=[&](const W& vorm,const Beweging& b,const std::string& voor) {
-        std::vector<Drager> d;
-        vormdragers(vorm,b,d);
-        for (auto& x:d) { x.teken*=teken; x.naam=voor+"/"+x.element; x.stap=stap; uit.push_back(x); }
+    const double sign=s=="min"?-1:1;
+    auto append=[&](const W& shape,const Motion& b,const std::string& before) {
+        std::vector<Surface> d;
+        shape_surfaces(shape,b,d);
+        for (auto& x:d) { x.sign*=sign; x.name=before+"/"+x.element; x.step=step; out.push_back(x); }
     };
-    if (v.soort=='[' && !v.a.empty() && v.a[0].s=="patroon") {
-        std::vector<std::pair<NP,long>> rij;
-        for (std::size_t j=2;j<v.a.size();++j) rij.push_back({punt3(v.a[j].a.at(0)),std::stol(v.a[j].a.at(1).s)});
-        std::vector<long> i(rij.size(),0);
+    if (v.kind=='[' && !v.a.empty() && v.a[0].s=="patroon") {
+        std::vector<std::pair<NP,long>> row;
+        for (std::size_t j=2;j<v.a.size();++j) row.push_back({point3(v.a[j].a.at(0)),std::stol(v.a[j].a.at(1).s)});
+        std::vector<long> i(row.size(),0);
         int nr=0;
         for (;;) {
             NP d;
-            for (std::size_t j=0;j<rij.size();++j) d=d+rij[j].first*double(i[j]);
-            voeg(v.a[1],verschuiving(d),naam+"."+std::to_string(++nr));
-            std::size_t j=rij.size();
-            while (j-->0) { if (++i[j]<rij[j].second) break; i[j]=0; }
+            for (std::size_t j=0;j<row.size();++j) d=d+row[j].first*double(i[j]);
+            append(v.a[1],translation(d),name+"."+std::to_string(++nr));
+            std::size_t j=row.size();
+            while (j-->0) { if (++i[j]<row[j].second) break; i[j]=0; }
             if (j==std::size_t(-1)) break;
         }
-        return uit;
+        return out;
     }
-    voeg(v,{},naam);
-    return uit;
+    append(v,{},name);
+    return out;
 }
 
-// ---------------------------------------------------------------- namen
-// Achtervoegsels: "#n" voor een gesplitst vlak, "~n" voor een herhaalde ribbe; "[...]" nest een bron.
-std::size_t buiten_haken(const std::string& s,char c,bool laatste) {
-    int diepte=0;
-    std::size_t gevonden=std::string::npos;
+// ---------------------------------------------------------------- names
+// Suffixes: "#n" for a split face, "~n" for a repeated edge; "[...]" nests a source.
+std::size_t outer_hooks(const std::string& s,char c,bool last) {
+    int depth=0;
+    std::size_t found=std::string::npos;
     for (std::size_t i=0;i<s.size();++i) {
-        if (s[i]=='[') ++diepte;
-        else if (s[i]==']') --diepte;
-        else if (diepte==0 && s[i]==c) { gevonden=i; if (!laatste) return i; }
+        if (s[i]=='[') ++depth;
+        else if (s[i]==']') --depth;
+        else if (depth==0 && s[i]==c) { found=i; if (!last) return i; }
     }
-    return gevonden;
+    return found;
 }
-std::string zonder(const std::string& s,char c) {
-    const auto i=buiten_haken(s,c,true);
+std::string without(const std::string& s,char c) {
+    const auto i=outer_hooks(s,c,true);
     if (i==std::string::npos) return s;
     for (std::size_t j=i+1;j<s.size();++j) if (s[j]<'0' || s[j]>'9') return s;
     return i+1<s.size()?s.substr(0,i):s;
 }
-bool heeft(const std::string& s,char c) { return zonder(s,c)!=s; }
-struct Ribnaam { std::string a,b,volledig; bool geldig=false; };
-Ribnaam ontleed(const std::string& r) {
-    Ribnaam n;
-    n.volledig=r;
-    const std::string kern=zonder(r,'~');
-    const auto i=buiten_haken(kern,'|',false);
+bool has(const std::string& s,char c) { return without(s,c)!=s; }
+struct EdgeName { std::string a,b,complete; bool valid=false; };
+EdgeName parse(const std::string& r) {
+    EdgeName n;
+    n.complete=r;
+    const std::string kernel=without(r,'~');
+    const auto i=outer_hooks(kernel,'|',false);
     if (i==std::string::npos) return n;
-    n.a=kern.substr(0,i); n.b=kern.substr(i+1); n.geldig=true;
+    n.a=kernel.substr(0,i); n.b=kernel.substr(i+1); n.valid=true;
     return n;
 }
-// Past de vlaknaam van een verwijzing op een vlak? Exact, of de verwijzing zonder "#n" op elk deel.
-bool vlak_past(const std::string& ref,const std::string& naam) {
-    if (ref==naam) return true;
-    if (!heeft(ref,'#')) return zonder(naam,'#')==ref;
+// Does the face name of a reference match a face? Exactly, or the reference without "#n" on every part.
+bool face_past(const std::string& ref,const std::string& name) {
+    if (ref==name) return true;
+    if (!has(ref,'#')) return without(name,'#')==ref;
     return false;
 }
 
-// ---------------------------------------------------------------- geschiedenis
-struct Bron {
-    int stap=-1;
-    std::string naam,soort; // afschuin, afrond, schil, verdik, offset
-    double maat=0;
-    struct Rand { std::string naam,a,b; std::vector<NP> monsters; };
-    std::vector<Rand> randen;     // randbewerking: de gekozen ribben in het lichaam ervoor
-    std::vector<double> afstanden; // schil, verdik, offset: verschuivingen van de dragers
+// ---------------------------------------------------------------- history
+struct Source {
+    int step=-1;
+    std::string name,kind; // afschuin, afrond, schil, verdik, offset
+    double size=0;
+    struct EdgeRef { std::string name,a,b; std::vector<NP> samples; };
+    std::vector<EdgeRef> edges;     // edge operation: the chosen edges in the solid before it
+    std::vector<double> distances; // schil, verdik, offset: offsets of the surfaces
 };
-struct Geschiedenis {
-    std::vector<Drager> dragers;
-    std::vector<Bron> bronnen;
-};
-
-struct Benoeming {
-    std::vector<std::string> vlakken,ribben;
-    std::vector<Herkomst> herkomst;
-    std::vector<int> drager;              // per vlak: index in de dragers, of -1
-    std::vector<int> bron;                // per vlak: index in de bronnen (afgeleid), of -1
-    std::vector<NP> binnen,normaal;       // per vlak: binnenpunt en gemiddelde buitennormaal
-    std::vector<std::array<int,2>> buren; // per ribbe
+struct History {
+    std::vector<Surface> surfaces;
+    std::vector<Source> sources;
 };
 
-double tot_polylijn(NP p,const std::vector<NP>& q) {
+struct Naming {
+    std::vector<std::string> faces,edges;
+    std::vector<Provenance> provenance;
+    std::vector<int> surface;              // per face: index into the surfaces, or -1
+    std::vector<int> source;                // per face: index into the sources (derived), or -1
+    std::vector<NP> inner,normal;       // per face: interior point and mean outward normal
+    std::vector<std::array<int,2>> neighbors; // per edge
+};
+
+double until_polyline(NP p,const std::vector<NP>& q) {
     if (q.size()==1) return norm(p-q[0]);
     double d=1e300;
     for (std::size_t i=1;i<q.size();++i) {
@@ -386,8 +387,8 @@ double tot_polylijn(NP p,const std::vector<NP>& q) {
     return d;
 }
 
-// Lexicografische volgorde van punten op een rooster (deterministisch, ongevoelig voor ruis onder q).
-bool voor(NP a,NP b,double q) {
+// Lexicographic order of points on a grid (deterministic, insensitive to noise below q).
+bool before(NP a,NP b,double q) {
     const double x[3]={a.x,a.y,a.z},y[3]={b.x,b.y,b.z};
     for (int i=0;i<3;++i) {
         const double s=std::nearbyint(x[i]/q),t=std::nearbyint(y[i]/q);
@@ -396,258 +397,259 @@ bool voor(NP a,NP b,double q) {
     return false;
 }
 
-Benoeming benoem(const N::Lichaam& g,const Weergave& w,const Geschiedenis& h) {
-    Benoeming b;
-    const std::size_t nv=g.velden.size(),nr=g.ribben.size();
-    // Schaal en tolerantie.
+Naming label(const N::Solid& g,const Display& w,const History& h) {
+    Naming b;
+    const std::size_t nv=g.fields.size(),nr=g.edges.size();
+    // Scale and tolerance.
     NP lo{1e300,1e300,1e300},hi{-1e300,-1e300,-1e300};
-    for (auto& p:g.punten) { lo={std::min(lo.x,p.x),std::min(lo.y,p.y),std::min(lo.z,p.z)};
+    for (auto& p:g.points) { lo={std::min(lo.x,p.x),std::min(lo.y,p.y),std::min(lo.z,p.z)};
                              hi={std::max(hi.x,p.x),std::max(hi.y,p.y),std::max(hi.z,p.z)}; }
-    const double schaal=nv?std::max(1.,norm(hi-lo)):1.;
-    const double tol=1e-7*schaal+1e-6;
-    // Ribben: buren en monsters.
-    b.buren.assign(nr,{-1,-1});
-    for (std::size_t f=0;f<nv;++f) for (auto& lus:g.velden[f].lussen) for (int e:lus) {
-        auto& x=b.buren[std::abs(e)-1];
+    const double scale=nv?std::max(1.,norm(hi-lo)):1.;
+    const double tol=1e-7*scale+1e-6;
+    // Edges: neighbors and samples.
+    b.neighbors.assign(nr,{-1,-1});
+    for (std::size_t f=0;f<nv;++f) for (auto& loop:g.fields[f].loops) for (int e:loop) {
+        auto& x=b.neighbors[std::abs(e)-1];
         (e>0?x[0]:x[1])=int(f);
     }
     std::vector<std::vector<NP>> rm(nr);
-    for (std::size_t i=0;i<nr;++i) for (double t:{0.,.25,.5,.75,1.}) rm[i].push_back(g.ribben[i].kromme(t));
-    // Vlakken: monsters, binnenpunt, normaal; driehoeken voor de zin.
-    b.binnen.resize(nv); b.normaal.resize(nv);
-    std::vector<std::vector<NP>> monsters(nv);
-    std::vector<NP> midden(nv);
-    std::vector<std::vector<int>> buren(nv);
+    for (std::size_t i=0;i<nr;++i) for (double t:{0.,.25,.5,.75,1.}) rm[i].push_back(g.edges[i].curve(t));
+    // Faces: samples, interior point, normal; triangles for the sense.
+    b.inner.resize(nv); b.normal.resize(nv);
+    std::vector<std::vector<NP>> samples(nv);
+    std::vector<NP> middle(nv);
+    std::vector<std::vector<int>> neighbors(nv);
     for (std::size_t f=0;f<nv;++f) {
-        b.binnen[f]=np(w.vlakken[f].binnen);
-        monsters[f].push_back(b.binnen[f]);
-        NP som;
+        b.inner[f]=np(w.faces[f].inner);
+        samples[f].push_back(b.inner[f]);
+        NP sum;
         int n=0;
-        for (auto& lus:g.velden[f].lussen) for (int e:lus) {
-            for (auto& p:rm[std::abs(e)-1]) { monsters[f].push_back(p); som=som+p; ++n; }
-            const auto& x=b.buren[std::abs(e)-1];
-            const int ander=x[0]==int(f)?x[1]:x[0];
-            if (ander>=0 && ander!=int(f)) buren[f].push_back(ander);
+        for (auto& loop:g.fields[f].loops) for (int e:loop) {
+            for (auto& p:rm[std::abs(e)-1]) { samples[f].push_back(p); sum=sum+p; ++n; }
+            const auto& x=b.neighbors[std::abs(e)-1];
+            const int other=x[0]==int(f)?x[1]:x[0];
+            if (other>=0 && other!=int(f)) neighbors[f].push_back(other);
         }
-        midden[f]=n?som/double(n):b.binnen[f];
-        std::stable_sort(buren[f].begin(),buren[f].end());
-        buren[f].erase(std::unique(buren[f].begin(),buren[f].end()),buren[f].end());
+        middle[f]=n?sum/double(n):b.inner[f];
+        std::stable_sort(neighbors[f].begin(),neighbors[f].end());
+        neighbors[f].erase(std::unique(neighbors[f].begin(),neighbors[f].end()),neighbors[f].end());
     }
-    auto driehoek=[&](std::uint32_t t,int j){ const auto i=w.driehoeken[3*t+j];
-        return NP{w.punten[3*i],w.punten[3*i+1],w.punten[3*i+2]}; };
-    std::vector<std::vector<std::pair<NP,NP>>> drie(nv); // (midden, normaal * oppervlak)
+    auto triangle=[&](std::uint32_t t,int j){ const auto i=w.triangles[3*t+j];
+        return NP{w.points[3*i],w.points[3*i+1],w.points[3*i+2]}; };
+    std::vector<std::vector<std::pair<NP,NP>>> three(nv); // (middle, normal * area)
     for (std::size_t f=0;f<nv;++f) {
-        const auto& v=w.vlakken[f];
-        NP som;
-        for (std::uint32_t t=v.eerste;t<v.eerste+v.aantal;++t) {
-            const NP a=driehoek(t,0),c=driehoek(t,1),d=driehoek(t,2);
-            const NP n=kruis(c-a,d-a)*.5;
-            drie[f].push_back({(a+c+d)/3.,n});
-            som=som+n;
+        const auto& v=w.faces[f];
+        NP sum;
+        for (std::uint32_t t=v.first;t<v.first+v.count;++t) {
+            const NP a=triangle(t,0),c=triangle(t,1),d=triangle(t,2);
+            const NP n=cross(c-a,d-a)*.5;
+            three[f].push_back({(a+c+d)/3.,n});
+            sum=sum+n;
         }
-        b.normaal[f]=eenheid(som);
-        if (monsters[f].size()==1) // geen randen (volle bol of torus): netpunten
-            for (std::uint32_t t=v.eerste;t<v.eerste+v.aantal && monsters[f].size()<12;++t) monsters[f].push_back(driehoek(t,0));
+        b.normal[f]=unit(sum);
+        if (samples[f].size()==1) // no edges (full sphere or torus): mesh points
+            for (std::uint32_t t=v.first;t<v.first+v.count && samples[f].size()<12;++t) samples[f].push_back(triangle(t,0));
     }
-    const double tol_net=std::max(tol,1e-6*schaal); // netpunten zijn float
-    // 1. Dragers.
-    b.drager.assign(nv,-1);
-    b.bron.assign(nv,-1);
-    std::vector<std::string> basis(nv);
-    std::vector<int> soort(nv,0); // 0 nog niet, 1 drager, 2 rand, 3 hoek, 4 afgeleid
-    auto op_drager=[&](std::size_t f,const Drager& d,bool zin) {
-        const double t=monsters[f].size()>1 && g.velden[f].lussen.empty()?tol_net:tol;
-        for (auto& p:monsters[f]) if (!(std::abs(afstand(d,p))<=t)) return false;
+    const double tol_mesh=std::max(tol,1e-6*scale); // mesh points are float
+    // 1. Surfaces.
+    b.surface.assign(nv,-1);
+    b.source.assign(nv,-1);
+    std::vector<std::string> base(nv);
+    std::vector<int> kind(nv,0); // 0 not yet, 1 surface, 2 edge, 3 corner, 4 derived
+    auto on_surface=[&](std::size_t f,const Surface& d,bool sense) {
+        const double t=samples[f].size()>1 && g.fields[f].loops.empty()?tol_mesh:tol;
+        for (auto& p:samples[f]) if (!(std::abs(distance(d,p))<=t)) return false;
         double s=0;
-        for (auto& [m,n]:drie[f]) s+=dot(n,gradient(d,m));
-        return zin?s>0:s<0;
+        for (auto& [m,n]:three[f]) s+=dot(n,gradient(d,m));
+        return sense?s>0:s<0;
     };
     for (std::size_t f=0;f<nv;++f) {
-        int beste=-1;
-        for (std::size_t i=0;i<h.dragers.size();++i) {
-            if (!op_drager(f,h.dragers[i],true)) continue;
-            if (beste<0 || h.dragers[i].stap<h.dragers[beste].stap) beste=int(i);
+        int best=-1;
+        for (std::size_t i=0;i<h.surfaces.size();++i) {
+            if (!on_surface(f,h.surfaces[i],true)) continue;
+            if (best<0 || h.surfaces[i].step<h.surfaces[best].step) best=int(i);
         }
-        if (beste>=0) { b.drager[f]=beste; basis[f]=h.dragers[beste].naam; soort[f]=1; }
+        if (best>=0) { b.surface[f]=best; base[f]=h.surfaces[best].name; kind[f]=1; }
     }
-    // 2. Afgeleide vlakken, in rondes op de stand van de vorige ronde (onafhankelijk van de volgorde).
-    std::vector<std::string> bronnaam(nv); // rand-, hoek- of drager-naam binnen de haken
-    for (bool verder=true;verder;) {
-        verder=false;
-        const auto vorige_basis=basis;
-        const auto vorige_soort=soort;
-        const auto vorige_bron=b.bron;
-        const auto vorige_bronnaam=bronnaam;
+    // 2. Derived faces, in rounds on the state of the previous round (independent of the order).
+    std::vector<std::string> source_name(nv); // edge, corner or surface name inside the brackets
+    for (bool further=true;further;) {
+        further=false;
+        const auto previous_base=base;
+        const auto previous_kind=kind;
+        const auto previous_source=b.source;
+        const auto previous_source_name=source_name;
         for (std::size_t f=0;f<nv;++f) {
-            if (vorige_soort[f]) continue;
+            if (previous_kind[f]) continue;
             std::set<std::string> nb;
-            for (int x:buren[f]) if (vorige_soort[x]) nb.insert(zonder(vorige_basis[x],'#'));
-            // a. Vlak van een randbewerking: beide vlakken van de gekozen ribbe zijn buren.
-            int bi=-1; const Bron::Rand* br=nullptr; double bd=1e300;
-            for (std::size_t j=0;j<h.bronnen.size();++j) {
-                const auto& bron=h.bronnen[j];
-                for (auto& r:bron.randen) {
-                    if (!nb.count(zonder(r.a,'#')) || !nb.count(zonder(r.b,'#'))) continue;
-                    const double d=tot_polylijn(b.binnen[f],r.monsters);
+            for (int x:neighbors[f]) if (previous_kind[x]) nb.insert(without(previous_base[x],'#'));
+            // a. Face of an edge operation: both faces of the chosen edge are neighbors.
+            int bi=-1; const Source::EdgeRef* br=nullptr; double bd=1e300;
+            for (std::size_t j=0;j<h.sources.size();++j) {
+                const auto& source=h.sources[j];
+                for (auto& r:source.edges) {
+                    if (!nb.count(without(r.a,'#')) || !nb.count(without(r.b,'#'))) continue;
+                    const double d=until_polyline(b.inner[f],r.samples);
                     if (!br || d<bd) { bi=int(j); br=&r; bd=d; }
                 }
             }
             if (br) {
-                b.bron[f]=bi; soort[f]=2; bronnaam[f]=br->naam;
-                basis[f]=h.bronnen[bi].naam+"["+br->naam+"]";
-                verder=true;
+                b.source[f]=bi; kind[f]=2; source_name[f]=br->name;
+                base[f]=h.sources[bi].name+"["+br->name+"]";
+                further=true;
                 continue;
             }
-            // b. Hoek: twee of meer buren uit dezelfde rand- of schilbewerking.
+            // b. Corner: two or more neighbors from the same edge or shell operation.
             std::map<int,std::set<std::string>> per;
-            std::map<int,int> tel;
-            for (int x:buren[f]) if ((vorige_soort[x]==2 || vorige_soort[x]==4) && vorige_bron[x]>=0) {
-                ++tel[vorige_bron[x]];
-                const auto& n=vorige_bronnaam[x];
-                const auto r=ontleed(n);
-                if (vorige_soort[x]==2 && r.geldig) { per[vorige_bron[x]].insert(zonder(r.a,'#')); per[vorige_bron[x]].insert(zonder(r.b,'#')); }
-                else per[vorige_bron[x]].insert(zonder(n,'#'));
+            std::map<int,int> tally;
+            for (int x:neighbors[f]) if ((previous_kind[x]==2 || previous_kind[x]==4) && previous_source[x]>=0) {
+                ++tally[previous_source[x]];
+                const auto& n=previous_source_name[x];
+                const auto r=parse(n);
+                if (previous_kind[x]==2 && r.valid) { per[previous_source[x]].insert(without(r.a,'#')); per[previous_source[x]].insert(without(r.b,'#')); }
+                else per[previous_source[x]].insert(without(n,'#'));
             }
-            int hoek=-1;
-            for (auto& [j,n]:tel) if (n>=2 && (hoek<0 || j>hoek)) hoek=j;
-            if (hoek>=0) {
+            int angle=-1;
+            for (auto& [j,n]:tally) if (n>=2 && (angle<0 || j>angle)) angle=j;
+            if (angle>=0) {
                 std::string s;
-                for (auto& x:per[hoek]) s+=(s.empty()?"":"&")+x;
-                b.bron[f]=hoek; soort[f]=3; bronnaam[f]=s;
-                basis[f]=h.bronnen[hoek].naam+"["+s+"]";
-                verder=true;
+                for (auto& x:per[angle]) s+=(s.empty()?"":"&")+x;
+                b.source[f]=angle; kind[f]=3; source_name[f]=s;
+                base[f]=h.sources[angle].name+"["+s+"]";
+                further=true;
                 continue;
             }
-            // c. Verschoven drager van een schil-, verdik- of offsetbewerking.
-            for (std::size_t j=h.bronnen.size();j-->0 && !soort[f];) {
-                const auto& bron=h.bronnen[j];
-                for (double s:bron.afstanden) {
-                    for (std::size_t i=0;i<h.dragers.size() && !soort[f];++i) {
-                        if (h.dragers[i].stap>=bron.stap) continue;
-                        const Drager d=verschoven(h.dragers[i],s);
-                        if (op_drager(f,d,true) || op_drager(f,d,false)) {
-                            b.bron[f]=int(j); soort[f]=4; bronnaam[f]=h.dragers[i].naam;
-                            basis[f]=bron.naam+"["+h.dragers[i].naam+"]";
-                            verder=true;
+            // c. Offset surface of a shell, thicken or offset operation.
+            for (std::size_t j=h.sources.size();j-->0 && !kind[f];) {
+                const auto& source=h.sources[j];
+                for (double s:source.distances) {
+                    for (std::size_t i=0;i<h.surfaces.size() && !kind[f];++i) {
+                        if (h.surfaces[i].step>=source.step) continue;
+                        const Surface d=shifted(h.surfaces[i],s);
+                        if (on_surface(f,d,true) || on_surface(f,d,false)) {
+                            b.source[f]=int(j); kind[f]=4; source_name[f]=h.surfaces[i].name;
+                            base[f]=source.name+"["+h.surfaces[i].name+"]";
+                            further=true;
                         }
                     }
                 }
             }
         }
     }
-    // 3. Achtervoegsels voor gesplitste vlakken.
-    for (std::size_t f=0;f<nv;++f) if (!soort[f]) basis[f]="onbekend";
-    std::map<std::string,std::vector<int>> groep;
-    for (std::size_t f=0;f<nv;++f) groep[basis[f]].push_back(int(f));
-    b.vlakken.resize(nv);
-    const double q=std::max(tol*10,1e-6*schaal);
-    for (auto& [naam,rij]:groep) {
-        std::stable_sort(rij.begin(),rij.end(),[&](int x,int y){ return voor(midden[x],midden[y],q); });
-        for (std::size_t i=0;i<rij.size();++i)
-            b.vlakken[rij[i]]=rij.size()==1 && naam!="onbekend"?naam:naam+"#"+std::to_string(i+1);
+    // 3. Suffixes for split faces.
+    for (std::size_t f=0;f<nv;++f) if (!kind[f]) base[f]="onbekend";
+    std::map<std::string,std::vector<int>> group;
+    for (std::size_t f=0;f<nv;++f) group[base[f]].push_back(int(f));
+    b.faces.resize(nv);
+    const double q=std::max(tol*10,1e-6*scale);
+    for (auto& [name,row]:group) {
+        std::stable_sort(row.begin(),row.end(),[&](int x,int y){ return before(middle[x],middle[y],q); });
+        for (std::size_t i=0;i<row.size();++i)
+            b.faces[row[i]]=row.size()==1 && name!="onbekend"?name:name+"#"+std::to_string(i+1);
     }
-    // 4. Ribben naar hun twee vlakken.
-    std::map<std::string,std::vector<int>> rgroep;
+    // 4. Edges to their two faces.
+    std::map<std::string,std::vector<int>> r_group;
     for (std::size_t i=0;i<nr;++i) {
-        const auto& x=b.buren[i];
-        std::string a=x[0]>=0?b.vlakken[x[0]]:"",c=x[1]>=0?b.vlakken[x[1]]:"";
+        const auto& x=b.neighbors[i];
+        std::string a=x[0]>=0?b.faces[x[0]]:"",c=x[1]>=0?b.faces[x[1]]:"";
         if (c<a) std::swap(a,c);
-        rgroep[a+"|"+c].push_back(int(i));
+        r_group[a+"|"+c].push_back(int(i));
     }
-    b.ribben.resize(nr);
-    for (auto& [naam,rij]:rgroep) {
-        std::stable_sort(rij.begin(),rij.end(),[&](int x,int y){ return voor(rm[x][2],rm[y][2],q); });
-        for (std::size_t i=0;i<rij.size();++i)
-            b.ribben[rij[i]]=rij.size()==1?naam:naam+"~"+std::to_string(i+1);
+    b.edges.resize(nr);
+    for (auto& [name,row]:r_group) {
+        std::stable_sort(row.begin(),row.end(),[&](int x,int y){ return before(rm[x][2],rm[y][2],q); });
+        for (std::size_t i=0;i<row.size();++i)
+            b.edges[row[i]]=row.size()==1?name:name+"~"+std::to_string(i+1);
     }
-    // 5. Herkomst.
-    b.herkomst.resize(nv);
+    // 5. Provenance.
+    b.provenance.resize(nv);
     for (std::size_t f=0;f<nv;++f) {
-        auto& x=b.herkomst[f];
-        x.vlak=b.vlakken[f];
-        if (soort[f]==1) {
-            const auto& d=h.dragers[b.drager[f]];
-            const auto i=d.naam.find('/');
-            x.bewerking=d.naam.substr(0,std::min(i,d.naam.find('.')));
+        auto& x=b.provenance[f];
+        x.face=b.faces[f];
+        if (kind[f]==1) {
+            const auto& d=h.surfaces[b.surface[f]];
+            const auto i=d.name.find('/');
+            x.operation=d.name.substr(0,std::min(i,d.name.find('.')));
             x.element=d.element;
-            x.soort=d.bron>=0?"verplaatst":"vorm";
-            if (d.bron>=0) x.bewerking=d.naam.substr(0,i);
-        } else if (soort[f]) {
-            const auto& br=h.bronnen[b.bron[f]];
-            x.bewerking=br.naam;
-            x.element="["+bronnaam[f]+"]";
-            x.soort=soort[f]==2?"rand":soort[f]==3?"hoek":"afgeleid";
-        } else x.soort="onbekend";
+            x.kind=d.source>=0?"verplaatst":"vorm";
+            if (d.source>=0) x.operation=d.name.substr(0,i);
+        } else if (kind[f]) {
+            const auto& br=h.sources[b.source[f]];
+            x.operation=br.name;
+            x.element="["+source_name[f]+"]";
+            x.kind=kind[f]==2?"rand":kind[f]==3?"hoek":"afgeleid";
+        } else x.kind="onbekend";
     }
     return b;
 }
 
-// ---------------------------------------------------------------- bouwen
-double ms_sinds(std::chrono::steady_clock::time_point t0) {
+// ---------------------------------------------------------------- building
+double ms_since(std::chrono::steady_clock::time_point t0) {
     return std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-t0).count();
 }
-std::shared_ptr<Toestand> bouw_recept(const std::string& ops) {
+std::shared_ptr<State> build_recipe(const std::string& ops) {
     const std::string bank="[{\"naam\":\"lichaam\",\"ops\":["+ops+"]}]";
-    wkern::BewRecept extra;
-    wkern::VeegRecept veegop;
-    auto maak=wkern::zoek_recept(bank,"lichaam",&extra,&veegop);
-    eis(bool(maak),"recept onleesbaar");
-    auto t=std::make_shared<Toestand>();
-    if (veegop) {
-        auto v=wkern::veeg::bouw(*veegop,true);
-        const double x=wkern::bew::afgerond(v.model.inhoud);
-        eis(x>0 && std::isfinite(x),"lege grens na veeg");
-        t->model=std::make_shared<const wkern::bew::Model>(std::move(v.model));
+    wkern::FeatRecipe extra;
+    wkern::SweepRecipe sweep_op;
+    auto make=wkern::find_recipe(bank,"lichaam",&extra,&sweep_op);
+    require(bool(make),"recipe unreadable");
+    auto t=std::make_shared<State>();
+    if (sweep_op) {
+        auto v=wkern::sweep::build(*sweep_op,true);
+        const double x=wkern::feat::filleted(v.model.volume);
+        require(x>0 && std::isfinite(x),"empty bound after the sweep");
+        t->model=std::make_shared<const wkern::feat::Model>(std::move(v.model));
         return t;
     }
-    if (extra) if (auto m=wkern::bew::bouw_bewerking(extra())) {
-        const double v=wkern::bew::afgerond(m->inhoud),a=wkern::bew::afgerond(m->opp);
-        eis(v>0 && a>0 && std::isfinite(v) && std::isfinite(a),"lege grens na bewerking");
-        t->model=std::make_shared<const wkern::bew::Model>(std::move(*m));
+    if (extra) if (auto m=wkern::feat::build_operation(extra())) {
+        const double v=wkern::feat::filleted(m->volume),a=wkern::feat::filleted(m->area);
+        require(v>0 && a>0 && std::isfinite(v) && std::isfinite(a),"empty bound after the operation");
+        t->model=std::make_shared<const wkern::feat::Model>(std::move(*m));
         return t;
     }
-    auto b=wkern::bouw_voor_export(maak());
-    eis(b.genegeerd.empty(),b.genegeerd.empty()?"":"keuze overgeslagen: "+b.genegeerd.front().reden);
+    auto b=wkern::build_for_export(make());
+    require(b.ignored.empty(),b.ignored.empty()?"":"choice skipped: "+b.ignored.front().reason);
     t->brep=std::make_shared<const wkern::BRep>(std::move(b));
     return t;
 }
 
 
-// ---------------------------------------------------------------- exacte keuzepunten
-// De kern toetst een vlakkeuze exact (rationaal): het punt moet precies op het vlak liggen. Op een vlak
-// loodrecht op een as krijgt die coördinaat haar waarde op het rooster van 1e-6 mm; op een cilinder langs
-// een as komt het punt op een richting (a, b) / 5^j met a + bi = (3 + 4i)^j, zodat middelpunt + straal *
-// richting een eindige decimale breuk is. Anders: het binnenpunt zelf.
-double rooster(double x,double q) { return std::nearbyint(x/q)*q; }
+// ---------------------------------------------------------------- exact choice points
+// The kernel tests a face choice exactly (rationally): the point must lie precisely on the face. On a plane
+// perpendicular to an axis that coordinate gets its value on the 1e-6 mm grid; on a cylinder along an axis the
+// point goes on a direction (a, b) / 5^j with a + bi = (3 + 4i)^j, so that center + radius * direction is a
+// finite decimal. Otherwise: the interior point itself.
+double grid(double x,double q) { return std::nearbyint(x/q)*q; }
 double um(double x) { return std::nearbyint(x*1000)/1000; }
-std::string decimaal(long long teller,int macht) { // teller * 10^-macht
-    const bool min=teller<0;
-    std::string t=std::to_string(min?-teller:teller);
-    if (macht>0) {
-        if (int(t.size())<=macht) t.insert(0,std::size_t(macht+1-int(t.size())),'0');
-        t.insert(t.size()-std::size_t(macht),".");
+std::string decimal(long long numerator,int power) { // numerator * 10^-power
+    const bool min=numerator<0;
+    std::string t=std::to_string(min?-numerator:numerator);
+    if (power>0) {
+        if (int(t.size())<=power) t.insert(0,std::size_t(power+1-int(t.size())),'0');
+        t.insert(t.size()-std::size_t(power),".");
         while (t.back()=='0') t.pop_back();
         if (t.back()=='.') t.pop_back();
     }
     return (min && t!="0"?"-":"")+t;
 }
-// Punt op het nm-rooster, decimaal exact geschreven (de kern leest randen exact; ruis van de omzetting valt weg).
-W nm_punt(NP p) {
-    W w=w_lijst();
-    for (double x:{p.x,p.y,p.z}) { W g; g.soort='#'; g.s=decimaal(std::llround(x*1e6),6); w.a.push_back(g); }
+// Point on the nm grid, written as an exact decimal (the kernel reads edges exactly; conversion noise drops
+// out).
+W nm_point(NP p) {
+    W w=w_list();
+    for (double x:{p.x,p.y,p.z}) { W g; g.kind='#'; g.s=decimal(std::llround(x*1e6),6); w.a.push_back(g); }
     return w;
 }
-W exact_punt(const N::Veld& v,NP binnen,NP normaal) {
-    double c[3]={binnen.x,binnen.y,binnen.z};
-    auto uit=[&](std::array<std::string,3> t){ W w=w_lijst(); for (auto& x:t) { W g; g.soort='#'; g.s=x; w.a.push_back(g); } return w; };
-    const double n[3]={normaal.x,normaal.y,normaal.z};
-    for (int k=0;k<3;++k) if (std::abs(std::abs(n[k])-1)<1e-9 && (!v.analytisch || v.analytisch->soort==0)) {
+W exact_point(const N::Field& v,NP inner,NP normal) {
+    double c[3]={inner.x,inner.y,inner.z};
+    auto out=[&](std::array<std::string,3> t){ W w=w_list(); for (auto& x:t) { W g; g.kind='#'; g.s=x; w.a.push_back(g); } return w; };
+    const double n[3]={normal.x,normal.y,normal.z};
+    for (int k=0;k<3;++k) if (std::abs(std::abs(n[k])-1)<1e-9 && (!v.analytic || v.analytic->kind==0)) {
         std::array<std::string,3> t;
-        for (int j=0;j<3;++j) t[j]=getal(j==k?rooster(c[j],1e-6):um(c[j]));
-        return uit(t);
+        for (int j=0;j<3;++j) t[j]=number(j==k?grid(c[j],1e-6):um(c[j]));
+        return out(t);
     }
-    if (v.analytisch && v.analytisch->soort==1) {
-        const auto& a=*v.analytisch;
+    if (v.analytic && v.analytic->kind==1) {
+        const auto& a=*v.analytic;
         const double z[3]={a.z.x,a.z.y,a.z.z},o[3]={a.o.x,a.o.y,a.o.z};
         for (int k=0;k<3;++k) {
             if (std::abs(std::abs(z[k])-1)>=1e-12) continue;
@@ -658,8 +660,8 @@ W exact_punt(const N::Veld& v,NP binnen,NP normaal) {
             const long long Cu=std::llround(cu),Cw=std::llround(cw),R=std::llround(rr);
             const double du=c[u]-o[u],dw=c[w]-o[w],l=std::sqrt(du*du+dw*dw);
             if (!(l>0) || std::abs(Cu)>100000000 || std::abs(Cw)>100000000 || R>100000000) break;
-            long long beste_a=1,beste_b=0,beste_m=1;
-            int beste_j=0;
+            long long best_a=1,best_b=0,best_m=1;
+            int best_j=0;
             double bd=-2;
             long long pa=1,pb=0,m=1;
             for (int j=0;j<=8;++j) {
@@ -668,54 +670,54 @@ W exact_punt(const N::Veld& v,NP binnen,NP normaal) {
                     if (s&1) x=-x;
                     if (s&2) y=-y;
                     const double d=(du*double(x)+dw*double(y))/(l*double(m));
-                    if (d>bd+1e-12) { bd=d; beste_a=x; beste_b=y; beste_m=m; beste_j=j; }
+                    if (d>bd+1e-12) { bd=d; best_a=x; best_b=y; best_m=m; best_j=j; }
                 }
-                const long long na=pa*3-pb*4,nb=pa*4+pb*3;
-                pa=na; pb=nb; m*=5;
+                const long long after=pa*3-pb*4,nb=pa*4+pb*3;
+                pa=after; pb=nb; m*=5;
             }
             // (C * m + R * a) / (1000 * m) = (C * m + R * a) * 2^j / 10^(3 + j)
-            const long long f=1LL<<beste_j;
+            const long long f=1LL<<best_j;
             std::array<std::string,3> t;
-            t[k]=getal(um(c[k]));
-            t[u]=decimaal((Cu*beste_m+R*beste_a)*f,3+beste_j);
-            t[w]=decimaal((Cw*beste_m+R*beste_b)*f,3+beste_j);
-            return uit(t);
+            t[k]=number(um(c[k]));
+            t[u]=decimal((Cu*best_m+R*best_a)*f,3+best_j);
+            t[w]=decimal((Cw*best_m+R*best_b)*f,3+best_j);
+            return out(t);
         }
     }
-    return w_punt(binnen);
+    return w_point(inner);
 }
 
-// ---------------------------------------------------------------- bewerkingen: soorten en parameters
-bool vormop(const std::string& s) { return s=="basis" || s=="min" || s=="plus" || s=="snij"; }
-bool randop(const std::string& s) { return s=="afschuin" || s=="afrond"; }
-bool vlakop(const std::string& s) {
+// ---------------------------------------------------------------- operations: kinds and parameters
+bool shape_op(const std::string& s) { return s=="basis" || s=="min" || s=="plus" || s=="snij"; }
+bool edge_op(const std::string& s) { return s=="afschuin" || s=="afrond"; }
+bool face_op(const std::string& s) {
     return s=="lossing" || s=="schil" || s=="verdik" || s=="verwijder" || s=="verplaats" || s=="verschuif";
 }
 bool directop(const std::string& s) { return s=="verwijder" || s=="verplaats" || s=="verschuif" || s=="lossing"; }
 
-// De bewerking zelf (zonder ["als", voorwaarde, ...]).
-const W& kernop(const W& op) { return op.soort=='[' && op.a.size()==3 && op.a[0].s=="als"?op.a[2]:op; }
-W& kernop(W& op) { return op.soort=='[' && op.a.size()==3 && op.a[0].s=="als"?op.a[2]:op; }
+// The operation itself (without ["als", condition, ...]).
+const W& kernel_op(const W& op) { return op.kind=='[' && op.a.size()==3 && op.a[0].s=="als"?op.a[2]:op; }
+W& kernel_op(W& op) { return op.kind=='[' && op.a.size()==3 && op.a[0].s=="als"?op.a[2]:op; }
 
-struct ParamPad { std::string naam; std::vector<int> pad; bool hoofd=true; std::string soort; };
-void vormparams(const W& v,std::vector<int> voor,std::vector<ParamPad>& uit) {
-    if (v.soort!='[' || v.a.empty()) return;
+struct ParamPath { std::string name; std::vector<int> path; bool run_main=true; std::string kind; };
+void shape_params(const W& v,std::vector<int> before,std::vector<ParamPath>& out) {
+    if (v.kind!='[' || v.a.empty()) return;
     const std::string& s=v.a[0].s;
-    auto p=[&](const char* n,std::vector<int> rest,bool hoofd=true,const char* soort="getal") {
-        auto q=voor; q.insert(q.end(),rest.begin(),rest.end());
-        uit.push_back({n,q,hoofd,soort});
+    auto p=[&](const char* n,std::vector<int> rest,bool run_main=true,const char* kind="getal") {
+        auto q=before; q.insert(q.end(),rest.begin(),rest.end());
+        out.push_back({n,q,run_main,kind});
     };
     if (s=="draai") {
         p("draaias",{2},true,"punt"); p("graden",{3}); p("draaicentrum",{4},true,"punt"); p("verschuiving",{5},true,"punt");
-        auto q=voor; q.push_back(1);
-        vormparams(v.a[1],q,uit);
+        auto q=before; q.push_back(1);
+        shape_params(v.a[1],q,out);
     } else if (s=="patroon") {
-        auto q=voor; q.push_back(1);
-        vormparams(v.a[1],q,uit);
+        auto q=before; q.push_back(1);
+        shape_params(v.a[1],q,out);
         for (std::size_t j=2;j<v.a.size();++j) {
             const std::string n=std::to_string(j-1);
-            uit.push_back({"stap"+n,[&]{ auto r=voor; r.insert(r.end(),{int(j),0}); return r; }(),true,"punt"});
-            uit.push_back({"aantal"+n,[&]{ auto r=voor; r.insert(r.end(),{int(j),1}); return r; }(),true,"getal"});
+            out.push_back({"stap"+n,[&]{ auto r=before; r.insert(r.end(),{int(j),0}); return r; }(),true,"punt"});
+            out.push_back({"aantal"+n,[&]{ auto r=before; r.insert(r.end(),{int(j),1}); return r; }(),true,"getal"});
         }
     } else if (s=="box") {
         p("hoek",{1},true,"punt"); p("maten",{2},true,"punt");
@@ -734,62 +736,62 @@ void vormparams(const W& v,std::vector<int> voor,std::vector<ParamPad>& uit) {
         p("profiel",{1},true,"lijst"); p("begin",{2}); p("lengte",{3});
     }
 }
-std::vector<ParamPad> params_van(const W& op0) {
-    const W& op=kernop(op0);
-    std::vector<ParamPad> uit;
-    if (op.soort!='[' || op.a.empty()) return uit;
+std::vector<ParamPath> params_of(const W& op0) {
+    const W& op=kernel_op(op0);
+    std::vector<ParamPath> out;
+    if (op.kind!='[' || op.a.empty()) return out;
     const std::string& s=op.a[0].s;
-    const int voor=&op==&op0?0:2; // pad binnen ["als", c, op]
-    auto pad=[&](std::vector<int> r){ if (voor) r.insert(r.begin(),voor); return r; };
-    auto p=[&](const char* n,std::vector<int> r,const char* soort="getal") { uit.push_back({n,pad(r),true,soort}); };
-    if (vormop(s) && op.a.size()>1) vormparams(op.a[1],pad({1}),uit);
-    else if (s=="afschuin") { p("randen",{1},"keuze"); if (op.a.size()>2 && op.a[2].soort!='{') p("afstand",{2}); }
-    else if (s=="afrond") { p("randen",{1},"keuze"); if (op.a.size()>2 && op.a[2].soort!='{') p("straal",{2}); }
+    const int before=&op==&op0?0:2; // path inside ["als", c, op]
+    auto path=[&](std::vector<int> r){ if (before) r.insert(r.begin(),before); return r; };
+    auto p=[&](const char* n,std::vector<int> r,const char* kind="getal") { out.push_back({n,path(r),true,kind}); };
+    if (shape_op(s) && op.a.size()>1) shape_params(op.a[1],path({1}),out);
+    else if (s=="afschuin") { p("randen",{1},"keuze"); if (op.a.size()>2 && op.a[2].kind!='{') p("afstand",{2}); }
+    else if (s=="afrond") { p("randen",{1},"keuze"); if (op.a.size()>2 && op.a[2].kind!='{') p("straal",{2}); }
     else if (s=="lossing") { p("vlakken",{1},"keuze"); p("richting",{2},"punt"); p("neutraal",{3},"punt"); p("hoek",{4}); }
     else if (s=="schil" || s=="verdik") { p("vlakken",{1},"keuze"); p("dikte",{2}); }
     else if (s=="offset") p("afstand",{1});
     else if (s=="verwijder") p("vlakken",{1},"keuze");
     else if (s=="verplaats") { p("vlakken",{1},"keuze"); p("verschuiving",{2},"punt"); }
     else if (s=="verschuif") { p("vlakken",{1},"keuze"); p("afstand",{2}); }
-    if (voor) uit.insert(uit.begin(),{"voorwaarde",{1},true,"getal"});
-    return uit;
+    if (before) out.insert(out.begin(),{"voorwaarde",{1},true,"getal"});
+    return out;
 }
-W* knoop(W& w,const std::vector<int>& pad) {
+W* node(W& w,const std::vector<int>& path) {
     W* x=&w;
-    for (int i:pad) { if (x->soort!='[' || i<0 || std::size_t(i)>=x->a.size()) return nullptr; x=&x->a[i]; }
+    for (int i:path) { if (x->kind!='[' || i<0 || std::size_t(i)>=x->a.size()) return nullptr; x=&x->a[i]; }
     return x;
 }
-const W* knoop(const W& w,const std::vector<int>& pad) { return knoop(const_cast<W&>(w),pad); }
-// Pad van een parameter op naam, met onderdeel: "basis.z", "maten.2", "profiel.3", "profiel.3.1".
-std::vector<int> zoek_pad(const W& op,const std::string& naam) {
-    for (auto& p:params_van(op)) if (p.naam==naam) return p.pad;
-    const auto i=naam.find('.');
+const W* node(const W& w,const std::vector<int>& path) { return node(const_cast<W&>(w),path); }
+// Path of a parameter by name, with part: "basis.z", "maten.2", "profiel.3", "profiel.3.1".
+std::vector<int> find_path(const W& op,const std::string& name) {
+    for (auto& p:params_of(op)) if (p.name==name) return p.path;
+    const auto i=name.find('.');
     if (i!=std::string::npos) {
-        auto pad=zoek_pad(op,naam.substr(0,i));
-        std::string rest=naam.substr(i+1);
+        auto path=find_path(op,name.substr(0,i));
+        std::string rest=name.substr(i+1);
         while (!rest.empty()) {
             const auto j=rest.find('.');
-            const std::string deel=rest.substr(0,j);
+            const std::string part=rest.substr(0,j);
             int k=-1;
-            if (deel=="x") k=0; else if (deel=="y") k=1; else if (deel=="z") k=2;
-            else { k=0; for (char c:deel) { eis(c>='0' && c<='9',"onbekende parameter "+naam); k=k*10+(c-'0'); } }
-            pad.push_back(k);
+            if (part=="x") k=0; else if (part=="y") k=1; else if (part=="z") k=2;
+            else { k=0; for (char c:part) { require(c>='0' && c<='9',"unknown parameter "+name); k=k*10+(c-'0'); } }
+            path.push_back(k);
             rest=j==std::string::npos?"":rest.substr(j+1);
         }
-        eis(knoop(op,pad)!=nullptr,"onbekende parameter "+naam);
-        return pad;
+        require(node(op,path)!=nullptr,"unknown parameter "+name);
+        return path;
     }
-    throw Fout("onbekende parameter "+naam);
+    throw Error("unknown parameter "+name);
 }
 
-std::string basisnaam(const W& op0) {
-    const W& op=kernop(op0);
-    eis(op.soort=='[' && !op.a.empty() && op.a[0].soort=='"',"bewerking verwacht: [soort, ...]");
+std::string base_name(const W& op0) {
+    const W& op=kernel_op(op0);
+    require(op.kind=='[' && !op.a.empty() && op.a[0].kind=='"',"operation expected: [kind, ...]");
     const std::string& s=op.a[0].s;
-    if (vormop(s) && op.a.size()>1) {
+    if (shape_op(s) && op.a.size()>1) {
         const W* v=&op.a[1];
-        while (v->soort=='[' && v->a.size()>1 && (v->a[0].s=="draai" || v->a[0].s=="patroon")) v=&v->a[1];
-        const std::string f=v->soort=='[' && !v->a.empty()?v->a[0].s:"";
+        while (v->kind=='[' && v->a.size()>1 && (v->a[0].s=="draai" || v->a[0].s=="patroon")) v=&v->a[1];
+        const std::string f=v->kind=='[' && !v->a.empty()?v->a[0].s:"";
         if (f=="box") return s=="min"?"uitsparing":"blok";
         if (f=="cyl") return s=="min"?"gat":"cilinder";
         if (f=="kegel") return "kegel";
@@ -805,21 +807,21 @@ std::string basisnaam(const W& op0) {
     if (directop(s)) return "direct";
     return s;
 }
-std::string vormnaam(const W& op0) {
-    const W& op=kernop(op0);
-    if (op.a.size()<2 || !vormop(op.a[0].s)) return {};
+std::string shape_name(const W& op0) {
+    const W& op=kernel_op(op0);
+    if (op.a.size()<2 || !shape_op(op.a[0].s)) return {};
     const W* v=&op.a[1];
-    while (v->soort=='[' && v->a.size()>1 && (v->a[0].s=="draai" || v->a[0].s=="patroon")) v=&v->a[1];
-    return v->soort=='[' && !v->a.empty()?v->a[0].s:"";
+    while (v->kind=='[' && v->a.size()>1 && (v->a[0].s=="draai" || v->a[0].s=="patroon")) v=&v->a[1];
+    return v->kind=='[' && !v->a.empty()?v->a[0].s:"";
 }
 
-// Bevat een verwijzing een vlak van deze bewerking?
-bool noemt(const std::string& ref,const std::string& op) {
+// Does a reference contain a face of this operation?
+bool calls(const std::string& ref,const std::string& op) {
     for (std::size_t i=0;i+op.size()<=ref.size();++i) {
         if (ref.compare(i,op.size(),op)!=0) continue;
         const bool begin=i==0 || ref[i-1]=='[' || ref[i-1]=='|' || ref[i-1]=='&';
-        const char na=i+op.size()<ref.size()?ref[i+op.size()]:'\0';
-        if (begin && (na=='/' || na=='.' || na=='[')) return true;
+        const char after=i+op.size()<ref.size()?ref[i+op.size()]:'\0';
+        if (begin && (after=='/' || after=='.' || after=='[')) return true;
     }
     return false;
 }
@@ -827,89 +829,89 @@ bool noemt(const std::string& ref,const std::string& op) {
 } // namespace
 
 
-// ---------------------------------------------------------------- toestand van het model
+// ---------------------------------------------------------------- state of the model
 namespace {
-struct StapData { std::string naam; W op; std::vector<std::string> verwijzingen; };
-struct Uitslag {
-    std::string naam,soort;
-    std::string sleutel;  // namen en opgeloste bewerkingen tot en met deze stap
-    std::string recept;   // opgeloste bewerkingen tot en met deze stap (zonder namen)
-    W op;                 // opgeloste bewerking
-    std::shared_ptr<const Geschiedenis> hist; // tot en met deze stap
-    std::shared_ptr<const Toestand> toestand;
-    std::shared_ptr<const Benoeming> namen;
-    std::uint64_t gebruikt=0;
+struct StepData { std::string name; W op; std::vector<std::string> references; };
+struct FlatPattern {
+    std::string name,kind;
+    std::string key;  // names and resolved operations up to and including this step
+    std::string recipe;   // resolved operations up to and including this step (without names)
+    W op;                 // resolved operation
+    std::shared_ptr<const History> hist; // up to and including this step
+    std::shared_ptr<const State> state;
+    std::shared_ptr<const Naming> names;
+    std::uint64_t used=0;
 };
-// Gedeeld door kopieën van een model. Een uitslag hangt alleen van haar sleutel af; het slot maakt rekenen met
-// twee kopieën tegelijk (in twee draden) veilig, de uitkomst is dezelfde als na elkaar.
+// Shared by copies of a model. A result depends only on its key; the lock makes computing with two copies at
+// once (in two threads) safe, and the outcome is the same as one after the other.
 struct Cache {
-    std::map<std::string,std::shared_ptr<Uitslag>> m;
-    std::uint64_t ronde=0;
+    std::map<std::string,std::shared_ptr<FlatPattern>> m;
+    std::uint64_t rounded=0;
     std::recursive_mutex slot;
 };
 
-// Joker: * staat voor een willekeurige reeks tekens.
-bool joker(const char* p,const char* t) {
+// Wildcard: * stands for any run of characters.
+bool wildcard(const char* p,const char* t) {
     if (*p=='\0') return *t=='\0';
     if (*p=='*') {
-        for (;;) { if (joker(p+1,t)) return true; if (*t=='\0') return false; ++t; }
+        for (;;) { if (wildcard(p+1,t)) return true; if (*t=='\0') return false; ++t; }
     }
-    return *p==*t && joker(p+1,t+1);
+    return *p==*t && wildcard(p+1,t+1);
 }
-bool heeft_joker(const std::string& r) { return r.find('*')!=std::string::npos; }
-std::vector<int> vind_vlakken(const Benoeming& nm,const std::string& ref) {
-    std::vector<int> uit;
-    if (heeft_joker(ref)) {
-        for (std::size_t i=0;i<nm.vlakken.size();++i)
-            if (joker(ref.c_str(),zonder(nm.vlakken[i],'#').c_str()) || joker(ref.c_str(),nm.vlakken[i].c_str())) uit.push_back(int(i));
-        return uit;
+bool has_wildcard(const std::string& r) { return r.find('*')!=std::string::npos; }
+std::vector<int> locate_faces(const Naming& nm,const std::string& ref) {
+    std::vector<int> out;
+    if (has_wildcard(ref)) {
+        for (std::size_t i=0;i<nm.faces.size();++i)
+            if (wildcard(ref.c_str(),without(nm.faces[i],'#').c_str()) || wildcard(ref.c_str(),nm.faces[i].c_str())) out.push_back(int(i));
+        return out;
     }
-    for (std::size_t i=0;i<nm.vlakken.size();++i) if (nm.vlakken[i]==ref) uit.push_back(int(i));
-    if (!uit.empty()) return uit;
-    for (std::size_t i=0;i<nm.vlakken.size();++i) if (vlak_past(ref,nm.vlakken[i])) uit.push_back(int(i));
-    if (!uit.empty() || !heeft(ref,'#')) return uit;
-    for (std::size_t i=0;i<nm.vlakken.size();++i) if (nm.vlakken[i]==zonder(ref,'#')) uit.push_back(int(i));
-    return uit;
+    for (std::size_t i=0;i<nm.faces.size();++i) if (nm.faces[i]==ref) out.push_back(int(i));
+    if (!out.empty()) return out;
+    for (std::size_t i=0;i<nm.faces.size();++i) if (face_past(ref,nm.faces[i])) out.push_back(int(i));
+    if (!out.empty() || !has(ref,'#')) return out;
+    for (std::size_t i=0;i<nm.faces.size();++i) if (nm.faces[i]==without(ref,'#')) out.push_back(int(i));
+    return out;
 }
-bool vlak_past2(const std::string& ref,const std::string& naam) {
-    return vlak_past(ref,naam) || (heeft(ref,'#') && zonder(ref,'#')==naam);
+bool face_past2(const std::string& ref,const std::string& name) {
+    return face_past(ref,name) || (has(ref,'#') && without(ref,'#')==name);
 }
-bool ribbe_past(const std::string& ref,const std::string& naam) {
-    if (ref==naam) return true;
-    const auto r=ontleed(ref),e=ontleed(naam);
-    if (!r.geldig || !e.geldig) return false;
-    return (vlak_past2(r.a,e.a) && vlak_past2(r.b,e.b)) || (vlak_past2(r.a,e.b) && vlak_past2(r.b,e.a));
+bool edge_past(const std::string& ref,const std::string& name) {
+    if (ref==name) return true;
+    const auto r=parse(ref),e=parse(name);
+    if (!r.valid || !e.valid) return false;
+    return (face_past2(r.a,e.a) && face_past2(r.b,e.b)) || (face_past2(r.a,e.b) && face_past2(r.b,e.a));
 }
-std::vector<int> vind_ribben(const Benoeming& nm,const std::string& ref) {
-    std::vector<int> uit;
-    if (heeft_joker(ref)) {
-        const auto r=ontleed(ref);
-        if (!r.geldig) return uit;
-        for (std::size_t i=0;i<nm.ribben.size();++i) {
-            const auto e=ontleed(nm.ribben[i]);
-            if (!e.geldig) continue;
-            const std::string a=zonder(e.a,'#'),b=zonder(e.b,'#');
-            if (a==b) continue; // naad binnen één vlak
-            if ((joker(r.a.c_str(),a.c_str()) && joker(r.b.c_str(),b.c_str())) ||
-                (joker(r.a.c_str(),b.c_str()) && joker(r.b.c_str(),a.c_str()))) uit.push_back(int(i));
+std::vector<int> locate_edges(const Naming& nm,const std::string& ref) {
+    std::vector<int> out;
+    if (has_wildcard(ref)) {
+        const auto r=parse(ref);
+        if (!r.valid) return out;
+        for (std::size_t i=0;i<nm.edges.size();++i) {
+            const auto e=parse(nm.edges[i]);
+            if (!e.valid) continue;
+            const std::string a=without(e.a,'#'),b=without(e.b,'#');
+            if (a==b) continue; // seam inside one face
+            if ((wildcard(r.a.c_str(),a.c_str()) && wildcard(r.b.c_str(),b.c_str())) ||
+                (wildcard(r.a.c_str(),b.c_str()) && wildcard(r.b.c_str(),a.c_str()))) out.push_back(int(i));
         }
-        return uit;
+        return out;
     }
-    for (std::size_t i=0;i<nm.ribben.size();++i) if (nm.ribben[i]==ref) uit.push_back(int(i));
-    if (!uit.empty()) return uit;
-    for (std::size_t i=0;i<nm.ribben.size();++i) if (ribbe_past(ref,nm.ribben[i])) uit.push_back(int(i));
-    if (heeft(ref,'~') && uit.size()>1) {
-        std::vector<int> zelfde;
-        const std::string n=ref.substr(buiten_haken(ref,'~',true));
-        for (int i:uit) if (nm.ribben[i].size()>=n.size() && nm.ribben[i].compare(nm.ribben[i].size()-n.size(),n.size(),n)==0)
-            zelfde.push_back(i);
-        if (!zelfde.empty()) return zelfde;
+    for (std::size_t i=0;i<nm.edges.size();++i) if (nm.edges[i]==ref) out.push_back(int(i));
+    if (!out.empty()) return out;
+    for (std::size_t i=0;i<nm.edges.size();++i) if (edge_past(ref,nm.edges[i])) out.push_back(int(i));
+    if (has(ref,'~') && out.size()>1) {
+        std::vector<int> same;
+        const std::string n=ref.substr(outer_hooks(ref,'~',true));
+        for (int i:out) if (nm.edges[i].size()>=n.size() && nm.edges[i].compare(nm.edges[i].size()-n.size(),n.size(),n)==0)
+            same.push_back(i);
+        if (!same.empty()) return same;
     }
-    return uit;
+    return out;
 }
-std::array<NP,2> doos(const N::Kromme& k) {
+std::array<NP,2> box(const N::Curve& k) {
     NP lo=k.p.front(),hi=lo;
-    for (auto q:bemonster(k,1e-4)) {
+    for (auto q:sample_mesh(k,1e-4)) {
         lo={std::min(lo.x,q.x),std::min(lo.y,q.y),std::min(lo.z,q.z)};
         hi={std::max(hi.x,q.x),std::max(hi.y,q.y),std::max(hi.z,q.z)};
     }
@@ -917,364 +919,364 @@ std::array<NP,2> doos(const N::Kromme& k) {
 }
 } // namespace
 
-struct Model::Binnen {
-    std::string naam="model";
+struct Model::Inner {
+    std::string name="model";
     std::vector<std::pair<std::string,std::string>> parameters;
-    std::vector<StapData> stappen;
+    std::vector<StepData> steps;
     std::vector<std::pair<std::string,W>> rest;
-    std::map<std::string,std::pair<double,double>> bereik; // openbare parameters: min, max
+    std::map<std::string,std::pair<double,double>> range; // public parameters: min, max
     std::shared_ptr<Cache> cache=std::make_shared<Cache>();
-    // Berekend (gedeeld bij kopiëren; leeg na een wijziging).
-    mutable std::shared_ptr<const std::vector<std::shared_ptr<Uitslag>>> uit;
-    mutable Meting meting;
-    std::string melding;
+    // Computed (shared on copy; empty after a change).
+    mutable std::shared_ptr<const std::vector<std::shared_ptr<FlatPattern>>> out;
+    mutable Measurement measurement;
+    std::string message;
 
-    std::map<std::string,double> waarden() const {
+    std::map<std::string,double> values() const {
         std::map<std::string,double> m;
         for (auto& [k,v]:parameters) m[k]=std::stod(v);
         return m;
     }
-    static W ingevuld(const W& op,const std::map<std::string,double>& w) {
+    static W filled_in(const W& op,const std::map<std::string,double>& w) {
         W x=op;
-        prm::Rekenaar r{w};
-        prm::vul(x,r);
+        prm::Calculator r{w};
+        prm::fill(x,r);
         return x;
     }
-    void zeker_gebouwd(Uitslag& u) const {
+    void certain_built(FlatPattern& u) const {
         std::lock_guard<std::recursive_mutex> slot(cache->slot);
-        if (u.toestand) return;
+        if (u.state) return;
         const auto t0=std::chrono::steady_clock::now();
-        try { u.toestand=bouw_recept(u.recept); }
-        catch (const std::exception& e) { throw Fout(u.naam+": "+e.what()); }
-        meting.ms_bouw+=ms_sinds(t0);
-        ++meting.gebouwd;
+        try { u.state=build_recipe(u.recipe); }
+        catch (const std::exception& e) { throw Error(u.name+": "+e.what()); }
+        measurement.ms_build+=ms_since(t0);
+        ++measurement.built;
     }
-    void zeker_benoemd(Uitslag& u) const {
+    void certain_named(FlatPattern& u) const {
         std::lock_guard<std::recursive_mutex> slot(cache->slot);
-        zeker_gebouwd(u);
-        if (u.namen) return;
+        certain_built(u);
+        if (u.names) return;
         try {
             auto t0=std::chrono::steady_clock::now();
-            const auto& schil=schil_van(*u.toestand);
-            meting.ms_schil+=ms_sinds(t0);
-            // Het net van de viewport (koorde 0,5 mm); faalt het netten, dan een andere koorde.
+            const auto& shell=shell_of(*u.state);
+            measurement.ms_shell+=ms_since(t0);
+            // The mesh for the viewport (chord 0.5 mm); if meshing fails, another chord.
             t0=std::chrono::steady_clock::now();
-            Lichaam l(u.toestand);
-            std::string reden;
+            Solid l(u.state);
+            std::string reason;
             for (double k:{.5,.35,.8,.25,1.5}) {
-                try { l.weergave(k); reden.clear(); break; }
-                catch (const std::exception& e) { if (reden.empty()) reden=e.what(); }
+                try { l.display(k); reason.clear(); break; }
+                catch (const std::exception& e) { if (reason.empty()) reason=e.what(); }
             }
-            if (!reden.empty()) throw Fout(reden);
-            meting.ms_net+=ms_sinds(t0);
+            if (!reason.empty()) throw Error(reason);
+            measurement.ms_mesh+=ms_since(t0);
             t0=std::chrono::steady_clock::now();
-            u.namen=std::make_shared<const Benoeming>(benoem(schil,*u.toestand->weergave,*u.hist));
-            meting.ms_namen+=ms_sinds(t0);
-        } catch (const std::exception& e) { throw Fout(u.naam+": "+e.what()); }
-        ++meting.benoemd;
+            u.names=std::make_shared<const Naming>(label(shell,*u.state->display,*u.hist));
+            measurement.ms_names+=ms_since(t0);
+        } catch (const std::exception& e) { throw Error(u.name+": "+e.what()); }
+        ++measurement.named;
     }
-    const std::vector<std::shared_ptr<Uitslag>>& bereken() const;
-    const Uitslag& laatste() const {
-        const auto& r=bereken();
+    const std::vector<std::shared_ptr<FlatPattern>>& compute() const;
+    const FlatPattern& last() const {
+        const auto& r=compute();
         for (std::size_t i=r.size();i-->0;) if (r[i]) return *r[i];
-        throw Fout("leeg model");
+        throw Error("empty model");
     }
-    int stap(const std::string& n) const {
-        for (std::size_t i=0;i<stappen.size();++i) if (stappen[i].naam==n) return int(i);
+    int step(const std::string& n) const {
+        for (std::size_t i=0;i<steps.size();++i) if (steps[i].name==n) return int(i);
         return -1;
     }
-    int vereist(const std::string& n) const {
-        const int k=stap(n);
-        eis(k>=0,"onbekende bewerking "+n);
+    int required(const std::string& n) const {
+        const int k=step(n);
+        require(k>=0,"unknown operation "+n);
         return k;
     }
-    std::string unieke_naam(const std::string& basis) const {
-        for (int i=1;;++i) { const std::string n=basis+std::to_string(i); if (stap(n)<0) return n; }
+    std::string unique_name(const std::string& base) const {
+        for (int i=1;;++i) { const std::string n=base+std::to_string(i); if (step(n)<0) return n; }
     }
-    // Variabele die een uitdrukking alleen noemt ("=H"), anders "".
-    std::string kale_variabele(const W& x) const {
-        if (!is_uitdrukking(x)) return {};
+    // The variable an expression just names ("=H"), otherwise "".
+    std::string bare_variable(const W& x) const {
+        if (!is_expression(x)) return {};
         const std::string n=trim(x.s.substr(1));
         for (auto& [k,v]:parameters) if (k==n) return k;
         return {};
     }
-    void zet_var(const std::string& n,double x) {
-        if (auto it=bereik.find(n);it!=bereik.end())
-            eis(x>=it->second.first && x<=it->second.second,
-                n+" = "+getal(x)+" buiten het bereik ["+getal(it->second.first)+", "+getal(it->second.second)+"]");
-        for (auto& [k,v]:parameters) if (k==n) { v=getal(x); return; }
-        parameters.push_back({n,getal(x)});
+    void set_var(const std::string& n,double x) {
+        if (auto it=range.find(n);it!=range.end())
+            require(x>=it->second.first && x<=it->second.second,
+                n+" = "+number(x)+" outside the range ["+number(it->second.first)+", "+number(it->second.second)+"]");
+        for (auto& [k,v]:parameters) if (k==n) { v=number(x); return; }
+        parameters.push_back({n,number(x)});
     }
-    double ingevulde_waarde(int k,const std::vector<int>& pad) const {
-        const W op=ingevuld(stappen[k].op,waarden());
-        const W* x=knoop(op,pad);
-        eis(x!=nullptr,"onbekende parameter");
+    double filled_in_value(int k,const std::vector<int>& path) const {
+        const W op=filled_in(steps[k].op,values());
+        const W* x=node(op,path);
+        require(x!=nullptr,"unknown parameter");
         return num(*x);
     }
-    std::string paramnaam(int k,const std::vector<int>& pad) const;
-    // Verander een getal in de boom met d: een getal direct, een variabele ("=H") via de variabele, een
-    // uitdrukking in één variabele via die variabele (lineair), anders wordt de uitdrukking een getal.
-    void verhoog(int k,const std::vector<int>& pad,double d);
-    void zet_getal(int k,const std::vector<int>& pad,double x) {
-        W* n=knoop(stappen[k].op,pad);
-        eis(n!=nullptr,"onbekende parameter");
-        const std::string v=kale_variabele(*n);
-        if (!v.empty()) zet_var(v,x);
-        else *n=w_getal(x);
+    std::string param_name(int k,const std::vector<int>& path) const;
+    // Change a number in the tree by d: a number directly, a variable ("=H") via the variable, an expression in
+    // one variable via that variable (linear), otherwise the expression becomes a number.
+    void increase(int k,const std::vector<int>& path,double d);
+    void set_number(int k,const std::vector<int>& path,double x) {
+        W* n=node(steps[k].op,path);
+        require(n!=nullptr,"unknown parameter");
+        const std::string v=bare_variable(*n);
+        if (!v.empty()) set_var(v,x);
+        else *n=w_number(x);
     }
-    std::vector<std::pair<std::vector<int>,double>> vormdelta(int k,const Drager& d,double dt) const;
-    void duw_vorm(int k,const Drager& d,double dt);
-    void verwijder_stap(int k,std::string& melding);
-    std::string voeg_direct(const std::string& soort,const std::string& vlak,const W& extra);
+    std::vector<std::pair<std::vector<int>,double>> shape_delta(int k,const Surface& d,double dt) const;
+    void push_shape(int k,const Surface& d,double dt);
+    void remove_step(int k,std::string& message);
+    std::string add_direct(const std::string& kind,const std::string& face,const W& extra);
 };
 
-const std::vector<std::shared_ptr<Uitslag>>& Model::Binnen::bereken() const {
-    if (uit) return *uit;
+const std::vector<std::shared_ptr<FlatPattern>>& Model::Inner::compute() const {
+    if (out) return *out;
     std::lock_guard<std::recursive_mutex> slot(cache->slot);
-    if (uit) return *uit;
+    if (out) return *out;
     const auto t0=std::chrono::steady_clock::now();
-    meting=Meting{};
-    const auto w=waarden();
+    measurement=Measurement{};
+    const auto w=values();
     auto& c=*cache;
-    ++c.ronde;
-    auto rij=std::make_shared<std::vector<std::shared_ptr<Uitslag>>>();
-    std::shared_ptr<Uitslag> vorige;
-    std::string sleutel,recept;
-    for (std::size_t k=0;k<stappen.size();++k) {
-        const auto& sd=stappen[k];
+    ++c.rounded;
+    auto row=std::make_shared<std::vector<std::shared_ptr<FlatPattern>>>();
+    std::shared_ptr<FlatPattern> previous;
+    std::string key,recipe;
+    for (std::size_t k=0;k<steps.size();++k) {
+        const auto& sd=steps[k];
         W op;
-        try { op=ingevuld(sd.op,w); }
-        catch (const std::exception& e) { throw Fout(sd.naam+": "+e.what()); }
-        if (op.soort=='[' && op.a.size()==3 && op.a[0].s=="als") {
-            if (op.a[1].soort!='#' || num(op.a[1])==0) { rij->push_back(nullptr); continue; }
+        try { op=filled_in(sd.op,w); }
+        catch (const std::exception& e) { throw Error(sd.name+": "+e.what()); }
+        if (op.kind=='[' && op.a.size()==3 && op.a[0].s=="als") {
+            if (op.a[1].kind!='#' || num(op.a[1])==0) { row->push_back(nullptr); continue; }
             W x=op.a[2];
             op=std::move(x);
         }
-        eis(op.soort=='[' && !op.a.empty() && op.a[0].soort=='"',sd.naam+": bewerking verwacht");
-        const std::string soort=op.a[0].s;
-        std::vector<Bron::Rand> randen;
-        std::vector<int> vlakken;
-        if (!sd.verwijzingen.empty() && (randop(soort) || vlakop(soort))) {
-            eis(vorige!=nullptr,sd.naam+": verwijzing zonder lichaam ervoor");
-            eis(op.a.size()>=2,sd.naam+": keuze ontbreekt");
-            zeker_benoemd(*vorige);
-            const auto& nm=*vorige->namen;
-            const auto& g=schil_van(*vorige->toestand);
-            W sel; sel.soort='{';
-            W lijst=w_lijst();
-            if (randop(soort)) {
-                std::set<int> gekozen;
-                for (auto& ref:sd.verwijzingen) {
-                    const auto r=vind_ribben(nm,ref);
-                    eis(!r.empty(),sd.naam+": ribbe "+ref+" niet gevonden in "+vorige->naam);
-                    gekozen.insert(r.begin(),r.end());
+        require(op.kind=='[' && !op.a.empty() && op.a[0].kind=='"',sd.name+": operation expected");
+        const std::string kind=op.a[0].s;
+        std::vector<Source::EdgeRef> edges;
+        std::vector<int> faces;
+        if (!sd.references.empty() && (edge_op(kind) || face_op(kind))) {
+            require(previous!=nullptr,sd.name+": reference without a solid before it");
+            require(op.a.size()>=2,sd.name+": missing choice");
+            certain_named(*previous);
+            const auto& nm=*previous->names;
+            const auto& g=shell_of(*previous->state);
+            W sel; sel.kind='{';
+            W list=w_list();
+            if (edge_op(kind)) {
+                std::set<int> chosen;
+                for (auto& ref:sd.references) {
+                    const auto r=locate_edges(nm,ref);
+                    require(!r.empty(),sd.name+": edge "+ref+" not found in "+previous->name);
+                    chosen.insert(r.begin(),r.end());
                 }
-                // Aaneensluitende stukken met hetzelfde paar vlakken (een cirkel in vier bogen) zijn één
-                // ribbe van de kern: één omhullende, één rand voor de namen.
-                const std::vector<int> rij(gekozen.begin(),gekozen.end());
-                auto paar=[&](int i){ std::string x=zonder(nm.vlakken.at(nm.buren[i][0]),'#'),y=zonder(nm.vlakken.at(nm.buren[i][1]),'#');
+                // Connected pieces with the same pair of faces (a circle in four arcs) are one edge of the
+                // kernel: one envelope, one edge for the names.
+                const std::vector<int> row(chosen.begin(),chosen.end());
+                auto pairing=[&](int i){ std::string x=without(nm.faces.at(nm.neighbors[i][0]),'#'),y=without(nm.faces.at(nm.neighbors[i][1]),'#');
                                      if (y<x) std::swap(x,y); return x+"|"+y; };
-                std::vector<int> ouder(rij.size());
-                for (std::size_t i=0;i<rij.size();++i) ouder[i]=int(i);
-                auto wortel=[&](int i){ while (ouder[i]!=i) i=ouder[i]=ouder[ouder[i]]; return i; };
-                for (std::size_t i=0;i<rij.size();++i) for (std::size_t j=i+1;j<rij.size();++j) {
-                    const auto& p=g.ribben[rij[i]];
-                    const auto& q=g.ribben[rij[j]];
-                    if ((p.a==q.a || p.a==q.b || p.b==q.a || p.b==q.b) && paar(rij[i])==paar(rij[j]))
-                        ouder[wortel(int(j))]=wortel(int(i));
+                std::vector<int> parent(row.size());
+                for (std::size_t i=0;i<row.size();++i) parent[i]=int(i);
+                auto root=[&](int i){ while (parent[i]!=i) i=parent[i]=parent[parent[i]]; return i; };
+                for (std::size_t i=0;i<row.size();++i) for (std::size_t j=i+1;j<row.size();++j) {
+                    const auto& p=g.edges[row[i]];
+                    const auto& q=g.edges[row[j]];
+                    if ((p.a==q.a || p.a==q.b || p.b==q.a || p.b==q.b) && pairing(row[i])==pairing(row[j]))
+                        parent[root(int(j))]=root(int(i));
                 }
-                std::map<int,std::vector<int>> groepen;
-                for (std::size_t i=0;i<rij.size();++i) groepen[wortel(int(i))].push_back(rij[i]);
-                for (auto& [w0,leden]:groepen) {
-                    std::array<NP,2> d=doos(g.ribben[leden[0]].kromme);
-                    std::vector<NP> monsters;
-                    for (int i:leden) {
-                        const auto e=doos(g.ribben[i].kromme);
+                std::map<int,std::vector<int>> groups;
+                for (std::size_t i=0;i<row.size();++i) groups[root(int(i))].push_back(row[i]);
+                for (auto& [w0,members]:groups) {
+                    std::array<NP,2> d=box(g.edges[members[0]].curve);
+                    std::vector<NP> samples;
+                    for (int i:members) {
+                        const auto e=box(g.edges[i].curve);
                         d[0]={std::min(d[0].x,e[0].x),std::min(d[0].y,e[0].y),std::min(d[0].z,e[0].z)};
                         d[1]={std::max(d[1].x,e[1].x),std::max(d[1].y,e[1].y),std::max(d[1].z,e[1].z)};
-                        for (auto& q:bemonster(g.ribben[i].kromme,.5)) monsters.push_back(q);
+                        for (auto& q:sample_mesh(g.edges[i].curve,.5)) samples.push_back(q);
                     }
-                    W duo=w_lijst();
-                    duo.a={nm_punt(d[0]),nm_punt(d[1])};
-                    lijst.a.push_back(duo);
-                    const int i=leden[0];
-                    const auto x=nm.buren[i];
-                    std::string naam=leden.size()==1?nm.ribben[i]:paar(i);
-                    randen.push_back({naam,x[0]>=0?nm.vlakken[x[0]]:"",x[1]>=0?nm.vlakken[x[1]]:"",monsters});
+                    W duo=w_list();
+                    duo.a={nm_point(d[0]),nm_point(d[1])};
+                    list.a.push_back(duo);
+                    const int i=members[0];
+                    const auto x=nm.neighbors[i];
+                    std::string name=members.size()==1?nm.edges[i]:pairing(i);
+                    edges.push_back({name,x[0]>=0?nm.faces[x[0]]:"",x[1]>=0?nm.faces[x[1]]:"",samples});
                 }
-                sel.o={{"soort",w_tekst("randen")},{"lijst",lijst}};
+                sel.o={{"soort",w_text("randen")},{"lijst",list}};
             } else {
-                std::set<int> gekozen;
-                for (auto& ref:sd.verwijzingen) {
-                    const auto r=vind_vlakken(nm,ref);
-                    eis(!r.empty(),sd.naam+": vlak "+ref+" niet gevonden in "+vorige->naam);
-                    gekozen.insert(r.begin(),r.end());
+                std::set<int> chosen;
+                for (auto& ref:sd.references) {
+                    const auto r=locate_faces(nm,ref);
+                    require(!r.empty(),sd.name+": face "+ref+" not found in "+previous->name);
+                    chosen.insert(r.begin(),r.end());
                 }
-                for (int f:gekozen) { lijst.a.push_back(exact_punt(g.velden[f],nm.binnen[f],nm.normaal[f])); vlakken.push_back(f); }
-                sel.o={{"soort",w_tekst("vlakken")},{"punten",lijst}};
+                for (int f:chosen) { list.a.push_back(exact_point(g.fields[f],nm.inner[f],nm.normal[f])); faces.push_back(f); }
+                sel.o={{"soort",w_text("vlakken")},{"punten",list}};
             }
             op.a[1]=sel;
-        } else if ((randop(soort) || vlakop(soort)) && vorige && op.a.size()>1 && op.a[1].soort=='{') {
-            // Keuze op coördinaten (een recept zonder namen): de gekozen ribben en vlakken voor de namen.
-            const W* l=op.a[1].veld(randop(soort)?"lijst":"punten");
-            if (l && l->soort=='[' && !l->a.empty()) {
-                zeker_benoemd(*vorige);
-                const auto& nm=*vorige->namen;
-                const auto& g=schil_van(*vorige->toestand);
+        } else if ((edge_op(kind) || face_op(kind)) && previous && op.a.size()>1 && op.a[1].kind=='{') {
+            // Choice by coordinates (a recipe without names): the chosen edges and faces for the names.
+            const W* l=op.a[1].field(edge_op(kind)?"lijst":"punten");
+            if (l && l->kind=='[' && !l->a.empty()) {
+                certain_named(*previous);
+                const auto& nm=*previous->names;
+                const auto& g=shell_of(*previous->state);
                 try {
-                    if (randop(soort)) {
-                        std::vector<std::array<NP,2>> dozen;
-                        for (auto& r:g.ribben) dozen.push_back(doos(r.kromme));
-                        for (auto& paar:l->a) {
-                            const NP p=punt3(paar.a.at(0)),q=punt3(paar.a.at(1));
+                    if (edge_op(kind)) {
+                        std::vector<std::array<NP,2>> boxes;
+                        for (auto& r:g.edges) boxes.push_back(box(r.curve));
+                        for (auto& pairing:l->a) {
+                            const NP p=point3(pairing.a.at(0)),q=point3(pairing.a.at(1));
                             const NP lo{std::min(p.x,q.x),std::min(p.y,q.y),std::min(p.z,q.z)};
                             const NP hi{std::max(p.x,q.x),std::max(p.y,q.y),std::max(p.z,q.z)};
-                            int beste=-1;
+                            int best=-1;
                             double bd=1e300;
-                            for (std::size_t i=0;i<dozen.size();++i) {
-                                const double d=norm(dozen[i][0]-lo)+norm(dozen[i][1]-hi);
-                                if (d<bd) { bd=d; beste=int(i); }
+                            for (std::size_t i=0;i<boxes.size();++i) {
+                                const double d=norm(boxes[i][0]-lo)+norm(boxes[i][1]-hi);
+                                if (d<bd) { bd=d; best=int(i); }
                             }
-                            if (beste<0 || bd>1e-3*std::max(1.,norm(hi-lo))) continue;
-                            const auto x=nm.buren[beste];
-                            randen.push_back({nm.ribben[beste],x[0]>=0?nm.vlakken[x[0]]:"",x[1]>=0?nm.vlakken[x[1]]:"",
-                                              bemonster(g.ribben[beste].kromme,.5)});
+                            if (best<0 || bd>1e-3*std::max(1.,norm(hi-lo))) continue;
+                            const auto x=nm.neighbors[best];
+                            edges.push_back({nm.edges[best],x[0]>=0?nm.faces[x[0]]:"",x[1]>=0?nm.faces[x[1]]:"",
+                                              sample_mesh(g.edges[best].curve,.5)});
                         }
                     } else {
-                        const Lichaam lv(vorige->toestand);
-                        for (auto& p:l->a) vlakken.push_back(lv.vlak_bij(cp(punt3(p))));
+                        const Solid lv(previous->state);
+                        for (auto& p:l->a) faces.push_back(lv.face_at(cp(point3(p))));
                     }
-                } catch (const std::exception& e) { throw Fout(sd.naam+": "+e.what()); }
+                } catch (const std::exception& e) { throw Error(sd.name+": "+e.what()); }
             }
         }
-        const std::string opj=tekst(op);
-        recept+=(recept.empty()?"":",")+opj;
-        sleutel+=sd.naam+"="+opj+";";
-        std::shared_ptr<Uitslag> u;
-        if (auto it=c.m.find(sleutel);it!=c.m.end()) { u=it->second; ++meting.hergebruikt; }
+        const std::string opj=text(op);
+        recipe+=(recipe.empty()?"":",")+opj;
+        key+=sd.name+"="+opj+";";
+        std::shared_ptr<FlatPattern> u;
+        if (auto it=c.m.find(key);it!=c.m.end()) { u=it->second; ++measurement.reused; }
         else {
-            u=std::make_shared<Uitslag>();
-            u->naam=sd.naam; u->soort=soort; u->sleutel=sleutel; u->recept=recept; u->op=op;
-            auto h=std::make_shared<Geschiedenis>(vorige?*vorige->hist:Geschiedenis{});
+            u=std::make_shared<FlatPattern>();
+            u->name=sd.name; u->kind=kind; u->key=key; u->recipe=recipe; u->op=op;
+            auto h=std::make_shared<History>(previous?*previous->hist:History{});
             try {
-                if (vormop(soort)) for (auto& d:bewerkingsdragers(op,sd.naam,int(k))) h->dragers.push_back(d);
-                else if (randop(soort) || soort=="schil" || soort=="verdik" || soort=="offset") {
-                    Bron b;
-                    b.stap=int(k); b.naam=sd.naam; b.soort=soort; b.randen=std::move(randen);
-                    if (randop(soort) && op.a.size()>2 && op.a[2].soort=='#') b.maat=num(op.a[2]);
-                    if (soort=="offset") b.afstanden={num(op.a.at(1))};
-                    else if (!randop(soort)) { const double t=num(op.a.at(2)); b.maat=t; b.afstanden={-t,0,t}; }
-                    h->bronnen.push_back(std::move(b));
-                } else if ((soort=="verplaats" || soort=="verschuif" || soort=="lossing") && vorige && vorige->namen) {
-                    // Het verplaatste vlak houdt zijn naam: een nieuwe drager met die naam.
-                    const auto& nm=*vorige->namen;
-                    for (int f:vlakken) {
-                        const int i=nm.drager[f];
+                if (shape_op(kind)) for (auto& d:operation_surfaces(op,sd.name,int(k))) h->surfaces.push_back(d);
+                else if (edge_op(kind) || kind=="schil" || kind=="verdik" || kind=="offset") {
+                    Source b;
+                    b.step=int(k); b.name=sd.name; b.kind=kind; b.edges=std::move(edges);
+                    if (edge_op(kind) && op.a.size()>2 && op.a[2].kind=='#') b.size=num(op.a[2]);
+                    if (kind=="offset") b.distances={num(op.a.at(1))};
+                    else if (!edge_op(kind)) { const double t=num(op.a.at(2)); b.size=t; b.distances={-t,0,t}; }
+                    h->sources.push_back(std::move(b));
+                } else if ((kind=="verplaats" || kind=="verschuif" || kind=="lossing") && previous && previous->names) {
+                    // The moved face keeps its name: a new surface with that name.
+                    const auto& nm=*previous->names;
+                    for (int f:faces) {
+                        const int i=nm.surface[f];
                         if (i<0) continue;
-                        Drager d=h->dragers[i];
-                        if (soort=="verplaats") d.o=d.o+punt3(op.a.at(2));
-                        else if (soort=="verschuif") d=verschoven(d,num(op.a.at(2)));
+                        Surface d=h->surfaces[i];
+                        if (kind=="verplaats") d.o=d.o+point3(op.a.at(2));
+                        else if (kind=="verschuif") d=shifted(d,num(op.a.at(2)));
                         else {
-                            if (d.soort!=0) continue;
-                            const NP n=d.z*d.teken,R=eenheid(punt3(op.a.at(2))),Nn=punt3(op.a.at(3));
+                            if (d.kind!=0) continue;
+                            const NP n=d.z*d.sign,R=unit(point3(op.a.at(2))),Nn=point3(op.a.at(3));
                             if (std::abs(dot(n,R))>1e-9) continue;
                             const double a=num(op.a.at(4))*wkern::pi_d/180;
                             d.o=Nn+n*dot(n,d.o-Nn);
-                            d.z=(n*wkern::wis::cos(a)+R*wkern::wis::sin(a))*d.teken;
+                            d.z=(n*wkern::dmath::cos(a)+R*wkern::dmath::sin(a))*d.sign;
                         }
-                        d.naam=nm.vlakken[f]; d.stap=int(k); d.bron=i;
-                        h->dragers.push_back(d);
+                        d.name=nm.faces[f]; d.step=int(k); d.source=i;
+                        h->surfaces.push_back(d);
                     }
                 }
-            } catch (const std::exception& e) { throw Fout(sd.naam+": "+e.what()); }
+            } catch (const std::exception& e) { throw Error(sd.name+": "+e.what()); }
             u->hist=h;
-            c.m[sleutel]=u;
+            c.m[key]=u;
         }
-        u->gebruikt=c.ronde;
-        rij->push_back(u);
-        vorige=u;
+        u->used=c.rounded;
+        row->push_back(u);
+        previous=u;
     }
-    eis(vorige!=nullptr,"leeg model");
-    zeker_benoemd(*vorige);
-    // Cache: wat een paar rondes niet meer gebruikt werd, valt weg.
+    require(previous!=nullptr,"empty model");
+    certain_named(*previous);
+    // Cache: what has not been used for a few rounds drops out.
     if (c.m.size()>64)
-        for (auto it=c.m.begin();it!=c.m.end();) it=it->second->gebruikt+4<c.ronde?c.m.erase(it):std::next(it);
-    uit=rij;
-    meting.ms=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-t0).count();
-    return *uit;
+        for (auto it=c.m.begin();it!=c.m.end();) it=it->second->used+4<c.rounded?c.m.erase(it):std::next(it);
+    out=row;
+    measurement.ms=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-t0).count();
+    return *out;
 }
 
-std::string Model::Binnen::paramnaam(int k,const std::vector<int>& pad) const {
-    std::string beste;
-    std::size_t lengte=0;
-    for (auto& p:params_van(stappen[k].op)) {
-        if (p.pad.size()>pad.size() || !std::equal(p.pad.begin(),p.pad.end(),pad.begin())) continue;
-        if (beste.empty() || p.pad.size()>lengte || (p.pad.size()==lengte && p.hoofd)) {
-            beste=p.naam;
-            lengte=p.pad.size();
+std::string Model::Inner::param_name(int k,const std::vector<int>& path) const {
+    std::string best;
+    std::size_t length=0;
+    for (auto& p:params_of(steps[k].op)) {
+        if (p.path.size()>path.size() || !std::equal(p.path.begin(),p.path.end(),path.begin())) continue;
+        if (best.empty() || p.path.size()>length || (p.path.size()==length && p.run_main)) {
+            best=p.name;
+            length=p.path.size();
             static const char* xyz[]={"x","y","z"};
-            for (std::size_t i=p.pad.size();i<pad.size();++i)
-                beste+="."+(pad[i]<3 && p.soort=="punt"?std::string(xyz[pad[i]]):std::to_string(pad[i]));
+            for (std::size_t i=p.path.size();i<path.size();++i)
+                best+="."+(path[i]<3 && p.kind=="punt"?std::string(xyz[path[i]]):std::to_string(path[i]));
         }
     }
-    return stappen[k].naam+"."+beste;
+    return steps[k].name+"."+best;
 }
 
 namespace {
-// Uitdrukking plus d: een getal achteraan wordt bijgesteld ("=H+50" -> "=H+70"), anders komt het erbij.
-W met_verschil(const W& x,double d) {
+// Expression plus d: a trailing number is adjusted ("=H+50" -> "=H+70"), otherwise it is appended.
+W with_difference(const W& x,double d) {
     std::string e=trim(x.s.substr(1));
     std::size_t i=e.size();
     while (i>0 && ((e[i-1]>='0' && e[i-1]<='9') || e[i-1]=='.')) --i;
     double c=0;
-    std::string kern=e;
+    std::string kernel=e;
     if (i<e.size() && i>0 && (e[i-1]=='+' || e[i-1]=='-') && i>=2 && e[i-2]!='e' && e[i-2]!='E') {
-        int diepte=0;
-        bool boven=true;
-        for (std::size_t j=0;j+1<i;++j) { if (e[j]=='(') ++diepte; else if (e[j]==')') --diepte; }
-        boven=diepte==0;
-        if (boven) {
+        int depth=0;
+        bool upper=true;
+        for (std::size_t j=0;j+1<i;++j) { if (e[j]=='(') ++depth; else if (e[j]==')') --depth; }
+        upper=depth==0;
+        if (upper) {
             c=std::stod(e.substr(i))*(e[i-1]=='-'?-1:1);
-            kern=trim(e.substr(0,i-1));
+            kernel=trim(e.substr(0,i-1));
         }
     }
     c+=d;
-    bool eenvoudig=true;
-    for (char ch:kern) if (!(std::isalnum((unsigned char)ch) || ch=='_' || ch=='.' || ch=='*' || ch=='/' || ch=='(' || ch==')')) eenvoudig=false;
-    if (kern!=e || eenvoudig) {} else kern="("+kern+")";
-    if (c==0) return w_tekst("="+kern);
-    return w_tekst("="+kern+(c>0?"+":"-")+getal(std::abs(c)));
+    bool simple=true;
+    for (char ch:kernel) if (!(std::isalnum((unsigned char)ch) || ch=='_' || ch=='.' || ch=='*' || ch=='/' || ch=='(' || ch==')')) simple=false;
+    if (kernel!=e || simple) {} else kernel="("+kernel+")";
+    if (c==0) return w_text("="+kernel);
+    return w_text("="+kernel+(c>0?"+":"-")+number(std::abs(c)));
 }
 } // namespace
 
-void Model::Binnen::verhoog(int k,const std::vector<int>& pad,double d) {
-    W* n=knoop(stappen[k].op,pad);
-    eis(n!=nullptr,"onbekende parameter");
+void Model::Inner::increase(int k,const std::vector<int>& path,double d) {
+    W* n=node(steps[k].op,path);
+    require(n!=nullptr,"unknown parameter");
     d=um(d);
-    if (n->soort=='#') { *n=w_getal(um(num(*n)+d)); return; }
-    eis(is_uitdrukking(*n),"getal verwacht in "+paramnaam(k,pad));
-    if (const auto v=kale_variabele(*n);!v.empty()) { zet_var(v,um(waarden()[v]+d)); return; }
-    *n=met_verschil(*n,d);
+    if (n->kind=='#') { *n=w_number(um(num(*n)+d)); return; }
+    require(is_expression(*n),"number expected in "+param_name(k,path));
+    if (const auto v=bare_variable(*n);!v.empty()) { set_var(v,um(values()[v]+d)); return; }
+    *n=with_difference(*n,d);
 }
 
-// Paden en veranderingen van een vorm-element dat dt langs zijn eigen buitennormaal schuift.
-std::vector<std::pair<std::vector<int>,double>> Model::Binnen::vormdelta(int k,const Drager& d,double dt) const {
-    const W op=ingevuld(stappen[k].op,waarden());
-    std::vector<int> pad;
-    if (&kernop(op)!=&op) pad.push_back(2);
-    pad.push_back(1);
-    const W* v=&kernop(op).a.at(1);
-    while (v->soort=='[' && v->a.size()>1 && (v->a[0].s=="draai" || v->a[0].s=="patroon")) { v=&v->a[1]; pad.push_back(1); }
+// Paths and changes of a shape element that shifts by dt along its own outward normal.
+std::vector<std::pair<std::vector<int>,double>> Model::Inner::shape_delta(int k,const Surface& d,double dt) const {
+    const W op=filled_in(steps[k].op,values());
+    std::vector<int> path;
+    if (&kernel_op(op)!=&op) path.push_back(2);
+    path.push_back(1);
+    const W* v=&kernel_op(op).a.at(1);
+    while (v->kind=='[' && v->a.size()>1 && (v->a[0].s=="draai" || v->a[0].s=="patroon")) { v=&v->a[1]; path.push_back(1); }
     const std::string s=v->a.at(0).s;
     const std::string& e=d.element;
-    std::vector<std::pair<std::vector<int>,double>> uit;
-    auto p=[&](std::vector<int> r,double x){ auto q=pad; q.insert(q.end(),r.begin(),r.end()); uit.push_back({q,x}); };
+    std::vector<std::pair<std::vector<int>,double>> out;
+    auto p=[&](std::vector<int> r,double x){ auto q=path; q.insert(q.end(),r.begin(),r.end()); out.push_back({q,x}); };
     if (s=="box") {
         const int i=e=="links"||e=="rechts"?0:e=="voor"||e=="achter"?1:2;
         if (e=="rechts" || e=="achter" || e=="boven") p({2,i},dt);
         else { p({1,i},-dt); p({2,i},dt); }
     } else if (s=="cyl" || s=="kegel") {
-        const NP u=as_van(v->a.back());
+        const NP u=axis_of(v->a.back());
         const double r0=num(v->a[2]),r1=s=="cyl"?r0:num(v->a[3]),L=num(v->a[v->a.size()-2]);
         const double kk=(r1-r0)/L;
         const int h=s=="cyl"?3:4;
@@ -1289,769 +1291,772 @@ std::vector<std::pair<std::vector<int>,double>> Model::Binnen::vormdelta(int k,c
     } else if (s=="bol") p({2},dt);
     else if (s=="torus" && e=="wand") p({3},dt);
     else if ((s=="omw" || s.rfind("prism_",0)==0) && e.rfind("zijde",0)==0) {
-        const auto pr=profiel_van(v->a[1]);
+        const auto pr=profile_of(v->a[1]);
         const std::size_t n=pr.size(),i=std::stoul(e.substr(5))-1;
-        double opp=0;
-        for (std::size_t j=0;j<n;++j) { const auto& a=pr[j]; const auto& b=pr[(j+1)%n]; opp+=a[0]*b[1]-b[0]*a[1]; }
-        const double zin=opp>0?1:-1;
+        double area=0;
+        for (std::size_t j=0;j<n;++j) { const auto& a=pr[j]; const auto& b=pr[(j+1)%n]; area+=a[0]*b[1]-b[0]*a[1]; }
+        const double sense=area>0?1:-1;
         const auto& a=pr[i];
         const auto& a1=pr[(i+1)%n];
-        const double ux=a1[0]-a[0],uy=a1[1]-a[1],lu=wkern::wis::hypot(ux,uy);
-        const std::array<double,2> m{uy*zin/lu,-ux*zin/lu};
+        const double ux=a1[0]-a[0],uy=a1[1]-a[1],lu=wkern::dmath::hypot(ux,uy);
+        const std::array<double,2> m{uy*sense/lu,-ux*sense/lu};
         const std::array<double,2> a2{a[0]+m[0]*dt,a[1]+m[1]*dt};
-        // Snijpunt van de verschoven lijn i met buurlijn j; evenwijdig: het eindpunt q schuift mee.
-        auto snij=[&](std::size_t j,std::size_t q)->std::array<double,2> {
+        // Intersection of the offset line i with neighbor line j; parallel: the end point q shifts along.
+        auto cut=[&](std::size_t j,std::size_t q)->std::array<double,2> {
             const auto& c=pr[j];
             const auto& c2=pr[(j+1)%n];
             const double wx=c2[0]-c[0],wy=c2[1]-c[1];
             const double det=ux*wy-uy*wx;
-            if (std::abs(det)<=1e-12*lu*wkern::wis::hypot(wx,wy)) return {pr[q][0]+m[0]*dt,pr[q][1]+m[1]*dt};
+            if (std::abs(det)<=1e-12*lu*wkern::dmath::hypot(wx,wy)) return {pr[q][0]+m[0]*dt,pr[q][1]+m[1]*dt};
             const double t=((c[0]-a2[0])*wy-(c[1]-a2[1])*wx)/det;
             return {a2[0]+ux*t,a2[1]+uy*t};
         };
-        const auto pi=snij((i+n-1)%n,i),pj=snij((i+1)%n,(i+1)%n);
+        const auto pi=cut((i+n-1)%n,i),pj=cut((i+1)%n,(i+1)%n);
         p({1,int(i),0},pi[0]-a[0]); p({1,int(i),1},pi[1]-a[1]);
         p({1,int((i+1)%n),0},pj[0]-a1[0]); p({1,int((i+1)%n),1},pj[1]-a1[1]);
     } else if (s.rfind("prism_",0)==0 && (e=="begin" || e=="eind")) {
         if (e=="begin") { p({2},-dt); p({3},dt); } else p({3},dt);
     }
-    // Patroon of draai: de paden wijzen naar de binnenste vorm (zelfde vorm, zelfde maat).
-    std::vector<std::pair<std::vector<int>,double>> echt;
-    for (auto& x:uit) if (x.second!=0) echt.push_back(x);
-    return echt;
+    // Pattern or rotation: the paths point to the innermost shape (same shape, same size).
+    std::vector<std::pair<std::vector<int>,double>> real;
+    for (auto& x:out) if (x.second!=0) real.push_back(x);
+    return real;
 }
 
-void Model::Binnen::duw_vorm(int k,const Drager& d,double dt) {
-    const auto delta=vormdelta(k,d,dt);
-    eis(!delta.empty(),"duwen: element "+d.element+" van "+stappen[k].naam+" heeft geen maat");
-    bool getallen=true;
-    for (auto& [pad,x]:delta) getallen=getallen && knoop(stappen[k].op,pad)->soort=='#';
-    if (!getallen) {
-        // Hangt de plaats van dit element van precies één variabele af (lineair), dan verandert die.
-        auto w=waarden();
-        auto positie=[&](const std::map<std::string,double>& x) {
-            W op=ingevuld(stappen[k].op,x);
-            for (auto& q:bewerkingsdragers(kernop(op),stappen[k].naam,k))
-                if (q.naam==d.naam) return q.soort==0?dot(q.z,q.o):q.r;
-            throw Fout("duwen: element "+d.naam+" verdwenen");
+void Model::Inner::push_shape(int k,const Surface& d,double dt) {
+    const auto delta=shape_delta(k,d,dt);
+    require(!delta.empty(),"push: element "+d.element+" of "+steps[k].name+" has no size");
+    bool numbers=true;
+    for (auto& [path,x]:delta) numbers=numbers && node(steps[k].op,path)->kind=='#';
+    if (!numbers) {
+        // If the position of this element depends on exactly one variable (linearly), that variable changes.
+        auto w=values();
+        auto position=[&](const std::map<std::string,double>& x) {
+            W op=filled_in(steps[k].op,x);
+            for (auto& q:operation_surfaces(kernel_op(op),steps[k].name,k))
+                if (q.name==d.name) return q.kind==0?dot(q.z,q.o):q.r;
+            throw Error("push: element "+d.name+" disappeared");
         };
-        const double p0=positie(w);
-        std::string enige;
+        const double p0=position(w);
+        std::string only;
         double c=0;
-        int aantal=0;
+        int count=0;
         for (auto& [v,x]:parameters) {
             auto w1=w; w1[v]+=1;
             auto w2=w; w2[v]+=2;
-            const double p1=positie(w1),p2=positie(w2);
+            const double p1=position(w1),p2=position(w2);
             if (p1==p0) continue;
-            ++aantal;
-            if (std::abs((p2-p1)-(p1-p0))<=1e-9*std::max(1.,std::abs(p1-p0))) { enige=v; c=p1-p0; }
+            ++count;
+            if (std::abs((p2-p1)-(p1-p0))<=1e-9*std::max(1.,std::abs(p1-p0))) { only=v; c=p1-p0; }
         }
-        if (aantal==1 && !enige.empty()) {
-            zet_var(enige,um(w[enige]+dt/c));
-            melding="variabele "+enige+" = "+getal(um(w[enige]+dt/c));
+        if (count==1 && !only.empty()) {
+            set_var(only,um(w[only]+dt/c));
+            message="variable "+only+" = "+number(um(w[only]+dt/c));
             return;
         }
     }
-    for (auto& [pad,x]:delta) verhoog(k,pad,x);
-    melding="parameter "+paramnaam(k,delta.front().first)+(delta.size()>1?" e.a.":"");
+    for (auto& [path,x]:delta) increase(k,path,x);
+    message="parameter "+param_name(k,delta.front().first)+(delta.size()>1?" e.a.":"");
 }
 
-void Model::Binnen::verwijder_stap(int k,std::string& m) {
-    const std::string naam=stappen[k].naam;
-    stappen.erase(stappen.begin()+k);
-    m+=(m.empty()?"":"; ")+std::string("bewerking ")+naam+" verwijderd";
-    // Verwijzingen naar vlakken van die bewerking vallen weg; een keuze zonder verwijzingen ook.
-    for (std::size_t j=0;j<stappen.size();++j) {
-        auto& v=stappen[j].verwijzingen;
+void Model::Inner::remove_step(int k,std::string& m) {
+    const std::string name=steps[k].name;
+    steps.erase(steps.begin()+k);
+    m+=(m.empty()?"":"; ")+std::string("operation ")+name+" removed";
+    // References to faces of that operation drop out; a choice without references too.
+    for (std::size_t j=0;j<steps.size();++j) {
+        auto& v=steps[j].references;
         if (v.empty()) continue;
         const auto n=v.size();
-        v.erase(std::remove_if(v.begin(),v.end(),[&](const std::string& r){ return noemt(r,naam); }),v.end());
-        if (v.empty() && n) { verwijder_stap(int(j),m); return; }
+        v.erase(std::remove_if(v.begin(),v.end(),[&](const std::string& r){ return calls(r,name); }),v.end());
+        if (v.empty() && n) { remove_step(int(j),m); return; }
     }
 }
 
-std::string Model::Binnen::voeg_direct(const std::string& soort,const std::string& vlak,const W& extra) {
-    W op=w_lijst();
-    W sel; sel.soort='{';
-    sel.o={{"soort",w_tekst("vlakken")},{"punten",w_lijst()}};
-    op.a={w_tekst(soort),sel};
-    if (extra.soort) for (auto& x:extra.a) op.a.push_back(x);
-    const std::string n=unieke_naam("direct");
-    stappen.push_back({n,op,{vlak}});
-    melding="directe bewerking "+n+" ("+soort+")";
+std::string Model::Inner::add_direct(const std::string& kind,const std::string& face,const W& extra) {
+    W op=w_list();
+    W sel; sel.kind='{';
+    sel.o={{"soort",w_text("vlakken")},{"punten",w_list()}};
+    op.a={w_text(kind),sel};
+    if (extra.kind) for (auto& x:extra.a) op.a.push_back(x);
+    const std::string n=unique_name("direct");
+    steps.push_back({n,op,{face}});
+    message="direct operation "+n+" ("+kind+")";
     return n;
 }
 
 // ---------------------------------------------------------------- Model
-Model::Model():b_(std::make_shared<Binnen>()) {}
-Model::Binnen& Model::eigen() {
-    if (b_.use_count()>1) b_=std::make_shared<Binnen>(*b_);
-    b_->uit.reset();
-    b_->melding.clear();
+Model::Model():b_(std::make_shared<Inner>()) {}
+Model::Inner& Model::own() {
+    if (b_.use_count()>1) b_=std::make_shared<Inner>(*b_);
+    b_->out.reset();
+    b_->message.clear();
     return *b_;
 }
 
-Model Model::apart() const {
+Model Model::separate() const {
     Model m;
-    m.b_=std::make_shared<Binnen>(*b_);
+    m.b_=std::make_shared<Inner>(*b_);
     m.b_->cache=std::make_shared<Cache>();
-    m.b_->uit.reset();
+    m.b_->out.reset();
     return m;
 }
 
-Model Model::lees(const std::string& json) {
+Model Model::read(const std::string& json) {
     Model m;
     auto& b=*m.b_;
     W w;
-    try { w=lees_w(json); } catch (const std::exception& e) { throw Fout(std::string("model: ")+e.what()); }
-    if (w.soort=='[' && !w.a.empty() && w.a[0].soort=='{') { W x=w.a[0]; w=std::move(x); }
+    try { w=read_w(json); } catch (const std::exception& e) { throw Error(std::string("model: ")+e.what()); }
+    if (w.kind=='[' && !w.a.empty() && w.a[0].kind=='{') { W x=w.a[0]; w=std::move(x); }
     W ops;
-    const W* boom=nullptr;
-    if (w.soort=='[') ops=w;
+    const W* tree=nullptr;
+    if (w.kind=='[') ops=w;
     else {
-        eis(w.soort=='{',"model: object of lijst verwacht");
+        require(w.kind=='{',"model: object or list expected");
         for (auto& [k,v]:w.o) {
-            if (k=="naam") b.naam=v.s;
-            else if (k=="parameters") for (auto& [n,x]:v.o) { eis(x.soort=='#',"model: parameter "+n+" is geen getal"); b.parameters.push_back({n,x.s}); }
+            if (k=="naam") b.name=v.s;
+            else if (k=="parameters") for (auto& [n,x]:v.o) { require(x.kind=='#',"model: parameter "+n+" is not a number"); b.parameters.push_back({n,x.s}); }
             else if (k=="ops") ops=v;
-            else if (k=="boom") boom=&v;
+            else if (k=="boom") tree=&v;
             else if (k=="bereik") for (auto& [n,x]:v.o) {
-                eis(x.soort=='[' && x.a.size()==2,"model: bereik van "+n+" als [min, max]");
-                b.bereik[n]={num(x.a[0]),num(x.a[1])};
+                require(x.kind=='[' && x.a.size()==2,"model: range of "+n+" as [min, max]");
+                b.range[n]={num(x.a[0]),num(x.a[1])};
             }
             else b.rest.push_back({k,v});
         }
     }
-    eis(ops.soort=='[',"model: geen bewerkingen");
+    require(ops.kind=='[',"model: no operations");
     for (std::size_t i=0;i<ops.a.size();++i) {
-        StapData s;
+        StepData s;
         s.op=ops.a[i];
-        if (boom && i<boom->a.size()) {
-            const W& x=boom->a[i];
-            if (auto n=x.veld("naam")) s.naam=n->s;
-            if (auto r=x.veld("verwijzingen")) for (auto& q:r->a) s.verwijzingen.push_back(q.s);
+        if (tree && i<tree->a.size()) {
+            const W& x=tree->a[i];
+            if (auto n=x.field("naam")) s.name=n->s;
+            if (auto r=x.field("verwijzingen")) for (auto& q:r->a) s.references.push_back(q.s);
         }
-        if (s.naam.empty()) s.naam=b.unieke_naam(basisnaam(s.op));
-        eis(b.stap(s.naam)<0,"model: dubbele naam "+s.naam);
-        b.stappen.push_back(std::move(s));
+        if (s.name.empty()) s.name=b.unique_name(base_name(s.op));
+        require(b.step(s.name)<0,"model: duplicate name "+s.name);
+        b.steps.push_back(std::move(s));
     }
     return m;
 }
 
 std::string Model::json() const {
     const auto& b=*b_;
-    std::shared_ptr<const std::vector<std::shared_ptr<Uitslag>>> r;
-    try { b.bereken(); r=b.uit; } catch (const Fout&) {}
-    std::string u="{\n \"naam\": \""+b.naam+"\",\n \"parameters\": {";
+    std::shared_ptr<const std::vector<std::shared_ptr<FlatPattern>>> r;
+    try { b.compute(); r=b.out; } catch (const Error&) {}
+    std::string u="{\n \"naam\": \""+b.name+"\",\n \"parameters\": {";
     for (std::size_t i=0;i<b.parameters.size();++i)
         u+=(i?", ":"")+std::string("\"")+b.parameters[i].first+"\": "+b.parameters[i].second;
     u+="},\n \"ops\": [";
-    for (std::size_t i=0;i<b.stappen.size();++i) {
-        W op=b.stappen[i].op;
-        // De laatst opgeloste keuze, zodat het recept ook zonder het model bouwt.
-        if (r && i<r->size() && (*r)[i] && !b.stappen[i].verwijzingen.empty()) {
-            W& k=kernop(op);
+    for (std::size_t i=0;i<b.steps.size();++i) {
+        W op=b.steps[i].op;
+        // The last resolved choice, so the recipe also builds without the model.
+        if (r && i<r->size() && (*r)[i] && !b.steps[i].references.empty()) {
+            W& k=kernel_op(op);
             if (k.a.size()>1 && (*r)[i]->op.a.size()>1) k.a[1]=(*r)[i]->op.a[1];
         }
-        u+=(i?",\n  ":"\n  ")+tekst(op);
+        u+=(i?",\n  ":"\n  ")+text(op);
     }
     u+="\n ],\n \"boom\": [";
-    for (std::size_t i=0;i<b.stappen.size();++i) {
-        u+=(i?",\n  ":"\n  ")+std::string("{\"naam\": \"")+b.stappen[i].naam+"\"";
-        if (!b.stappen[i].verwijzingen.empty()) {
+    for (std::size_t i=0;i<b.steps.size();++i) {
+        u+=(i?",\n  ":"\n  ")+std::string("{\"naam\": \"")+b.steps[i].name+"\"";
+        if (!b.steps[i].references.empty()) {
             u+=", \"verwijzingen\": [";
-            for (std::size_t j=0;j<b.stappen[i].verwijzingen.size();++j)
-                u+=(j?", \"":"\"")+b.stappen[i].verwijzingen[j]+"\"";
+            for (std::size_t j=0;j<b.steps[i].references.size();++j)
+                u+=(j?", \"":"\"")+b.steps[i].references[j]+"\"";
             u+="]";
         }
         u+="}";
     }
     u+="\n ]";
-    if (!b.bereik.empty()) {
+    if (!b.range.empty()) {
         u+=",\n \"bereik\": {";
-        bool eerste=true;
-        for (auto& [k,v]:b.parameters) if (auto it=b.bereik.find(k);it!=b.bereik.end()) {
-            u+=(eerste?"":", ")+std::string("\"")+k+"\": ["+getal(it->second.first)+", "+getal(it->second.second)+"]";
-            eerste=false;
+        bool first=true;
+        for (auto& [k,v]:b.parameters) if (auto it=b.range.find(k);it!=b.range.end()) {
+            u+=(first?"":", ")+std::string("\"")+k+"\": ["+number(it->second.first)+", "+number(it->second.second)+"]";
+            first=false;
         }
         u+="}";
     }
-    for (auto& [k,v]:b.rest) u+=",\n \""+k+"\": "+tekst(v);
+    for (auto& [k,v]:b.rest) u+=",\n \""+k+"\": "+text(v);
     return u+"\n}\n";
 }
-std::string Model::recept() const {
-    const auto& r=b_->bereken();
-    std::string u="{\"naam\": \""+b_->naam+"\", \"ops\": [";
-    bool eerste=true;
-    for (auto& x:r) if (x) { u+=(eerste?"\n  ":",\n  ")+tekst(x->op); eerste=false; }
+std::string Model::recipe() const {
+    const auto& r=b_->compute();
+    std::string u="{\"naam\": \""+b_->name+"\", \"ops\": [";
+    bool first=true;
+    for (auto& x:r) if (x) { u+=(first?"\n  ":",\n  ")+text(x->op); first=false; }
     return u+"\n]}\n";
 }
 
-std::vector<std::pair<std::string,double>> Model::variabelen() const {
+std::vector<std::pair<std::string,double>> Model::variables() const {
     std::vector<std::pair<std::string,double>> v;
     for (auto& [k,x]:b_->parameters) v.push_back({k,std::stod(x)});
     return v;
 }
-double Model::variabele(const std::string& n) const {
+double Model::variable(const std::string& n) const {
     for (auto& [k,x]:b_->parameters) if (k==n) return std::stod(x);
-    throw Fout("onbekende variabele "+n);
+    throw Error("unknown variable "+n);
 }
-void Model::zet_variabele(const std::string& n,double x) {
-    auto& b=eigen();
-    b.zet_var(n,x);
-    b.melding="variabele "+n+" = "+getal(x);
+void Model::set_variable(const std::string& n,double x) {
+    auto& b=own();
+    b.set_var(n,x);
+    b.message="variable "+n+" = "+number(x);
 }
 
-std::string Model::voeg_toe(const std::string& j,const std::string& naam,const std::vector<std::string>& verwijzingen) {
+std::string Model::add(const std::string& j,const std::string& name,const std::vector<std::string>& references) {
     W op;
-    try { op=lees_w(j); } catch (const std::exception& e) { throw Fout(std::string("voeg_toe: ")+e.what()); }
-    const std::string basis=basisnaam(op);
-    auto& b=eigen();
-    const std::string n=naam.empty()?b.unieke_naam(basis):naam;
-    eis(b.stap(n)<0,"voeg_toe: naam "+n+" bestaat al");
-    eis(n.find_first_of("/|[]#~&.=\"")==std::string::npos,"voeg_toe: naam zonder / | [ ] # ~ & . = \"");
-    b.stappen.push_back({n,op,verwijzingen});
-    b.melding="bewerking "+n+" toegevoegd";
+    try { op=read_w(j); } catch (const std::exception& e) { throw Error(std::string("add: ")+e.what()); }
+    const std::string base=base_name(op);
+    auto& b=own();
+    const std::string n=name.empty()?b.unique_name(base):name;
+    require(b.step(n)<0,"add: name "+n+" already exists");
+    require(n.find_first_of("/|[]#~&.=\"")==std::string::npos,"add: name without / | [ ] # ~ & . = \"");
+    b.steps.push_back({n,op,references});
+    b.message="operation "+n+" added";
     return n;
 }
-void Model::verwijder_bewerking(const std::string& n) {
-    auto& b=eigen();
-    const int k=b.vereist(n);
-    b.verwijder_stap(k,b.melding);
+void Model::remove_operation(const std::string& n) {
+    auto& b=own();
+    const int k=b.required(n);
+    b.remove_step(k,b.message);
 }
-int Model::aantal_bewerkingen() const { return int(b_->stappen.size()); }
-int Model::index(const std::string& n) const { return b_->stap(n); }
-ModelBewerking Model::bewerking(int i) const {
+int Model::num_operations() const { return int(b_->steps.size()); }
+int Model::index(const std::string& n) const { return b_->step(n); }
+ModelOperation Model::operation(int i) const {
     const auto& b=*b_;
-    eis(i>=0 && std::size_t(i)<b.stappen.size(),"onbekende bewerking");
-    const auto& s=b.stappen[i];
-    ModelBewerking m;
-    m.naam=s.naam;
-    const W& op=kernop(s.op);
-    m.soort=op.a.at(0).s;
-    m.vorm=vormnaam(s.op);
-    m.verwijzingen=s.verwijzingen;
-    W vul;
-    bool gevuld=false;
-    try { vul=b.ingevuld(s.op,b.waarden()); gevuld=true; } catch (const std::exception&) {}
-    if (gevuld && &kernop(s.op)!=&s.op) m.actief=vul.a.at(1).soort=='#' && num(vul.a[1])!=0;
-    for (auto& p:params_van(s.op)) {
-        if (!p.hoofd) continue;
+    require(i>=0 && std::size_t(i)<b.steps.size(),"unknown operation");
+    const auto& s=b.steps[i];
+    ModelOperation m;
+    m.name=s.name;
+    const W& op=kernel_op(s.op);
+    m.kind=op.a.at(0).s;
+    m.shape=shape_name(s.op);
+    m.references=s.references;
+    W fill;
+    bool filled=false;
+    try { fill=b.filled_in(s.op,b.values()); filled=true; } catch (const std::exception&) {}
+    if (filled && &kernel_op(s.op)!=&s.op) m.active=fill.a.at(1).kind=='#' && num(fill.a[1])!=0;
+    for (auto& p:params_of(s.op)) {
+        if (!p.run_main) continue;
         ModelParameter x;
-        x.naam=p.naam;
-        x.soort=p.soort;
-        const W* r=knoop(s.op,p.pad);
+        x.name=p.name;
+        x.kind=p.kind;
+        const W* r=node(s.op,p.path);
         if (!r) continue;
-        x.tekst=r->soort=='"' && !is_uitdrukking(*r)?r->s:(r->soort=='"'?r->s:tekst(*r));
-        const W* f=gevuld?knoop(vul,p.pad):nullptr;
+        x.text=r->kind=='"' && !is_expression(*r)?r->s:(r->kind=='"'?r->s:text(*r));
+        const W* f=filled?node(fill,p.path):nullptr;
         try {
-            if (f && f->soort=='#') x.getal=num(*f);
-            else if (f && f->soort=='[' && f->a.size()==3 && f->a[0].soort=='#') x.punt=cp(punt3(*f));
+            if (f && f->kind=='#') x.number=num(*f);
+            else if (f && f->kind=='[' && f->a.size()==3 && f->a[0].kind=='#') x.point=cp(point3(*f));
         } catch (const std::exception&) {}
         m.parameters.push_back(x);
     }
     return m;
 }
-ModelBewerking Model::bewerking(const std::string& n) const { return bewerking(b_->vereist(n)); }
+ModelOperation Model::operation(const std::string& n) const { return operation(b_->required(n)); }
 
-void Model::zet_parameter(const std::string& op,const std::string& p,double x) {
-    if (op.empty()) { zet_variabele(p,x); return; }
-    auto& b=eigen();
-    const int k=b.vereist(op);
-    const auto pad=zoek_pad(b.stappen[k].op,p);
-    b.zet_getal(k,pad,x);
-    b.melding="parameter "+op+"."+p+" = "+getal(x);
+void Model::set_parameter(const std::string& op,const std::string& p,double x) {
+    if (op.empty()) { set_variable(p,x); return; }
+    auto& b=own();
+    const int k=b.required(op);
+    const auto path=find_path(b.steps[k].op,p);
+    b.set_number(k,path,x);
+    b.message="parameter "+op+"."+p+" = "+number(x);
 }
-void Model::zet_parameter(const std::string& op,const std::string& p,P x) {
-    auto& b=eigen();
-    const int k=b.vereist(op);
-    auto pad=zoek_pad(b.stappen[k].op,p);
-    W* n=knoop(b.stappen[k].op,pad);
-    eis(n && n->soort=='[' && n->a.size()==3,op+"."+p+": punt verwacht");
+void Model::set_parameter(const std::string& op,const std::string& p,P x) {
+    auto& b=own();
+    const int k=b.required(op);
+    auto path=find_path(b.steps[k].op,p);
+    W* n=node(b.steps[k].op,path);
+    require(n && n->kind=='[' && n->a.size()==3,op+"."+p+": point expected");
     const double c[3]={x.x,x.y,x.z};
-    for (int i=0;i<3;++i) { auto q=pad; q.push_back(i); b.zet_getal(k,q,c[i]); }
-    b.melding="parameter "+op+"."+p+" = "+tekst(w_punt(np(x)));
+    for (int i=0;i<3;++i) { auto q=path; q.push_back(i); b.set_number(k,q,c[i]); }
+    b.message="parameter "+op+"."+p+" = "+text(w_point(np(x)));
 }
-void Model::zet_parameter(const std::string& op,const std::string& p,const std::string& t) {
-    auto& b=eigen();
-    const int k=b.vereist(op);
-    const auto pad=zoek_pad(b.stappen[k].op,p);
-    W* n=knoop(b.stappen[k].op,pad);
-    W nieuw;
+void Model::set_parameter(const std::string& op,const std::string& p,const std::string& t) {
+    auto& b=own();
+    const int k=b.required(op);
+    const auto path=find_path(b.steps[k].op,p);
+    W* n=node(b.steps[k].op,path);
+    W created;
     const char c=t.empty()?'\0':t[0];
-    if (c=='=' || c=='\0') nieuw=w_tekst(t);
+    if (c=='=' || c=='\0') created=w_text(t);
     else if (c=='[' || c=='{' || c=='"' || c=='-' || (c>='0' && c<='9')) {
-        try { nieuw=lees_w(t); } catch (const std::exception& e) { throw Fout(op+"."+p+": "+e.what()); }
-    } else nieuw=w_tekst(t);
-    *n=nieuw;
-    b.melding="parameter "+op+"."+p+" = "+t;
+        try { created=read_w(t); } catch (const std::exception& e) { throw Error(op+"."+p+": "+e.what()); }
+    } else created=w_text(t);
+    *n=created;
+    b.message="parameter "+op+"."+p+" = "+t;
 }
-void Model::zet_verwijzingen(const std::string& op,const std::vector<std::string>& v) {
-    auto& b=eigen();
-    b.stappen[b.vereist(op)].verwijzingen=v;
-    b.melding="verwijzingen van "+op;
+void Model::set_references(const std::string& op,const std::vector<std::string>& v) {
+    auto& b=own();
+    b.steps[b.required(op)].references=v;
+    b.message="references of "+op;
 }
 
-Lichaam Model::lichaam() const { return Lichaam(b_->laatste().toestand); }
-Lichaam Model::lichaam_na(const std::string& n) const {
-    const int k=b_->vereist(n);
-    const auto& r=b_->bereken();
-    eis(r[k]!=nullptr,n+": bewerking niet actief");
-    b_->zeker_gebouwd(*r[k]);
-    return Lichaam(r[k]->toestand);
+Solid Model::solid() const { return Solid(b_->last().state); }
+Solid Model::solid_after(const std::string& n) const {
+    const int k=b_->required(n);
+    const auto& r=b_->compute();
+    require(r[k]!=nullptr,n+": operation not active");
+    b_->certain_built(*r[k]);
+    return Solid(r[k]->state);
 }
-const std::vector<std::string>& Model::vlaknamen() const { return b_->laatste().namen->vlakken; }
-const std::vector<std::string>& Model::ribbenamen() const { return b_->laatste().namen->ribben; }
-std::vector<std::string> Model::vlaknamen_na(const std::string& n) const {
-    const int k=b_->vereist(n);
-    const auto& r=b_->bereken();
-    eis(r[k]!=nullptr,n+": bewerking niet actief");
-    b_->zeker_benoemd(*r[k]);
-    return r[k]->namen->vlakken;
+const std::vector<std::string>& Model::face_names() const { return b_->last().names->faces; }
+const std::vector<std::string>& Model::edge_names() const { return b_->last().names->edges; }
+std::vector<std::string> Model::face_names_after(const std::string& n) const {
+    const int k=b_->required(n);
+    const auto& r=b_->compute();
+    require(r[k]!=nullptr,n+": operation not active");
+    b_->certain_named(*r[k]);
+    return r[k]->names->faces;
 }
-std::vector<std::string> Model::ribbenamen_na(const std::string& n) const {
-    const int k=b_->vereist(n);
-    const auto& r=b_->bereken();
-    eis(r[k]!=nullptr,n+": bewerking niet actief");
-    b_->zeker_benoemd(*r[k]);
-    return r[k]->namen->ribben;
+std::vector<std::string> Model::edge_names_after(const std::string& n) const {
+    const int k=b_->required(n);
+    const auto& r=b_->compute();
+    require(r[k]!=nullptr,n+": operation not active");
+    b_->certain_named(*r[k]);
+    return r[k]->names->edges;
 }
-int Model::vlak(const std::string& n) const {
-    const auto v=vind_vlakken(*b_->laatste().namen,n);
+int Model::face(const std::string& n) const {
+    const auto v=locate_faces(*b_->last().names,n);
     return v.empty()?-1:v.front();
 }
-int Model::ribbe(const std::string& n) const {
-    const auto v=vind_ribben(*b_->laatste().namen,n);
+int Model::edge(const std::string& n) const {
+    const auto v=locate_edges(*b_->last().names,n);
     return v.empty()?-1:v.front();
 }
 
 namespace {
-// Het vlak in het eindresultaat, met zijn naamgegevens.
-struct Gekozen { const Uitslag* u; int f; const Benoeming* nm; const Geschiedenis* h; };
-Gekozen kies(const Model::Binnen& b,const std::string& vlak,const char* wat) {
-    const auto& u=b.laatste();
-    const auto v=vind_vlakken(*u.namen,vlak);
-    eis(!v.empty(),std::string(wat)+": geen vlak "+vlak);
-    // Delen van één vlak (dezelfde drager of dezelfde bron) gelden samen.
-    const auto& nm=*u.namen;
-    for (int f:v) eis(nm.drager[f]==nm.drager[v[0]] && nm.bron[f]==nm.bron[v[0]] &&
-                      nm.herkomst[f].element==nm.herkomst[v[0]].element,
-                      std::string(wat)+": "+vlak+" heeft delen uit verschillende bewerkingen, kies er één (#n)");
-    return {&u,v.front(),u.namen.get(),u.hist.get()};
+// The face in the final result, with its name data.
+struct Chosen { const FlatPattern* u; int f; const Naming* nm; const History* h; };
+Chosen choose(const Model::Inner& b,const std::string& face,const char* what) {
+    const auto& u=b.last();
+    const auto v=locate_faces(*u.names,face);
+    require(!v.empty(),std::string(what)+": no face "+face);
+    // Parts of one face (the same surface or the same source) count together.
+    const auto& nm=*u.names;
+    for (int f:v) require(nm.surface[f]==nm.surface[v[0]] && nm.source[f]==nm.source[v[0]] &&
+                      nm.provenance[f].element==nm.provenance[v[0]].element,
+                      std::string(what)+": "+face+" has parts from different operations, choose one (#n)");
+    return {&u,v.front(),u.names.get(),u.hist.get()};
 }
-// De rand van een randbewerking waaruit dit vlak ontstond.
-const Bron::Rand* rand_van(const Gekozen& g) {
-    const int j=g.nm->bron[g.f];
+// The edge of an edge operation from which this face arose.
+const Source::EdgeRef* edge_of(const Chosen& g) {
+    const int j=g.nm->source[g.f];
     if (j<0) return nullptr;
-    const auto& br=g.h->bronnen[j];
-    const std::string e=g.nm->herkomst[g.f].element;
-    for (auto& r:br.randen) if ("["+r.naam+"]"==e) return &r;
+    const auto& br=g.h->sources[j];
+    const std::string e=g.nm->provenance[g.f].element;
+    for (auto& r:br.edges) if ("["+r.name+"]"==e) return &r;
     return nullptr;
 }
-NP normaal_van(const Gekozen& g,const std::string& naam) {
-    for (std::size_t i=0;i<g.nm->vlakken.size();++i) if (zonder(g.nm->vlakken[i],'#')==zonder(naam,'#')) return g.nm->normaal[i];
-    throw Fout("vlak "+naam+" niet meer in het lichaam");
+NP normal_of(const Chosen& g,const std::string& name) {
+    for (std::size_t i=0;i<g.nm->faces.size();++i) if (without(g.nm->faces[i],'#')==without(name,'#')) return g.nm->normal[i];
+    throw Error("face "+name+" no longer in the solid");
 }
 }
 
-Herkomst Model::herkomst(const std::string& vlak) const {
+Provenance Model::provenance(const std::string& face) const {
     const auto& b=*b_;
-    const auto g=kies(b,vlak,"herkomst");
-    Herkomst x=g.nm->herkomst[g.f];
+    const auto g=choose(b,face,"provenance");
+    Provenance x=g.nm->provenance[g.f];
     try {
-        if (g.nm->drager[g.f]>=0) {
-            const auto& d=g.h->dragers[g.nm->drager[g.f]];
-            if (d.bron<0) {
-                const auto delta=b.vormdelta(d.stap,d,1);
+        if (g.nm->surface[g.f]>=0) {
+            const auto& d=g.h->surfaces[g.nm->surface[g.f]];
+            if (d.source<0) {
+                const auto delta=b.shape_delta(d.step,d,1);
                 if (delta.size()==1) {
-                    const W* n=knoop(b.stappen[d.stap].op,delta[0].first);
-                    const auto v=b.kale_variabele(*n);
-                    x.greep=v.empty()?b.paramnaam(d.stap,delta[0].first):v;
-                    x.waarde=b.ingevulde_waarde(d.stap,delta[0].first);
+                    const W* n=node(b.steps[d.step].op,delta[0].first);
+                    const auto v=b.bare_variable(*n);
+                    x.grip=v.empty()?b.param_name(d.step,delta[0].first):v;
+                    x.value=b.filled_in_value(d.step,delta[0].first);
                 }
-            } else if (kernop(b.stappen[d.stap].op).a.at(0).s=="verschuif") {
-                x.greep=b.stappen[d.stap].naam+".afstand";
-                x.waarde=b.ingevulde_waarde(d.stap,zoek_pad(b.stappen[d.stap].op,"afstand"));
+            } else if (kernel_op(b.steps[d.step].op).a.at(0).s=="verschuif") {
+                x.grip=b.steps[d.step].name+".afstand";
+                x.value=b.filled_in_value(d.step,find_path(b.steps[d.step].op,"afstand"));
             }
-        } else if (g.nm->bron[g.f]>=0) {
-            const auto& br=g.h->bronnen[g.nm->bron[g.f]];
-            const int k=b.stap(br.naam);
+        } else if (g.nm->source[g.f]>=0) {
+            const auto& br=g.h->sources[g.nm->source[g.f]];
+            const int k=b.step(br.name);
             if (k>=0) {
-                const char* p=br.soort=="afschuin"?"afstand":br.soort=="afrond"?"straal":br.soort=="offset"?"afstand":"dikte";
-                const auto pad=zoek_pad(b.stappen[k].op,p);
-                const auto v=b.kale_variabele(*knoop(b.stappen[k].op,pad));
-                x.greep=v.empty()?br.naam+"."+p:v;
-                x.waarde=b.ingevulde_waarde(k,pad);
+                const char* p=br.kind=="afschuin"?"afstand":br.kind=="afrond"?"straal":br.kind=="offset"?"afstand":"dikte";
+                const auto path=find_path(b.steps[k].op,p);
+                const auto v=b.bare_variable(*node(b.steps[k].op,path));
+                x.grip=v.empty()?br.name+"."+p:v;
+                x.value=b.filled_in_value(k,path);
             }
         }
-    } catch (const Fout&) {}
+    } catch (const Error&) {}
     return x;
 }
 
-void Model::duw(const std::string& vlak,double s) {
-    const auto g=kies(*b_,vlak,"duwen");
-    const Benoeming nm=*g.nm;
-    const Geschiedenis h=*g.h;
+void Model::push(const std::string& face,double s) {
+    const auto g=choose(*b_,face,"push");
+    const Naming nm=*g.nm;
+    const History h=*g.h;
     const int f=g.f;
-    const Bron::Rand* rand=rand_van(g);
-    const Bron::Rand rk=rand?*rand:Bron::Rand{};
-    NP na,nb;
-    if (rand) { na=normaal_van(g,rk.a); nb=normaal_van(g,rk.b); }
-    auto& b=eigen();
-    if (nm.drager[f]>=0) {
-        const auto& d=h.dragers[nm.drager[f]];
-        const int k=d.stap;
-        const W& op=kernop(b.stappen[k].op);
-        if (d.bron<0) { b.duw_vorm(k,d,s*(op.a[0].s=="min"?-1:1)); return; }
-        if (op.a[0].s=="verschuif" && b.stappen[k].verwijzingen.size()==1) {
-            b.verhoog(k,zoek_pad(b.stappen[k].op,"afstand"),s);
-            b.melding="parameter "+b.stappen[k].naam+".afstand";
+    const Source::EdgeRef* edge=edge_of(g);
+    const Source::EdgeRef rk=edge?*edge:Source::EdgeRef{};
+    NP after,nb;
+    if (edge) { after=normal_of(g,rk.a); nb=normal_of(g,rk.b); }
+    auto& b=own();
+    if (nm.surface[f]>=0) {
+        const auto& d=h.surfaces[nm.surface[f]];
+        const int k=d.step;
+        const W& op=kernel_op(b.steps[k].op);
+        if (d.source<0) { b.push_shape(k,d,s*(op.a[0].s=="min"?-1:1)); return; }
+        if (op.a[0].s=="verschuif" && b.steps[k].references.size()==1) {
+            b.increase(k,find_path(b.steps[k].op,"afstand"),s);
+            b.message="parameter "+b.steps[k].name+".afstand";
             return;
         }
-    } else if (nm.bron[f]>=0) {
-        const auto& br=h.bronnen[nm.bron[f]];
-        const int k=b.stap(br.naam);
-        if (k>=0 && (br.soort=="schil" || br.soort=="verdik" || br.soort=="offset")) {
-            b.verhoog(k,zoek_pad(b.stappen[k].op,br.soort=="offset"?"afstand":"dikte"),s);
-            b.melding="parameter "+br.naam+(br.soort=="offset"?".afstand":".dikte");
+    } else if (nm.source[f]>=0) {
+        const auto& br=h.sources[nm.source[f]];
+        const int k=b.step(br.name);
+        if (k>=0 && (br.kind=="schil" || br.kind=="verdik" || br.kind=="offset")) {
+            b.increase(k,find_path(b.steps[k].op,br.kind=="offset"?"afstand":"dikte"),s);
+            b.message="parameter "+br.name+(br.kind=="offset"?".afstand":".dikte");
             return;
         }
-        if (k>=0 && rand && br.maat>0) {
-            const NP n=nm.normaal[f];
-            if (br.soort=="afschuin") {
-                const double sin_t=norm(kruis(n,na));
-                eis(sin_t>1e-6,"duwen: afschuining evenwijdig aan haar vlak");
-                b.verhoog(k,zoek_pad(b.stappen[k].op,"afstand"),-s/sin_t);
-                b.melding="parameter "+br.naam+".afstand";
+        if (k>=0 && edge && br.size>0) {
+            const NP n=nm.normal[f];
+            if (br.kind=="afschuin") {
+                const double sin_t=norm(cross(n,after));
+                require(sin_t>1e-6,"push: chamfer parallel to its face");
+                b.increase(k,find_path(b.steps[k].op,"afstand"),-s/sin_t);
+                b.message="parameter "+br.name+".afstand";
                 return;
             }
-            const double c=std::sqrt(std::max(0.,(1+dot(na,nb))/2)); // cos(phi/2)
-            eis(c>1e-6 && c<1-1e-9,"duwen: afronding zonder hoek");
-            const NP mid=rk.monsters[rk.monsters.size()/2];
-            const double zin=dot(n,mid-nm.binnen[f])>0?-1:1; // bol: straal kleiner
-            b.verhoog(k,zoek_pad(b.stappen[k].op,"straal"),zin*s/(1/c-1));
-            b.melding="parameter "+br.naam+".straal";
+            const double c=std::sqrt(std::max(0.,(1+dot(after,nb))/2)); // cos(phi/2)
+            require(c>1e-6 && c<1-1e-9,"push: fillet without angle");
+            const NP mid=rk.samples[rk.samples.size()/2];
+            const double sense=dot(n,mid-nm.inner[f])>0?-1:1; // sphere: radius smaller
+            b.increase(k,find_path(b.steps[k].op,"straal"),sense*s/(1/c-1));
+            b.message="parameter "+br.name+".straal";
             return;
         }
     }
-    W e=w_lijst();
-    e.a={w_getal(s)};
-    b.voeg_direct("verschuif",nm.vlakken[f],e);
+    W e=w_list();
+    e.a={w_number(s)};
+    b.add_direct("verschuif",nm.faces[f],e);
 }
 
-void Model::verplaats(const std::string& vlak,P v) {
-    const auto g=kies(*b_,vlak,"verplaatsen");
-    const Benoeming nm=*g.nm;
-    const Geschiedenis h=*g.h;
+void Model::displace(const std::string& face,P v) {
+    const auto g=choose(*b_,face,"displace");
+    const Naming nm=*g.nm;
+    const History h=*g.h;
     const int f=g.f;
-    auto& b=eigen();
+    auto& b=own();
     const NP d=np(v);
-    if (nm.drager[f]>=0) {
-        const auto& dr=h.dragers[nm.drager[f]];
-        const int k=dr.stap;
-        if (dr.bron<0) {
-            if (dr.soort==0) {
-                b.duw_vorm(k,dr,dot(d,dr.z));
+    if (nm.surface[f]>=0) {
+        const auto& dr=h.surfaces[nm.surface[f]];
+        const int k=dr.step;
+        if (dr.source<0) {
+            if (dr.kind==0) {
+                b.push_shape(k,dr,dot(d,dr.z));
                 return;
             }
-            // Gebogen vlak: de hele vorm schuift (loodrecht op zijn as bij cilinder, kegel en omwenteling).
-            W op=b.ingevuld(b.stappen[k].op,b.waarden());
-            std::vector<int> pad;
-            if (&kernop(op)!=&op) pad.push_back(2);
-            pad.push_back(1);
-            const W* x=&kernop(op).a.at(1);
-            Beweging tr;
-            while (x->soort=='[' && x->a.size()>1 && (x->a[0].s=="draai" || x->a[0].s=="patroon")) {
-                if (x->a[0].s=="draai") tr=tr.na(rotatie({},punt3(x->a[2]),num(x->a[3])));
-                x=&x->a[1]; pad.push_back(1);
+            // Curved face: the whole shape shifts (perpendicular to its axis for cylinder, cone and
+            // revolution).
+            W op=b.filled_in(b.steps[k].op,b.values());
+            std::vector<int> path;
+            if (&kernel_op(op)!=&op) path.push_back(2);
+            path.push_back(1);
+            const W* x=&kernel_op(op).a.at(1);
+            Motion tr;
+            while (x->kind=='[' && x->a.size()>1 && (x->a[0].s=="draai" || x->a[0].s=="patroon")) {
+                if (x->a[0].s=="draai") tr=tr.after(rotation({},point3(x->a[2]),num(x->a[3])));
+                x=&x->a[1]; path.push_back(1);
             }
-            NP l=tr.inverse().draai(d);
+            NP l=tr.inverse().rotate(d);
             const std::string s=x->a.at(0).s;
-            if (s=="cyl" || s=="kegel") { const NP u=as_van(x->a.back()); l=l-u*dot(l,u); }
+            if (s=="cyl" || s=="kegel") { const NP u=axis_of(x->a.back()); l=l-u*dot(l,u); }
             if (s=="omw") l.z=0;
             const double c[3]={l.x,l.y,l.z};
-            const int plaats=s=="omw"?2:1;
-            for (int i=0;i<3;++i) if (c[i]!=0) { auto q=pad; q.insert(q.end(),{plaats,i}); b.verhoog(k,q,c[i]); }
-            b.melding="parameter "+b.stappen[k].naam+"."+(s=="bol"||s=="torus"?"centrum":"basis");
+            const int place=s=="omw"?2:1;
+            for (int i=0;i<3;++i) if (c[i]!=0) { auto q=path; q.insert(q.end(),{place,i}); b.increase(k,q,c[i]); }
+            b.message="parameter "+b.steps[k].name+"."+(s=="bol"||s=="torus"?"centrum":"basis");
             return;
         }
-        const W& op=kernop(b.stappen[k].op);
-        if (op.a[0].s=="verplaats" && b.stappen[k].verwijzingen.size()==1) {
-            const auto pad=zoek_pad(b.stappen[k].op,"verschuiving");
+        const W& op=kernel_op(b.steps[k].op);
+        if (op.a[0].s=="verplaats" && b.steps[k].references.size()==1) {
+            const auto path=find_path(b.steps[k].op,"verschuiving");
             const double c[3]={d.x,d.y,d.z};
-            for (int i=0;i<3;++i) { auto q=pad; q.push_back(i); b.verhoog(k,q,c[i]); }
-            b.melding="parameter "+b.stappen[k].naam+".verschuiving";
+            for (int i=0;i<3;++i) { auto q=path; q.push_back(i); b.increase(k,q,c[i]); }
+            b.message="parameter "+b.steps[k].name+".verschuiving";
             return;
         }
     }
-    W e=w_lijst();
-    e.a={w_punt(d)};
-    b.voeg_direct("verplaats",nm.vlakken[f],e);
+    W e=w_list();
+    e.a={w_point(d)};
+    b.add_direct("verplaats",nm.faces[f],e);
 }
 
 namespace {
-// As en hoek (graden) van een draaimatrix.
-std::pair<NP,double> as_hoek(const Beweging& b) {
+// Axis and angle (degrees) of a rotation matrix.
+std::pair<NP,double> axis_angle(const Motion& b) {
     const double tr=b.r[0][0]+b.r[1][1]+b.r[2][2];
     const double c=std::clamp((tr-1)/2,-1.,1.);
-    const double a=wkern::wis::acos(c);
-    NP as{b.r[2][1]-b.r[1][2],b.r[0][2]-b.r[2][0],b.r[1][0]-b.r[0][1]};
-    if (norm(as)<1e-12) {
+    const double a=wkern::dmath::acos(c);
+    NP axis{b.r[2][1]-b.r[1][2],b.r[0][2]-b.r[2][0],b.r[1][0]-b.r[0][1]};
+    if (norm(axis)<1e-12) {
         if (c>0) return {{0,0,1},0};
-        // 180 graden: as uit de diagonaal.
+        // 180 degrees: axis from the diagonal.
         const double x=std::sqrt(std::max(0.,(b.r[0][0]+1)/2)),y=std::sqrt(std::max(0.,(b.r[1][1]+1)/2)),
                      z=std::sqrt(std::max(0.,(b.r[2][2]+1)/2));
-        as={x,y,z};
-        if (x>=y && x>=z) { as.y=std::copysign(y,b.r[0][1]); as.z=std::copysign(z,b.r[0][2]); }
-        else if (y>=z) { as.x=std::copysign(x,b.r[0][1]); as.z=std::copysign(z,b.r[1][2]); }
-        else { as.x=std::copysign(x,b.r[0][2]); as.y=std::copysign(y,b.r[1][2]); }
-        return {eenheid(as),180};
+        axis={x,y,z};
+        if (x>=y && x>=z) { axis.y=std::copysign(y,b.r[0][1]); axis.z=std::copysign(z,b.r[0][2]); }
+        else if (y>=z) { axis.x=std::copysign(x,b.r[0][1]); axis.z=std::copysign(z,b.r[1][2]); }
+        else { axis.x=std::copysign(x,b.r[0][2]); axis.y=std::copysign(y,b.r[1][2]); }
+        return {unit(axis),180};
     }
-    return {eenheid(as),a*180/wkern::pi_d};
+    return {unit(axis),a*180/wkern::pi_d};
 }
 }
 
-void Model::draai(const std::string& vlak,P punt,P as,double graden) {
-    const auto g=kies(*b_,vlak,"draaien");
-    const Benoeming nm=*g.nm;
-    const Geschiedenis h=*g.h;
+void Model::rotate(const std::string& face,P point,P axis,double degrees) {
+    const auto g=choose(*b_,face,"rotate");
+    const Naming nm=*g.nm;
+    const History h=*g.h;
     const int f=g.f;
-    auto& b=eigen();
-    const NP c=np(punt),a=eenheid(np(as));
-    eis(norm(a)>0,"draaien: as nul");
-    if (nm.drager[f]>=0) {
-        const auto& dr=h.dragers[nm.drager[f]];
-        const int k=dr.stap;
-        W& op=kernop(b.stappen[k].op);
-        if (dr.bron<0 && dr.soort!=0 && op.a.size()>1 && !(op.a[1].soort=='[' && op.a[1].a.at(0).s=="patroon")) {
-            // Een gebogen vlak van een vorm: de vorm draait (de as van het gat, de stand van de nok).
-            const Beweging nieuw=rotatie(c,a,graden);
+    auto& b=own();
+    const NP c=np(point),a=unit(np(axis));
+    require(norm(a)>0,"rotate: zero axis");
+    if (nm.surface[f]>=0) {
+        const auto& dr=h.surfaces[nm.surface[f]];
+        const int k=dr.step;
+        W& op=kernel_op(b.steps[k].op);
+        if (dr.source<0 && dr.kind!=0 && op.a.size()>1 && !(op.a[1].kind=='[' && op.a[1].a.at(0).s=="patroon")) {
+            // A curved face of a shape: the shape rotates (the axis of the hole, the position of the notch).
+            const Motion created=rotation(c,a,degrees);
             W& v=op.a[1];
-            // Draaien om een as evenwijdig aan die van de vorm (of een bol) is schuiven: de vorm blijft recht.
+            // Rotating about an axis parallel to that of the shape (or a sphere) is translating: the shape
+            // stays straight.
             if (v.a.at(0).s!="draai") {
-                const W vul=b.ingevuld(v,b.waarden());
-                const std::string vs=vul.a.at(0).s;
-                const bool rond=vs=="bol" || vs=="torus" || vs=="omw";
+                const W fill=b.filled_in(v,b.values());
+                const std::string vs=fill.a.at(0).s;
+                const bool round=vs=="bol" || vs=="torus" || vs=="omw";
                 NP u{0,0,1};
-                if (vs=="cyl" || vs=="kegel") u=as_van(vul.a.back());
-                if ((vs=="cyl" || vs=="kegel" || rond) && (vs=="bol" || std::abs(std::abs(dot(u,a))-1)<1e-12)) {
-                    const int plaats=vs=="omw"?2:1;
-                    const NP o=punt3(vul.a.at(plaats)),d=nieuw(o)-o;
-                    std::vector<int> pad;
-                    if (&kernop(b.stappen[k].op)!=&b.stappen[k].op) pad.push_back(2);
-                    pad.insert(pad.end(),{1,plaats});
+                if (vs=="cyl" || vs=="kegel") u=axis_of(fill.a.back());
+                if ((vs=="cyl" || vs=="kegel" || round) && (vs=="bol" || std::abs(std::abs(dot(u,a))-1)<1e-12)) {
+                    const int place=vs=="omw"?2:1;
+                    const NP o=point3(fill.a.at(place)),d=created(o)-o;
+                    std::vector<int> path;
+                    if (&kernel_op(b.steps[k].op)!=&b.steps[k].op) path.push_back(2);
+                    path.insert(path.end(),{1,place});
                     const double x[3]={d.x,d.y,d.z};
-                    for (int i=0;i<3;++i) if (um(x[i])!=0) { auto q=pad; q.push_back(i); b.verhoog(k,q,x[i]); }
-                    b.melding="parameter "+b.stappen[k].naam+(vs=="bol"||vs=="torus"?".centrum":".basis")+" (draaien om een evenwijdige as)";
+                    for (int i=0;i<3;++i) if (um(x[i])!=0) { auto q=path; q.push_back(i); b.increase(k,q,x[i]); }
+                    b.message="parameter "+b.steps[k].name+(vs=="bol"||vs=="torus"?".centrum":".basis")+" (rotation about a parallel axis)";
                     return;
                 }
             }
             if (v.a.at(0).s=="draai") {
-                const W vul=b.ingevuld(v,b.waarden());
-                const NP c0=punt3(vul.a[4]),s0=punt3(vul.a[5]);
-                const Beweging oud=verschuiving(s0).na(rotatie(c0,punt3(vul.a[2]),num(vul.a[3])));
-                const Beweging samen=nieuw.na(oud);
-                const auto [as2,hoek]=as_hoek(samen);
-                const Beweging r=rotatie(c0,as2,hoek);
-                const NP s=samen.t-r.t;
-                v.a[2]=w_punt(as2); v.a[3]=w_getal(hoek); v.a[4]=w_punt(c0); v.a[5]=w_punt(s);
+                const W fill=b.filled_in(v,b.values());
+                const NP c0=point3(fill.a[4]),s0=point3(fill.a[5]);
+                const Motion old=translation(s0).after(rotation(c0,point3(fill.a[2]),num(fill.a[3])));
+                const Motion together=created.after(old);
+                const auto [axis2,angle]=axis_angle(together);
+                const Motion r=rotation(c0,axis2,angle);
+                const NP s=together.t-r.t;
+                v.a[2]=w_point(axis2); v.a[3]=w_number(angle); v.a[4]=w_point(c0); v.a[5]=w_point(s);
             } else {
-                W x=w_lijst();
-                x.a={w_tekst("draai"),v,w_punt(a),w_getal(graden),w_punt(c),w_punt({})};
+                W x=w_list();
+                x.a={w_text("draai"),v,w_point(a),w_number(degrees),w_point(c),w_point({})};
                 v=std::move(x);
             }
-            b.melding="parameter "+b.stappen[k].naam+".graden";
+            b.message="parameter "+b.steps[k].name+".graden";
             return;
         }
     }
-    // Vlak vlak: lossing om de lijn door punt langs as (in het vlak); de buitennormaal kantelt naar as x n.
-    const NP n=nm.normaal[f];
-    eis(std::abs(dot(n,a))<1e-6,"draaien: de as moet in het vlak liggen");
-    const NP r=eenheid(kruis(a,n));
-    const NP q=c+n*dot(n,nm.binnen[f]-c);
-    W e=w_lijst();
-    e.a={w_punt(r),w_punt(q),w_getal(graden)};
-    b.voeg_direct("lossing",nm.vlakken[f],e);
+    // Planar face: draft about the line through point along axis (in the plane); the outward normal tilts to
+    // axis x n.
+    const NP n=nm.normal[f];
+    require(std::abs(dot(n,a))<1e-6,"rotate: the axis must lie in the plane");
+    const NP r=unit(cross(a,n));
+    const NP q=c+n*dot(n,nm.inner[f]-c);
+    W e=w_list();
+    e.a={w_point(r),w_point(q),w_number(degrees)};
+    b.add_direct("lossing",nm.faces[f],e);
 }
 
-void Model::verwijder(const std::string& vlak) {
-    const auto g=kies(*b_,vlak,"verwijderen");
-    const Benoeming nm=*g.nm;
-    const Geschiedenis h=*g.h;
+void Model::remove(const std::string& face) {
+    const auto g=choose(*b_,face,"remove");
+    const Naming nm=*g.nm;
+    const History h=*g.h;
     const int f=g.f;
-    const Bron::Rand* rand=rand_van(g);
-    const std::string randnaam=rand?rand->naam:"";
-    auto& b=eigen();
-    if (nm.drager[f]>=0) {
-        const auto& dr=h.dragers[nm.drager[f]];
-        const std::string s=kernop(b.stappen[dr.stap].op).a.at(0).s;
-        if (dr.bron<0 && (s=="min" || s=="plus")) { b.verwijder_stap(dr.stap,b.melding); return; }
-    } else if (nm.bron[f]>=0 && rand) {
-        const auto& br=h.bronnen[nm.bron[f]];
-        const int k=b.stap(br.naam);
-        if (k>=0 && !b.stappen[k].verwijzingen.empty()) {
-            auto& v=b.stappen[k].verwijzingen;
+    const Source::EdgeRef* edge=edge_of(g);
+    const std::string edge_name=edge?edge->name:"";
+    auto& b=own();
+    if (nm.surface[f]>=0) {
+        const auto& dr=h.surfaces[nm.surface[f]];
+        const std::string s=kernel_op(b.steps[dr.step].op).a.at(0).s;
+        if (dr.source<0 && (s=="min" || s=="plus")) { b.remove_step(dr.step,b.message); return; }
+    } else if (nm.source[f]>=0 && edge) {
+        const auto& br=h.sources[nm.source[f]];
+        const int k=b.step(br.name);
+        if (k>=0 && !b.steps[k].references.empty()) {
+            auto& v=b.steps[k].references;
             const auto n=v.size();
-            v.erase(std::remove_if(v.begin(),v.end(),[&](const std::string& r){ return ribbe_past(r,randnaam); }),v.end());
+            v.erase(std::remove_if(v.begin(),v.end(),[&](const std::string& r){ return edge_past(r,edge_name); }),v.end());
             if (v.size()!=n) {
-                if (v.empty()) b.verwijder_stap(k,b.melding);
-                else b.melding="ribbe "+randnaam+" uit "+br.naam;
+                if (v.empty()) b.remove_step(k,b.message);
+                else b.message="edge "+edge_name+" from "+br.name;
                 return;
             }
         }
     }
-    b.voeg_direct("verwijder",nm.vlakken[f],W{});
+    b.add_direct("verwijder",nm.faces[f],W{});
 }
 
-void Model::zet_straal(const std::string& vlak,double r) {
-    eis(r>0,"straal: moet positief zijn");
-    const auto g=kies(*b_,vlak,"straal");
-    const Benoeming nm=*g.nm;
-    const Geschiedenis h=*g.h;
+void Model::set_radius(const std::string& face,double r) {
+    require(r>0,"radius: must be positive");
+    const auto g=choose(*b_,face,"straal");
+    const Naming nm=*g.nm;
+    const History h=*g.h;
     const int f=g.f;
-    auto& b=eigen();
-    if (nm.bron[f]>=0) {
-        const auto& br=h.bronnen[nm.bron[f]];
-        const int k=b.stap(br.naam);
-        eis(k>=0 && br.soort=="afrond","straal: "+nm.vlakken[f]+" is geen afronding");
-        b.zet_getal(k,zoek_pad(b.stappen[k].op,"straal"),r);
-        b.melding="parameter "+br.naam+".straal";
+    auto& b=own();
+    if (nm.source[f]>=0) {
+        const auto& br=h.sources[nm.source[f]];
+        const int k=b.step(br.name);
+        require(k>=0 && br.kind=="afrond","radius: "+nm.faces[f]+" is not a fillet");
+        b.set_number(k,find_path(b.steps[k].op,"straal"),r);
+        b.message="parameter "+br.name+".straal";
         return;
     }
-    eis(nm.drager[f]>=0,"straal: "+nm.vlakken[f]+" komt niet uit de boom");
-    const auto& dr=h.dragers[nm.drager[f]];
-    eis(dr.bron<0 && (dr.soort==1 || dr.soort==3 || dr.soort==4),"straal: "+nm.vlakken[f]+" is geen cilinder, bol of torus");
-    const int k=dr.stap;
-    const std::string v=vormnaam(b.stappen[k].op);
-    eis(v=="cyl" || v=="bol" || v=="torus","straal: vorm "+v+" heeft geen enkele straal");
-    b.zet_getal(k,zoek_pad(b.stappen[k].op,v=="torus"?"buisstraal":"straal"),r);
-    b.melding="parameter "+b.stappen[k].naam+".straal";
+    require(nm.surface[f]>=0,"radius: "+nm.faces[f]+" does not come from the tree");
+    const auto& dr=h.surfaces[nm.surface[f]];
+    require(dr.source<0 && (dr.kind==1 || dr.kind==3 || dr.kind==4),"radius: "+nm.faces[f]+" is not a cylinder, sphere or torus");
+    const int k=dr.step;
+    const std::string v=shape_name(b.steps[k].op);
+    require(v=="cyl" || v=="bol" || v=="torus","radius: shape "+v+" has no single radius");
+    b.set_number(k,find_path(b.steps[k].op,v=="torus"?"buisstraal":"straal"),r);
+    b.message="parameter "+b.steps[k].name+".straal";
 }
 
-void Model::zet_maat(const std::string& vlak,double x) {
-    const auto h=herkomst(vlak);
-    if (h.greep.empty()) { duw(vlak,x); return; }
-    const auto i=h.greep.find('.');
-    if (i==std::string::npos) { zet_variabele(h.greep,x); return; }
-    zet_parameter(h.greep.substr(0,i),h.greep.substr(i+1),x);
+void Model::set_size(const std::string& face,double x) {
+    const auto h=provenance(face);
+    if (h.grip.empty()) { push(face,x); return; }
+    const auto i=h.grip.find('.');
+    if (i==std::string::npos) { set_variable(h.grip,x); return; }
+    set_parameter(h.grip.substr(0,i),h.grip.substr(i+1),x);
 }
 
-std::string Model::melding() const { return b_->melding; }
-Model::Meting Model::meting() const { return b_->meting; }
+std::string Model::message() const { return b_->message; }
+Model::Measurement Model::measurement() const { return b_->measurement; }
 
-// ---------------------------------------------------------------- scripten
-Model Model::nieuw(const std::string& naam) {
+// ---------------------------------------------------------------- scripting
+Model Model::created(const std::string& name) {
     Model m;
-    m.b_->naam=naam;
+    m.b_->name=name;
     return m;
 }
-void Model::parameter(const std::string& naam,double waarde,double min,double max) {
-    eis(!naam.empty() && naam.find_first_of(" =+-*/()[]{}\"'|#.~&")==std::string::npos,"parameter: ongeldige naam "+naam);
-    eis(min<=max,"parameter "+naam+": min groter dan max");
-    auto& b=eigen();
-    if (min>-1e300 || max<1e300) b.bereik[naam]={min,max};
-    else b.bereik.erase(naam);
-    b.zet_var(naam,waarde);
-    b.melding="parameter "+naam+" = "+getal(waarde);
+void Model::parameter(const std::string& name,double value,double min,double max) {
+    require(!name.empty() && name.find_first_of(" =+-*/()[]{}\"'|#.~&")==std::string::npos,"parameter: invalid name "+name);
+    require(min<=max,"parameter "+name+": min larger than max");
+    auto& b=own();
+    if (min>-1e300 || max<1e300) b.range[name]={min,max};
+    else b.range.erase(name);
+    b.set_var(name,value);
+    b.message="parameter "+name+" = "+number(value);
 }
-std::pair<double,double> Model::bereik(const std::string& naam) const {
-    auto it=b_->bereik.find(naam);
-    return it==b_->bereik.end()?std::pair<double,double>{-1e300,1e300}:it->second;
+std::pair<double,double> Model::range(const std::string& name) const {
+    auto it=b_->range.find(name);
+    return it==b_->range.end()?std::pair<double,double>{-1e300,1e300}:it->second;
 }
-std::vector<Model::VlakInfo> Model::vlakken_info() const {
-    const auto& u=b_->laatste();
-    const auto& w=*u.toestand->weergave; // het net waarop de namen staan
-    const auto& nm=*u.namen;
-    std::vector<VlakInfo> uit;
-    for (std::size_t f=0;f<w.vlakken.size();++f) {
-        const auto& v=w.vlakken[f];
-        VlakInfo x;
-        x.naam=nm.vlakken[f];
-        x.soort=v.soort;
-        x.normaal=cp(nm.normaal[f]);
-        x.punt=cp(nm.binnen[f]);
-        NP som;
-        double opp=0;
-        for (std::uint32_t t=v.eerste;t<v.eerste+v.aantal;++t) {
+std::vector<Model::FaceInfo> Model::faces_info() const {
+    const auto& u=b_->last();
+    const auto& w=*u.state->display; // the mesh that carries the names
+    const auto& nm=*u.names;
+    std::vector<FaceInfo> out;
+    for (std::size_t f=0;f<w.faces.size();++f) {
+        const auto& v=w.faces[f];
+        FaceInfo x;
+        x.name=nm.faces[f];
+        x.kind=v.kind;
+        x.normal=cp(nm.normal[f]);
+        x.point=cp(nm.inner[f]);
+        NP sum;
+        double area=0;
+        for (std::uint32_t t=v.first;t<v.first+v.count;++t) {
             NP q[3];
-            for (int j=0;j<3;++j) { const auto i=w.driehoeken[3*t+j]; q[j]={w.punten[3*i],w.punten[3*i+1],w.punten[3*i+2]}; }
-            const double a=norm(kruis(q[1]-q[0],q[2]-q[0]))/2;
-            som=som+(q[0]+q[1]+q[2])*(a/3);
-            opp+=a;
+            for (int j=0;j<3;++j) { const auto i=w.triangles[3*t+j]; q[j]={w.points[3*i],w.points[3*i+1],w.points[3*i+2]}; }
+            const double a=norm(cross(q[1]-q[0],q[2]-q[0]))/2;
+            sum=sum+(q[0]+q[1]+q[2])*(a/3);
+            area+=a;
         }
-        NP c=opp>0?som/opp:nm.binnen[f];
-        // Op een vlak vlak ligt het zwaartepunt exact in het vlak (het net is float).
-        if (v.soort==VlakSoort::vlak) c=c-nm.normaal[f]*dot(nm.normaal[f],c-nm.binnen[f]);
-        x.midden=cp(c);
-        x.oppervlakte=opp;
-        uit.push_back(x);
+        NP c=area>0?sum/area:nm.inner[f];
+        // On a planar face the centroid lies exactly in the plane (the mesh is float).
+        if (v.kind==FaceKind::plane) c=c-nm.normal[f]*dot(nm.normal[f],c-nm.inner[f]);
+        x.middle=cp(c);
+        x.total_area=area;
+        out.push_back(x);
     }
-    return uit;
+    return out;
 }
-std::vector<Model::RibbeInfo> Model::ribben_info() const {
-    const auto& u=b_->laatste();
-    const auto& g=schil_van(*u.toestand);
-    const auto& nm=*u.namen;
-    std::vector<RibbeInfo> uit;
-    for (std::size_t i=0;i<g.ribben.size();++i) {
-        const auto& k=g.ribben[i].kromme;
-        RibbeInfo x;
-        x.naam=nm.ribben[i];
+std::vector<Model::EdgeInfo> Model::edges_info() const {
+    const auto& u=b_->last();
+    const auto& g=shell_of(*u.state);
+    const auto& nm=*u.names;
+    std::vector<EdgeInfo> out;
+    for (std::size_t i=0;i<g.edges.size();++i) {
+        const auto& k=g.edges[i].curve;
+        EdgeInfo x;
+        x.name=nm.edges[i];
         const NP a=k.p.front(),e=k.p.back();
-        x.begin=cp(a); x.eind=cp(e);
-        const auto q=bemonster(k,1e-3);
+        x.begin=cp(a); x.end=cp(e);
+        const auto q=sample_mesh(k,1e-3);
         double L=0;
-        NP som;
-        for (std::size_t j=1;j<q.size();++j) { const double l=norm(q[j]-q[j-1]); L+=l; som=som+(q[j]+q[j-1])*(l/2); }
-        x.lengte=L;
-        if (q.size()==2) { x.soort="lijn"; x.midden=cp((a+e)/2.); uit.push_back(x); continue; }
-        x.midden=cp(L>0?som/L:a);
-        // Cirkel(boog): alle monsters even ver van het middelpunt door drie punten, in één vlak.
-        x.soort="kromme";
+        NP sum;
+        for (std::size_t j=1;j<q.size();++j) { const double l=norm(q[j]-q[j-1]); L+=l; sum=sum+(q[j]+q[j-1])*(l/2); }
+        x.length=L;
+        if (q.size()==2) { x.kind="lijn"; x.middle=cp((a+e)/2.); out.push_back(x); continue; }
+        x.middle=cp(L>0?sum/L:a);
+        // Circle (arc): all samples at equal distance from the center through three points, in one plane.
+        x.kind="kromme";
         const NP p1=k(0),p2=k(1./3),p3=k(2./3);
-        const NP u1=p2-p1,u2=p3-p1,n=kruis(u1,u2);
+        const NP u1=p2-p1,u2=p3-p1,n=cross(u1,u2);
         const double nn=dot(n,n);
         if (nn>0) {
-            const NP m=p1+(kruis(n,u1)*dot(u2,u2)+kruis(u2,n)*dot(u1,u1))/(2*nn);
+            const NP m=p1+(cross(n,u1)*dot(u2,u2)+cross(u2,n)*dot(u1,u1))/(2*nn);
             const double r=norm(p1-m);
-            bool cirkel=r>0;
-            for (auto& p:q) cirkel=cirkel && std::abs(norm(p-m)-r)<=1e-7*std::max(1.,r) && std::abs(dot(p-m,n))<=1e-7*std::max(1.,r)*std::sqrt(nn);
-            if (cirkel) { x.soort="cirkel"; x.straal=r; }
+            bool circle=r>0;
+            for (auto& p:q) circle=circle && std::abs(norm(p-m)-r)<=1e-7*std::max(1.,r) && std::abs(dot(p-m,n))<=1e-7*std::max(1.,r)*std::sqrt(nn);
+            if (circle) { x.kind="cirkel"; x.radius=r; }
         }
-        uit.push_back(x);
+        out.push_back(x);
     }
-    return uit;
+    return out;
 }
 
-// ---------------------------------------------------------------- recepten voor andere delen van de API
-ReceptUitkomst bouw_ops(const std::string& ops) {
+// ---------------------------------------------------------------- recipes for other parts of the API
+RecipeOutcome build_ops(const std::string& ops) {
     const std::string bank="[{\"naam\":\"lichaam\",\"ops\":["+ops+"]}]";
-    wkern::BewRecept extra;
-    wkern::VeegRecept veegop;
-    auto maak=wkern::zoek_recept(bank,"lichaam",&extra,&veegop);
-    eis(bool(maak),"recept onleesbaar");
-    eis(!veegop,"veeg in een samengesteld recept");
-    ReceptUitkomst u;
-    auto t=std::make_shared<Toestand>();
-    if (extra) if (auto m=wkern::bew::bouw_bewerking(extra())) {
-        const double v=wkern::bew::afgerond(m->inhoud),a=wkern::bew::afgerond(m->opp);
-        if (v==0 && a==0 && m->stukken.empty()) { u.leeg=true; return u; }
-        eis(v>0 && a>0 && std::isfinite(v) && std::isfinite(a),"lege grens na bewerking");
-        t->model=std::make_shared<const wkern::bew::Model>(std::move(*m));
-        u.toestand=t;
+    wkern::FeatRecipe extra;
+    wkern::SweepRecipe sweep_op;
+    auto make=wkern::find_recipe(bank,"lichaam",&extra,&sweep_op);
+    require(bool(make),"recipe unreadable");
+    require(!sweep_op,"sweep in a composite recipe");
+    RecipeOutcome u;
+    auto t=std::make_shared<State>();
+    if (extra) if (auto m=wkern::feat::build_operation(extra())) {
+        const double v=wkern::feat::filleted(m->volume),a=wkern::feat::filleted(m->area);
+        if (v==0 && a==0 && m->pieces.empty()) { u.empty=true; return u; }
+        require(v>0 && a>0 && std::isfinite(v) && std::isfinite(a),"empty bound after the operation");
+        t->model=std::make_shared<const wkern::feat::Model>(std::move(*m));
+        u.state=t;
         return u;
     }
     try {
-        auto b=wkern::bouw_voor_export(maak());
-        eis(b.genegeerd.empty(),b.genegeerd.empty()?"":"keuze overgeslagen: "+b.genegeerd.front().reden);
+        auto b=wkern::build_for_export(make());
+        require(b.ignored.empty(),b.ignored.empty()?"":"choice skipped: "+b.ignored.front().reason);
         t->brep=std::make_shared<const wkern::BRep>(std::move(b));
-    } catch (const wkern::NietOndersteund& e) {
-        // bouw_voor_export: de exacte grens heeft geen enkel vlak.
-        if (std::string(e.what())=="leeg lichaam") { u.leeg=true; return u; }
+    } catch (const wkern::Unsupported& e) {
+        // build_for_export: the exact bound has no face at all.
+        if (is_empty_solid(e.what())) { u.empty=true; return u; }
         throw;
     }
-    u.toestand=t;
+    u.state=t;
     return u;
 }
 

@@ -1,20 +1,18 @@
 Concrete
 
-De randintegralen in deze kern zijn mede geïnspireerd door de beschrijving
-van vectoroppervlakte, Green en Gauss–Bonnet in LeanKernel/Measure.lean
-van leancad. Voor STEP waren de behandeling van oriëntatie, eenheden en
-B-splineketens in LeanKernel/Step.lean een inspiratiebron.
+The edge integrals in this kernel are partly inspired by the description of vector area, Green and Gauss-Bonnet in
+LeanKernel/Measure.lean of leancad. For STEP, the treatment of orientation, units and B-spline chains in
+LeanKernel/Step.lean was a source of inspiration.
 
 leancad, Copyright (c) 2026 Rouan van der Ende.
-Licentie van dat project naar keuze MIT of Apache-2.0 (MIT OR Apache-2.0).
-De C++-implementatie is eigen werk. Er is geen broncode overgenomen.
+License of that project: MIT or Apache-2.0, at your option (MIT OR Apache-2.0).
+The C++ implementation is original work. No source code was copied.
 
-De deterministische wiskundebibliotheek src/wis.cpp (wkern::wis) volgt voor sin, cos, tan,
-asin, acos, atan, atan2, exp, log, log1p, log2, pow, asinh en atanh de algoritmen en
-veeltermcoëfficiënten van fdlibm 5.3 van Sun Microsystems (de basis van Java StrictMath),
-met de herziene kernel_cos en log2 uit FreeBSD msun. De code is herschreven in C++ en op
-enkele plaatsen nauwkeuriger gemaakt; de argumentreductie, hypot, cbrt en exp2 zijn eigen
-werk. De notice van Sun staat bovenaan src/wis.cpp:
+The deterministic math library kern/src/core/libm.cpp (wkern::dmath) follows, for sin, cos, tan, asin, acos, atan, atan2, exp,
+log, log1p, log2, pow, asinh and atanh, the algorithms and polynomial coefficients of fdlibm 5.3 by Sun Microsystems (the
+basis of Java StrictMath), with the revised kernel_cos and log2 from FreeBSD msun. The code is rewritten in C++ and made more
+accurate in a few places; the argument reduction, hypot, cbrt and exp2 are original work. Sun's notice is at the top of
+kern/src/core/libm.cpp:
 
   Copyright (C) 1993 by Sun Microsystems, Inc. All rights reserved.
   Developed at SunPro, a Sun Microsystems, Inc. business.

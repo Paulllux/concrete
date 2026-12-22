@@ -2,18 +2,18 @@
 
 #include "semistatisch.h"
 
-// Alleen de afzonderlijke tegenproef voert ook de langzame weg uit.
-#ifdef WK_TOETS_FILTER
+// Only the separate counter-check also runs the slow path.
+#ifdef WK_CHECK_FILTER
 #include <stdexcept>
-namespace frans::kern {
-inline void toets(int snel, int traag, const char* waar, bool insluiting) {
-    if ((traag || !insluiting) && snel != traag)
-        throw std::logic_error(waar);
+namespace frans::kernel {
+inline void check(int fast, int slow, const char* where, bool enclosure) {
+    if ((slow || !enclosure) && fast != slow)
+        throw std::logic_error(where);
 }
 }
-#define WK_EXACT(s, t) ::frans::kern::toets((s), (t), "filter en exacte waarde verschillen in " __FILE__, false)
-#define WK_SCHIJF(s, t) ::frans::kern::toets((s), (t), "filter en insluiting verschillen in " __FILE__, true)
+#define WK_EXACT(s, t) ::frans::kernel::check((s), (t), "filter and exact value differ in " __FILE__, false)
+#define WK_DISK(s, t) ::frans::kernel::check((s), (t), "filter and enclosure differ in " __FILE__, true)
 #else
 #define WK_EXACT(s, t) ((void)0)
-#define WK_SCHIJF(s, t) ((void)0)
+#define WK_DISK(s, t) ((void)0)
 #endif

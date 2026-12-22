@@ -1,30 +1,30 @@
 #pragma once
-// Project: veel elementen (bewerkbare modellen) op hun plaats, en snel (zie docs/SNELHEID.md).
+// Project: many elements (editable models) in their place, and fast.
 //
 //   using namespace concrete;
 //   Project p;
-//   p.soort("koker", Model::lees(tekst));                  // een soort: een model met parameters
-//   p.plaats("k1", "koker", {{0, 0, 0}});                  // een element: soort + plaatsing
-//   p.plaats("k2", "koker", {{0, 1000, 0}});
-//   p.zet_parameter("k2", "L", 1200);                      // eigen waarde voor één element
-//   p.zet_soort_parameter("koker", "B", 2200);             // alle elementen van de soort volgen
-//   p.bereken();                                           // alleen wat veranderde, verdeeld over de draden
-//   const Weergave& w = p.weergave(p.index("k1"));         // net in het eigen assenstelsel van het element
-//   auto paren = p.botsingen();                            // overlappen (exact), via de ruimtelijke index
+//   p.kind("koker", Model::read(text));                    // a kind: a model with parameters
+//   p.place("k1", "koker", {{0, 0, 0}});                   // an element: kind + placement
+//   p.place("k2", "koker", {{0, 1000, 0}});
+//   p.set_parameter("k2", "L", 1200);                      // own value for one element
+//   p.set_kind_parameter("koker", "B", 2200);              // all elements of the kind follow
+//   p.compute();                                           // only what changed, divided over the threads
+//   const Display& w = p.display(p.index("k1"));           // mesh in the element's own frame
+//   auto pairs = p.clashes();                              // overlaps (exact), via the spatial index
 //
-// Drie technieken, alle drie zonder enige tolerantie:
-//   - Instanties: elementen met dezelfde soort en dezelfde parameters worden één keer gebouwd, benoemd en genet;
-//     elk element is dat lichaam met een starre plaatsing. Een wijziging van de soort gaat naar alle elementen.
-//   - Draden (src/draden.h): de lichamen, de netten en de paren van botsingen() worden over de draden verdeeld
-//     met een vaste toewijzing; elke uitkomst is bit voor bit dezelfde bij elk aantal draden.
-//   - Ruimtelijke index: een boom van omhullende dozen over alle elementen. Elementen waarvan de dozen elkaar niet
-//     raken, worden nooit vergeleken; raak() test alleen de elementen waarvan de doos op de straal ligt.
+// Three techniques, all three without any tolerance:
+//   - Instances: elements of the same kind with the same parameters are built, named and meshed once; every
+//     element is that solid with a rigid placement. A change of the kind goes to all elements.
+//   - Threads (src/core/threads.h): the solids, the meshes and the pairs of clashes() are divided over the
+//     threads with a fixed assignment; every result is bit for bit the same for any number of threads.
+//   - Spatial index: a tree of bounding boxes over all elements. Elements whose boxes do not touch are never
+//     compared; hit() tests only the elements whose box lies on the ray.
 //
-// Plaatsing: wereld = draaiing(x + verschuiving). De verschuiving ligt op het µm-rooster, de draaiing (om de
-// oorsprong) blijft symbolisch zoals bij Lichaam::gedraaid. Elementen met dezelfde draaiing (een rij kokers langs
-// een schuine as) staan in hun gedeelde assenstelsel op een verschuiving op het rooster van elkaar: daar wordt
-// hun onderlinge ligging exact beslist, net als voor elementen die elk apart op hun plaats gebouwd zouden zijn.
-// Kwartslagen om een as (0, 90, 180, 270 graden om x, y of z) zijn exact en vergelijkbaar met alles wat recht staat.
+// Placement: world = rotation(x + translation). The translation lies on the µm grid, the rotation (about the
+// origin) stays symbolic as in Solid::rotated. Elements with the same rotation (a row of culverts along an
+// oblique axis) stand in their shared frame at a grid translation from each other: there their relative
+// position is decided exactly, as if every element had been built in its place. Quarter turns about an axis (0,
+// 90, 180, 270 degrees about x, y or z) are exact and comparable with everything that stands straight.
 #include "model.h"
 
 #include <cstdint>
@@ -34,33 +34,33 @@
 
 namespace concrete {
 
-struct Plaatsing {
-    P verschuiving;  // mm, in het assenstelsel van de draaiing (vóór de draaiing)
-    P as{0,0,1};     // draaias door de oorsprong
-    double graden=0; // 0: geen draaiing
+struct Placement {
+    P translation;  // mm, in the frame of the rotation (before the rotation)
+    P axis{0,0,1};     // rotation axis through the origin
+    double degrees=0; // 0: no rotation
 };
 
 class Project {
 public:
-    struct Instelling {
-        bool instanties=true; // false: elk element zijn eigen bouw (ter vergelijking)
-        bool index=true;      // false: botsingen() toetst alle paren dozen (ter vergelijking)
-        double koorde=0.5;    // net van de weergave, mm
+    struct Setting {
+        bool instances=true; // false: every element its own build (for comparison)
+        bool index=true;      // false: clashes() tests all pairs of boxes (for comparison)
+        double chord=0.5;    // mesh of the display, mm
     };
-    enum class Oordeel { los, overlap, onbeslist };
-    // Een paar elementen waarvan de dozen elkaar raken of overlappen. los: de binnenkanten overlappen niet
-    // (elkaar raken mag); overlap: wel; onbeslist: niet exact te beslissen, reden zegt waarom.
-    struct Paar { int a=-1,b=-1; Oordeel oordeel=Oordeel::onbeslist; std::string reden; };
-    struct Treffer { int element=-1,vlak=-1; P punt; double afstand=0; };
-    struct Meting {
-        int elementen=0,vormen=0,gebouwd=0,draden=1;
-        double ms=0,ms_sleutels=0,ms_bouw=0,ms_net=0,ms_dozen=0,ms_index=0;
-        Model::Meting model; // som over de gebouwde vormen (tijden per stap, opgeteld over de draden)
-        // botsingen()
-        long long paren=0;   // n(n-1)/2
-        long long dozentoetsen=0;
-        int kandidaten=0,uniek=0,exact=0,los=0,overlap=0,onbeslist=0;
-        double ms_botsing=0;
+    enum class Verdict { loose, overlap, undecided };
+    // A pair of elements whose boxes touch or overlap. free: the interiors do not overlap (touching is
+    // allowed); overlap: they do; undecided: cannot be decided exactly, reason says why.
+    struct Pair { int a=-1,b=-1; Verdict verdict=Verdict::undecided; std::string reason; };
+    struct Hit { int element=-1,face=-1; P point; double distance=0; };
+    struct Measurement {
+        int elements=0,shapes=0,built=0,threads=1;
+        double ms=0,ms_keys=0,ms_build=0,ms_mesh=0,ms_boxes=0,ms_index=0;
+        Model::Measurement model; // sum over the built shapes (times per step, added over the threads)
+        // clashes()
+        long long pairs=0;   // n(n-1)/2
+        long long box_checks=0;
+        int candidates=0,distinct=0,exact=0,loose=0,overlap=0,undecided=0;
+        double ms_collision=0;
     };
 
     Project();
@@ -69,48 +69,48 @@ public:
     Project(Project&&)=default;
     Project& operator=(Project&&)=default;
 
-    void instelling(const Instelling&);
-    Instelling instelling() const;
+    void setting(const Setting&);
+    Setting setting() const;
 
-    // Soorten. Een nieuwe versie van een soort geldt meteen voor al haar elementen.
-    void soort(const std::string& naam,const Model& model);
-    const Model& soort(const std::string& naam) const;
-    std::vector<std::string> soorten() const;
-    void zet_soort_parameter(const std::string& soort,const std::string& variabele,double waarde);
+    // Kinds. A new version of a kind holds at once for all its elements.
+    void kind(const std::string& name,const Model& model);
+    const Model& kind(const std::string& name) const;
+    std::vector<std::string> kinds() const;
+    void set_kind_parameter(const std::string& kind,const std::string& variable,double value);
 
-    // Elementen.
-    void plaats(const std::string& element,const std::string& soort,const Plaatsing& p={});
-    void verplaats(const std::string& element,const Plaatsing& p);
-    void zet_parameter(const std::string& element,const std::string& variabele,double waarde);
-    void verwijder(const std::string& element);
-    int aantal() const;
-    int index(const std::string& element) const; // -1 als onbekend
-    std::string naam(int element) const;
-    std::string soort_van(int element) const;
-    Plaatsing plaatsing(int element) const;
+    // Elements.
+    void place(const std::string& element,const std::string& kind,const Placement& p={});
+    void displace(const std::string& element,const Placement& p);
+    void set_parameter(const std::string& element,const std::string& variable,double value);
+    void remove(const std::string& element);
+    int count() const;
+    int index(const std::string& element) const; // -1 when unknown
+    std::string name(int element) const;
+    std::string kind_of(int element) const;
+    Placement placement(int element) const;
 
-    // Rekent wat veranderde. Een weigering van de kern blijft bij het element (fout()), de rest rekent door.
-    void bereken() const;
-    std::string fout(int element) const;   // "" als het element gebouwd is
-    const Model& model(int element) const; // het ingevulde model (gedeeld door de instanties)
-    Lichaam lichaam(int element) const;    // in het eigen assenstelsel
-    const Weergave& weergave(int element) const; // in het eigen assenstelsel, koorde uit de instelling
-    // Het gedeelde lichaam van het element: hetzelfde nummer = hetzelfde lichaam en net. Een nieuw nummer na elke
-    // nieuwe bouw (nooit hergebruikt), zodat een cache van netten weet wat er veranderde.
-    std::uint64_t vorm(int element) const;
-    int aantal_vormen() const;
-    Massa massa(int element) const; // in wereldassen
-    Doos doos(int element) const;   // omhullende doos in wereldassen (bevat het lichaam zeker)
-    bool doos_exact(int element) const; // exact uit het recept (op het µm-rooster) of ruim afgerond
+    // Computes what changed. A refusal of the kernel stays with the element (error()), the rest goes on.
+    void compute() const;
+    std::string error(int element) const;   // "" when the element is built
+    const Model& model(int element) const; // the filled-in model (shared by the instances)
+    Solid solid(int element) const;    // in its own frame
+    const Display& display(int element) const; // in its own frame, chord from the setting
+    // The shared solid of the element: the same number = the same solid and mesh. A new number after every new
+    // build (never reused), so that a cache of meshes knows what changed.
+    std::uint64_t shape(int element) const;
+    int num_shapes() const;
+    Mass mass(int element) const; // in world axes
+    Box box(int element) const;   // bounding box in world axes (certainly contains the solid)
+    bool box_exact(int element) const; // exact from the recipe (on the µm grid) or rounded generously
 
-    // Vragen over het hele project.
-    std::vector<Paar> botsingen() const;
-    Treffer raak(P oorsprong,P richting) const; // dichtste vlak langs de straal (t > 0), via het net
-    Meting meting() const;
+    // Queries on the whole project.
+    std::vector<Pair> collisions() const;
+    Hit touch(P origin,P direction) const; // closest face along the ray (t > 0), via the mesh
+    Measurement measurement() const;
 
-    struct Binnen;
+    struct Inner;
 private:
-    std::shared_ptr<Binnen> b_;
+    std::shared_ptr<Inner> b_;
 };
 
 } // namespace concrete

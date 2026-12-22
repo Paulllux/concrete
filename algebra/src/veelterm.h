@@ -1,5 +1,5 @@
 #pragma once
-// Poly: veelterm met gehele coëfficiënten, met resultanten en isolatie van reële wortels.
+// Poly: polynomial with integer coefficients, with resultants and real root isolation.
 
 #include "breuk.h"
 #include <memory>
@@ -8,81 +8,81 @@
 
 namespace algebra {
 
-// Coëfficiënten van laag naar hoog. De lege vector is nul.
+// Coefficients from low to high. The empty vector is zero.
 class Poly {
-    std::vector<Geheel> c_;
+    std::vector<BigInt> c_;
 public:
     Poly() = default;
-    Poly(std::int64_t n) : Poly(Geheel(n)) {}
-    Poly(Geheel n) { if (n.teken()) c_.push_back(std::move(n)); }
-    explicit Poly(std::vector<Geheel> c) : c_(std::move(c)) {
-        while (!c_.empty() && !c_.back().teken()) c_.pop_back();
+    Poly(std::int64_t n) : Poly(BigInt(n)) {}
+    Poly(BigInt n) { if (n.sign()) c_.push_back(std::move(n)); }
+    explicit Poly(std::vector<BigInt> c) : c_(std::move(c)) {
+        while (!c_.empty() && !c_.back().sign()) c_.pop_back();
     }
-    static Poly x() { return Poly(std::vector<Geheel>{0,1}); }
-    int graad() const noexcept { return static_cast<int>(c_.size()) - 1; }
-    const Geheel& operator[](int i) const noexcept {
-        static const Geheel nul;
-        return i < 0 || i > graad() ? nul : c_[i];
+    static Poly x() { return Poly(std::vector<BigInt>{0,1}); }
+    int degree() const noexcept { return static_cast<int>(c_.size()) - 1; }
+    const BigInt& operator[](int i) const noexcept {
+        static const BigInt zero;
+        return i < 0 || i > degree() ? zero : c_[i];
     }
-    const std::vector<Geheel>& termen() const noexcept { return c_; }
+    const std::vector<BigInt>& terms() const noexcept { return c_; }
 };
 
 Poly operator+(const Poly& a, const Poly& b);
 Poly operator-(const Poly& a, const Poly& b);
 Poly operator-(const Poly& a);
 Poly operator*(const Poly& a, const Poly& b);
-Poly afgeleide(const Poly& a);
-Poly primitief(const Poly& a);  // inhoud 1, leidende coëfficiënt positief
-Poly ggd(const Poly& a, const Poly& b);
-Poly deel_exact(const Poly& a, const Poly& b); // in Z[x]
-Poly kwadraatvrij(const Poly& a);
-// a[i], b[i] zijn coëfficiënten bij y^i in Z[x]. Elimineert y.
+Poly derivative(const Poly& a);
+Poly prim(const Poly& a);  // content 1, leading coefficient positive
+Poly gcd(const Poly& a, const Poly& b);
+Poly part_exact(const Poly& a, const Poly& b); // in Z[x]
+Poly squarefree(const Poly& a);
+// a[i], b[i] are the coefficients of y^i in Z[x]. Eliminates y.
 Poly resultant(std::vector<Poly> a, std::vector<Poly> b);
-Geheel resultant(const Poly& a, const Poly& b);
+BigInt resultant(const Poly& a, const Poly& b);
 
-class Reeel {
+class Real {
     std::shared_ptr<const Poly> p_;
-    mutable Breuk l_, h_;
-    mutable int links_;
-    mutable bool venster_bekend_ = false;
-    mutable double onder_ = 0, boven_ = 0;
-    Reeel(std::shared_ptr<const Poly> p, Breuk l, Breuk h, int s)
-        : p_(std::move(p)), l_(std::move(l)), h_(std::move(h)), links_(s) {}
-    friend std::vector<Reeel> isoleer(const Poly&);
+    mutable Fraction l_, h_;
+    mutable int left_;
+    mutable bool window_known_ = false;
+    mutable double lower_ = 0, upper_ = 0;
+    Real(std::shared_ptr<const Poly> p, Fraction l, Fraction h, int s)
+        : p_(std::move(p)), l_(std::move(l)), h_(std::move(h)), left_(s) {}
+    friend std::vector<Real> isolate(const Poly&);
 public:
-    Reeel(std::int64_t n = 0) : Reeel(Breuk(n)) {}
-    Reeel(const Breuk& q);
-    const Breuk& laag() const noexcept { return l_; }
-    const Breuk& hoog() const noexcept { return h_; }
-    const Poly& polynoom() const noexcept { return *p_; }
-    bool exact_rationaal() const noexcept { return links_ == 0; }
-    // Beide grenzen afgerond naar dichtstbij. Rond voor een insluiting
-    // de eerste nog één stap omlaag en de tweede één stap omhoog.
-    std::pair<double,double> benadering() const {
-        if (!venster_bekend_) {
-            onder_=l_.waarde();
-            boven_=links_ ? h_.waarde() : onder_;
-            venster_bekend_=true;
+    Real(std::int64_t n = 0) : Real(Fraction(n)) {}
+    Real(const Fraction& q);
+    const Fraction& low() const noexcept { return l_; }
+    const Fraction& high() const noexcept { return h_; }
+    const Poly& poly() const noexcept { return *p_; }
+    bool exact_rational() const noexcept { return left_ == 0; }
+    // Both bounds rounded to nearest. For an enclosure, round the first
+    // one more step down and the second one step up.
+    std::pair<double,double> approximation() const {
+        if (!window_known_) {
+            lower_=l_.value();
+            upper_=left_ ? h_.value() : lower_;
+            window_known_=true;
         }
-        return {onder_,boven_};
+        return {lower_,upper_};
     }
-    void verfijn() const;
-    void verfijn(int bits) const; // absolute breedte <= 2^(-bits)
+    void refine() const;
+    void refine(int bits) const; // absolute width <= 2^(-bits)
 };
 
-std::vector<Reeel> isoleer(const Poly& p); // verschillende reële wortels in stijgende volgorde
-int teken(const Poly& p, const Breuk& q);
-int teken(const Poly& p, const Reeel& x);
-inline int teken(const Poly& p, std::int64_t n) { return teken(p,Breuk(n)); }
-int vergelijk(const Reeel& a, const Reeel& b);
+std::vector<Real> isolate(const Poly& p); // distinct real roots in increasing order
+int sign(const Poly& p, const Fraction& q);
+int sign(const Poly& p, const Real& x);
+inline int sign(const Poly& p, std::int64_t n) { return sign(p,Fraction(n)); }
+int compare(const Real& a, const Real& b);
 
-// Voor onafhankelijk gedefinieerde getallen. Bij een gemeenschappelijke
-// parameter is eerst rekenen in Poly en dan één tekenbepaling goedkoper.
-Reeel operator+(const Reeel& a, const Reeel& b);
-Reeel operator-(const Reeel& a, const Reeel& b);
-Reeel operator-(const Reeel& a);
-Reeel operator*(const Reeel& a, const Reeel& b);
-Reeel operator/(const Reeel& a, const Reeel& b);
-Reeel vierkantswortel(const Reeel& a);
+// For independently defined numbers. With a shared parameter it is cheaper
+// to compute in Poly first and then decide one sign.
+Real operator+(const Real& a, const Real& b);
+Real operator-(const Real& a, const Real& b);
+Real operator-(const Real& a);
+Real operator*(const Real& a, const Real& b);
+Real operator/(const Real& a, const Real& b);
+Real square_root(const Real& a);
 
 } // namespace algebra

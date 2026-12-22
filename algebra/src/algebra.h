@@ -1,6 +1,6 @@
 #pragma once
 
-// Publieke API van de rekenlaag.
+// Public API of the arithmetic layer.
 #include "snij.h"
 #include "miller.h"
 #include "inhoud.h"

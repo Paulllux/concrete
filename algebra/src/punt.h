@@ -1,50 +1,50 @@
 ﻿#pragma once
-// Punt: exact algebraïsch punt via een parameter en een kwadratische uitbreiding; teken van een drager erin.
+// Point: exact algebraic point via a parameter and a quadratic extension; sign of a surface at it.
 #include "drager.h"
 #include "veelterm.h"
 #include <memory>
 
 namespace algebra {
 
-struct Uitbreiding {
-    Reeel y;
-    Poly t,w,d; // oude parameter en positieve wortel zijn t(y)/d(y) en w(y)/d(y)
+struct Extension {
+    Real y;
+    Poly t,w,d; // old parameter and positive root are t(y)/d(y) and w(y)/d(y)
 };
-Uitbreiding breid_uit(const Reeel& t, const Poly& rad);
+Extension extend(const Real& t, const Poly& rad);
 
-struct Definitie {
-    std::vector<Drager> dragers;
-    Vector richting{}; // bij keerpunt het lineaire projectiefunctionaal
+struct Definition {
+    std::vector<Surface> surfaces;
+    Vector direction{}; // for a turning point: the linear projection functional
 };
-struct PuntGegevens;
-// Kopieën delen de eenmaal berekende grenzen en coördinaten.
-class Punt {
-    std::shared_ptr<PuntGegevens> g_;
+struct PointData;
+// Copies share the bounds and coordinates, computed once.
+class Point {
+    std::shared_ptr<PointData> g_;
 public:
-    Punt(Reeel t, std::array<Poly,3> xyz, Poly noemer = 1,
-         std::shared_ptr<const Definitie> bron = {});
-    explicit Punt(Vector p);
-    const Reeel& parameter() const;
-    const Definitie* definitie() const;
-    std::array<double,2> grenzen(int i) const;
-    std::array<std::array<Breuk,2>,3> omsluit(int bits) const;
-    friend int teken(const Drager&,const Punt&);
-    friend bool op_drager(const Drager&,const Punt&);
-    friend int teken_exact(const Drager&,const Punt&);
-    friend bool gelijk(const Punt&,const Punt&);
-    friend Reeel coordinaat(const Punt&,int);
-    friend int langs(const Punt&,const Punt&,int);
+    Point(Real t, std::array<Poly,3> xyz, Poly denominator = 1,
+         std::shared_ptr<const Definition> source = {});
+    explicit Point(Vector p);
+    const Real& parameter() const;
+    const Definition* definition() const;
+    std::array<double,2> bounds(int i) const;
+    std::array<std::array<Fraction,2>,3> enclose(int bits) const;
+    friend int sign(const Surface&,const Point&);
+    friend bool on_surface(const Surface&,const Point&);
+    friend int sign_exact(const Surface&,const Point&);
+    friend bool equal(const Point&,const Point&);
+    friend Real coordinate(const Point&,int);
+    friend int along(const Point&,const Point&,int);
 };
-Reeel coordinaat(const Punt& p, int i);
-int teken(const Drager& d, const Punt& p);
-bool op_drager(const Drager& d, const Punt& p);
-int teken_exact(const Drager& d, const Punt& p);
-bool gelijk(const Punt& a, const Punt& b);
-int volgorde(const Reeel& a, const Reeel& b);
-int langs(const Punt& a, const Punt& b, int i); // op een in i stijgende tak
-inline bool binnen(const Drager& d, const Punt& p) { return teken(d,p) <= 0; }
+Real coordinate(const Point& p, int i);
+int sign(const Surface& d, const Point& p);
+bool on_surface(const Surface& d, const Point& p);
+int sign_exact(const Surface& d, const Point& p);
+bool equal(const Point& a, const Point& b);
+int order(const Real& a, const Real& b);
+int along(const Point& a, const Point& b, int i); // on a branch increasing in i
+inline bool inner(const Surface& d, const Point& p) { return sign(d,p) <= 0; }
 
-enum class Stap { dubbel, dubbeldubbel, exact };
-Stap laatste_stap() noexcept;
+enum class Step { is_double, double_double, exact };
+Step last_step() noexcept;
 
 } // namespace algebra

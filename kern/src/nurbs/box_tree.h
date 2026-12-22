@@ -1,0 +1,121 @@
+#pragma once
+// Bounding boxes and a tree over them: which boxes lie at a point or touch another box. The boolean on the
+// NURBS shell uses them to look only at the faces, edges and pieces of a patch that can touch the other solid;
+// the rest stays untouched.
+//
+// A box "touches" another at margin m if per axis they are at most m apart; a point lies "at" a box if it lies
+// in the box enlarged by m per axis.
+#include "nurbs/patch.h"
+#include <algorithm>
+#include <utility>
+#include <vector>
+
+namespace wkern::box_tree {
+using free11::P;
+
+struct Box {
+    P lo{1e300,1e300,1e300},hi{-1e300,-1e300,-1e300};
+    void take(P p) {
+        lo={std::min(lo.x,p.x),std::min(lo.y,p.y),std::min(lo.z,p.z)};
+        hi={std::max(hi.x,p.x),std::max(hi.y,p.y),std::max(hi.z,p.z)};
+    }
+    void take(const Box& d) { take(d.lo); take(d.hi); }
+};
+inline bool touches(const Box& a,const Box& b,double m) {
+    return a.lo.x<=b.hi.x+m && b.lo.x<=a.hi.x+m && a.lo.y<=b.hi.y+m && b.lo.y<=a.hi.y+m &&
+           a.lo.z<=b.hi.z+m && b.lo.z<=a.hi.z+m;
+}
+inline bool at(const Box& d,P p,double m) {
+    return !(p.x<d.lo.x-m || p.x>d.hi.x+m || p.y<d.lo.y-m || p.y>d.hi.y+m || p.z<d.lo.z-m || p.z>d.hi.z+m);
+}
+
+// Every node encloses its children; split along the longest axis of the middles. The result of a query does not
+// depend on the shape of the tree.
+class Tree {
+public:
+    Tree()=default;
+    explicit Tree(std::vector<Box> boxes):sheet_(std::move(boxes)) {
+        if (sheet_.empty()) return;
+        std::vector<int> ix(sheet_.size());
+        for (std::size_t i=0;i<ix.size();++i) ix[i]=int(i);
+        knots_.reserve(2*sheet_.size());
+        build(ix,0,int(ix.size()));
+    }
+    std::size_t magnitude() const { return sheet_.size(); }
+    // Does p lie at one of the boxes?
+    bool at(P p,double m) const {
+        std::vector<int> stack;
+        if (!knots_.empty()) stack.push_back(0);
+        while (!stack.empty()) {
+            const Node& k=knots_[stack.back()];
+            stack.pop_back();
+            if (!box_tree::at(k.d,p,m)) continue;
+            if (k.sheet>=0) return true;
+            stack.push_back(k.a); stack.push_back(k.b);
+        }
+        return false;
+    }
+    // Does one of the boxes touch d?
+    bool touches(const Box& d,double m) const { return !all(d,m,true).empty(); }
+    // The indices of the boxes that touch d, ascending.
+    std::vector<std::size_t> all(const Box& d,double m,bool one=false) const {
+        std::vector<std::size_t> out;
+        std::vector<int> stack;
+        if (!knots_.empty()) stack.push_back(0);
+        while (!stack.empty()) {
+            const Node& k=knots_[stack.back()];
+            stack.pop_back();
+            if (!box_tree::touches(k.d,d,m)) continue;
+            if (k.sheet>=0) {
+                out.push_back(std::size_t(k.sheet));
+                if (one) return out;
+                continue;
+            }
+            stack.push_back(k.a); stack.push_back(k.b);
+        }
+        std::stable_sort(out.begin(),out.end());
+        return out;
+    }
+    // Does a box of this tree touch a box of the other?
+    bool touches(const Tree& b,double m) const {
+        std::vector<std::pair<int,int>> stack;
+        if (!knots_.empty() && !b.knots_.empty()) stack.push_back({0,0});
+        while (!stack.empty()) {
+            auto [i,j]=stack.back();
+            stack.pop_back();
+            const Node& x=knots_[i];
+            const Node& y=b.knots_[j];
+            if (!box_tree::touches(x.d,y.d,m)) continue;
+            if (x.sheet>=0 && y.sheet>=0) return true;
+            // Descend into the larger of the two (or into the only one that is not a leaf).
+            if (y.sheet>=0 || (x.sheet<0 && size(x.d)>=size(y.d))) { stack.push_back({x.a,j}); stack.push_back({x.b,j}); }
+            else { stack.push_back({i,y.a}); stack.push_back({i,y.b}); }
+        }
+        return false;
+    }
+private:
+    struct Node { Box d; int a=-1,b=-1,sheet=-1; };
+    std::vector<Box> sheet_;
+    std::vector<Node> knots_;
+    static double size(const Box& d) { return (d.hi.x-d.lo.x)+(d.hi.y-d.lo.y)+(d.hi.z-d.lo.z); }
+    int build(std::vector<int>& ix,int from,int until) {
+        const int id=int(knots_.size());
+        knots_.emplace_back();
+        Box d,mid;
+        for (int i=from;i<until;++i) {
+            d.take(sheet_[ix[i]]);
+            mid.take((sheet_[ix[i]].lo+sheet_[ix[i]].hi)*.5);
+        }
+        knots_[id].d=d;
+        if (until-from==1) { knots_[id].sheet=ix[from]; return id; }
+        const P e=mid.hi-mid.lo;
+        const int axis=e.x>=e.y && e.x>=e.z?0:e.y>=e.z?1:2;
+        auto c=[&](int i){ const P q=sheet_[i].lo+sheet_[i].hi; return axis==0?q.x:axis==1?q.y:q.z; };
+        std::stable_sort(ix.begin()+from,ix.begin()+until,[&](int a,int b){ return c(a)<c(b); });
+        const int m=(from+until)/2;
+        const int a=build(ix,from,m),b=build(ix,m,until);
+        knots_[id].a=a; knots_[id].b=b;
+        return id;
+    }
+};
+}

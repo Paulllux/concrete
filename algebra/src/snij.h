@@ -1,32 +1,32 @@
 ﻿#pragma once
-// Exacte snijpunten van drie dragers, keerpunten van twee dragers en doorsneden bij een vaste coördinaat.
+// Exact intersection points of three surfaces, turning points of two surfaces and sections at a fixed coordinate.
 #include "punt.h"
 
 namespace algebra {
-struct Snede {
-    std::vector<Punt> punten;
-    // De drie vergelijkingen bepalen een positieve dimensie over C.
-    // Er bestaat dan geen eindige lijst van alle complexe oplossingen.
+struct Slice {
+    std::vector<Point> points;
+    // The three equations define a positive-dimensional set over C.
+    // Then no finite list of all complex solutions exists.
     bool component = false;
 };
 
-// Alle verschillende reële oplossingen, inclusief enkelvoudig getelde raakpunten.
-Snede snij(const Drager& a,const Drager& b,const Drager& c);
-Snede keerpunten(const Drager& a,const Drager& b,Vector richting);
+// All distinct real solutions, tangent points counted once.
+Slice cut(const Surface& a,const Surface& b,const Surface& c);
+Slice turning_points(const Surface& a,const Surface& b,Vector direction);
 
-// Doorsnede bij vaste x, y of z. Lexicografisch op de andere assen
-// (cyclische volgorde). Een taknummer is lokaal tussen wissels in die volgorde.
-struct Krommepunt {
-    Drager a,b;
-    int as;
-    Reeel t;
-    std::size_t tak;
-    Punt punt;
+// Section at fixed x, y or z. Lexicographic on the other axes
+// (cyclic order). A branch number is local between swaps in that order.
+struct CurvePoint {
+    Surface a,b;
+    int axis;
+    Real t;
+    std::size_t branch;
+    Point point;
 };
-struct Doorsnede {
-    std::vector<Krommepunt> punten;
-    bool component = false; // deze projectie is niet eindig, wissel van as
+struct Section {
+    std::vector<CurvePoint> points;
+    bool component = false; // this projection is not finite, switch axis
 };
-Doorsnede doorsnede(const Drager& a,const Drager& b,int as,const Reeel& t);
-int vergelijk(const Krommepunt& a,const Krommepunt& b);
+Section section(const Surface& a,const Surface& b,int axis,const Real& t);
+int compare(const CurvePoint& a,const CurvePoint& b);
 } // namespace algebra

@@ -1,0 +1,1933 @@
+#include "blend/rolling_ball.h"
+#include <optional>
+#include <algorithm>
+#include <cmath>
+#include <map>
+#include <memory>
+#include <cstdio>
+#include <cstring>
+#include "core/libm.h"
+#include "exact/orientation.h"
+
+// Hull to nurbs::Solid: planar faces directly, curved faces as an exact rational patch over their parameter region
+// with the analytic surface as STEP label. A face that makes a full turn about its axis (a band) is first divided in
+// two along two meridians.
+namespace wkern::nurbs {
+Jet continued_patch(const Patch&,double u,double v);
+}
+namespace wkern::rolling_ball {
+namespace {
+constexpr double pi=3.14159265358979323846;
+P one(P a) { double l=norm(a); require(l>0,"fillet: zero direction"); return a/l; }
+
+// Homogeneous knot insertion (Boehm) in a rational curve.
+void add_node(Curve& k,double t) {
+    int g=k.g;
+    std::size_t s=g;
+    while (s+1<k.p.size() && k.k[s+1]<=t) ++s;
+    std::vector<P> p; Row w;
+    for (std::size_t i=0;i<=k.p.size();++i) {
+        if (i+g<=s) { p.push_back(k.p[i]); w.push_back(k.w[i]); continue; }
+        if (i>s) { p.push_back(k.p[i-1]); w.push_back(k.w[i-1]); continue; }
+        double a=(t-k.k[i])/(k.k[i+g]-k.k[i]);
+        double wi=(1-a)*k.w[i-1]+a*k.w[i];
+        // Relative to the previous pole: a coordinate both poles share stays exact.
+        p.push_back(k.p[i-1]+(k.p[i]-k.p[i-1])*(a*k.w[i]/wi));
+        w.push_back(wi);
+    }
+    k.k.insert(k.k.begin()+s+1,t);
+    k.p=std::move(p); k.w=std::move(w);
+}
+int multiple_of(const Curve& k,double t) { return int(std::count(k.k.begin(),k.k.end(),t)); }
+}
+
+Curve arc(P c,P n,P a,P b) {
+    n=one(n);
+    P x=a-c;
+    double rho=norm(x);
+    require(rho>0,"fillet: arc without radius");
+    P ex=x/rho,ey=cross(n,ex);
+    P d=b-c;
+    double angle=dmath::atan2(dot(d,ey),dot(d,ex));
+    if (angle<=1e-14) angle+=2*pi;
+    int m=std::max(1,int(std::ceil(angle/(pi/2)-1e-13)));
+    double h=angle/(2*m),w=dmath::cos(h);
+    nurbs::Loop parts;
+    P previous=a;
+    for (int i=0;i<m;++i) {
+        double t=2*h*i;
+        P mid=c+(ex*dmath::cos(t+h)+ey*dmath::sin(t+h))*(rho/w);
+        P end=i+1==m?b:c+(ex*dmath::cos(t+2*h)+ey*dmath::sin(t+2*h))*rho;
+        parts.push_back(nurbs::bezier({previous,mid,end},{1,w,1}));
+        previous=end;
+    }
+    return nurbs::chain(parts);
+}
+
+Curve sketch_arc(P c,P n,P a,P b) {
+    const Curve k=arc(c,n,a,b);
+    // Middle pole of the piece from p to q: p + tp l with tp = n x (p - c) and l = ((q - p) x tq).n / (tp x tq).n.
+    const P e=one(n);
+    auto pole=[&](P p,P q)->std::optional<P> {
+        const P tp=cross(e,p-c),tq=cross(e,q-c);
+        const double denominator=dot(cross(tp,tq),e);
+        if (!(std::abs(denominator)>0)) return std::nullopt;
+        return p+tp*(dot(cross(q-p,tq),e)/denominator);
+    };
+    if (k.p.size()==3) {
+        if (auto m=pole(a,b)) { Curve r=k; r.p[1]=*m; return r; }
+        return k;
+    }
+    const P da=a-c,db=b-c;
+    if (k.p.size()==5 && da.x==-db.x && da.y==-db.y && da.z==-db.z) {
+        const P mid=c+cross(e,da);
+        const auto m0=pole(a,mid),m1=pole(mid,b);
+        if (!m0 || !m1) return k;
+        Curve r=k;
+        r.p[1]=*m0; r.p[2]=mid; r.p[3]=*m1;
+        return r;
+    }
+    return k;
+}
+
+Curve subcurve(const Curve& k0,double t0,double t1) {
+    require(t0<t1,"fillet: partial curve too short");
+    Curve k=k0;
+    for (double t:{t0,t1}) if (t>0 && t<1) while (multiple_of(k,t)<k.g) add_node(k,t);
+    std::size_t a=0,b=k.p.size()-1;
+    if (t0>0) { a=std::find(k.k.begin(),k.k.end(),t0)-k.k.begin()-1; }
+    if (t1<1) { b=std::find(k.k.begin(),k.k.end(),t1)-k.k.begin()-1; }
+    Curve r;
+    r.g=k.g;
+    r.p.assign(k.p.begin()+a,k.p.begin()+b+1);
+    r.w.assign(k.w.begin()+a,k.w.begin()+b+1);
+    r.k.assign(k.k.begin()+a,k.k.begin()+b+k.g+2);
+    // On [0, 1] between the new end knots; the outermost knot plays no part in a clamped curve.
+    double lo=r.k[r.g],hi=r.k[r.k.size()-1-r.g];
+    for (double& t:r.k) t=(t-lo)/(hi-lo);
+    for (int i=0;i<=r.g;++i) { r.k[i]=0; r.k[r.k.size()-1-i]=1; }
+    return r;
+}
+
+// The curve extended at its start along the polynomial (or rational piece) of its first cell, to the point closest to
+// q: the same curve on a longer domain (the poles of the first cell are the blossom of that cell in the new knots),
+// again on [0, 1]. Moving a pole would bend it.
+Curve extend_begin(const Curve& k,P q) {
+    const int g=k.g;
+    require(int(k.p.size())>g && k.k.size()==k.p.size()+std::size_t(g)+1,"fillet: curve without a cell to extend");
+    struct H { P p; double w; };
+    auto poles=[&](double a) {
+        std::vector<H> exit_index;
+        for (int i=0;i<=g;++i) {
+            std::vector<H> d;
+            for (int j=0;j<=g;++j) d.push_back({k.p[std::size_t(j)]*k.w[std::size_t(j)],k.w[std::size_t(j)]});
+            for (int r=1;r<=g;++r) {
+                const double u=r<=g-i?a:k.k[std::size_t(g+r-(g-i))];
+                for (int j=g;j>=r;--j) {
+                    const double lo=k.k[std::size_t(j)],hi=k.k[std::size_t(j+g-r+1)];
+                    const double al=(u-lo)/(hi-lo);
+                    d[std::size_t(j)]={d[std::size_t(j-1)].p*(1-al)+d[std::size_t(j)].p*al,d[std::size_t(j-1)].w*(1-al)+d[std::size_t(j)].w*al};
+                }
+            }
+            exit_index.push_back(d[std::size_t(g)]);
+        }
+        return exit_index;
+    };
+    auto point=[&](double a) { auto h=poles(a).front(); return h.p/h.w; };
+    const double cell=k.k[std::size_t(g)+1]-k.k[std::size_t(g)];
+    auto [p0,d0]=k.touch(0);
+    require(norm(d0)>0 && cell>0,"fillet: curve without a tangent to extend");
+    double a=dot(q-p0,d0)/dot(d0,d0);
+    for (int i=0;i<40;++i) {
+        const double h=1e-6*cell;
+        const P x=point(a),d=(point(a+h)-point(a-h))/(2*h),dd=(point(a+h)-x*2+point(a-h))/(h*h);
+        const double denominator=dot(d,d)+dot(x-q,dd);
+        if (!(std::abs(denominator)>0)) break;
+        const double st=-dot(x-q,d)/denominator;
+        a+=st;
+        if (std::abs(st)<1e-14*cell) break;
+    }
+    require(a<0 && a>-2*cell,"fillet: extension of an edge beyond its first cell");
+    Curve r=k;
+    auto h=poles(a);
+    for (int i=0;i<=g;++i) { r.p[std::size_t(i)]=h[std::size_t(i)].p/h[std::size_t(i)].w; r.w[std::size_t(i)]=h[std::size_t(i)].w; }
+    for (int i=0;i<=g;++i) r.k[std::size_t(i)]=a;
+    const double lo=a,hi=r.k.back();
+    for (double& t:r.k) t=(t-lo)/(hi-lo);
+    for (int i=0;i<=g;++i) { r.k[std::size_t(i)]=0; r.k[r.k.size()-1-std::size_t(i)]=1; }
+    return r;
+}
+
+namespace {
+// Is k a circular arc (rational quadratic)? Then center and sense of rotation.
+bool circular_arc(const Curve& k,P& c,P& n) {
+    if (k.g!=2) return false;
+    P a=k(0),m=k(.5),b=k(1);
+    P u=m-a,w=b-a;
+    if (norm(w)<1e-12*(1+norm(a))) { w=k(.25)-a; u=k(.75)-a; }
+    P nn=cross(u,w);
+    if (norm(nn)<1e-300) return false;
+    double uu=dot(u,u),ww=dot(w,w),uw=dot(u,w),det=uu*ww-uw*uw;
+    if (std::abs(det)<1e-300) return false;
+    double al=(ww*uu-uw*ww)/(2*det),be=(uu*ww-uw*uu)/(2*det);
+    c=a+u*al+w*be;
+    double R=norm(a-c);
+    for (int i=1;i<16;++i) if (std::abs(norm(k(i/16.)-c)-R)>1e-9*(1+R)) return false;
+    // A full circle (ring edge): a and m are opposite, then the normal from the quarter.
+    n=norm(cross(a-c,m-c))>1e-12*R*R?one(cross(a-c,m-c)):one(cross(a-c,k(.25)-c));
+    return true;
+}
+}
+// The piece s of k keeps the name of the edge, and the name of an end it shares with k.
+static Curve piece_of(const Curve& k,bool first,bool last,Curve s) {
+    s.id=k.id; s.a=first?k.a:0; s.b=last?k.b:0;
+    return s;
+}
+// A part of an edge. A circular arc stays a circular arc in the fixed parametrization of arc(): shared edges then have
+// the same curve in both faces and coincide with the edges of a complete patch.
+Curve sub_edge(const Curve& k,double t0,double t1) {
+    P c,n;
+    if (circular_arc(k,c,n)) {
+        P a=k(t0),b=k(t1);
+        if (norm(a-b)>1e-12*(1+norm(a-c))) return piece_of(k,t0==0,t1==1,arc(c,n,a,b));
+    }
+    return piece_of(k,t0==0,t1==1,subcurve(k,t0,t1));
+}
+bool is_circular_arc(const Curve& k) { P c,n; return circular_arc(k,c,n); }
+
+double closest(const Curve& k,P q) {
+    double best=1e300,t=0;
+    const int n=64;
+    for (int i=0;i<=n;++i) {
+        double s=double(i)/n,d=norm(k(s)-q);
+        if (d<best) { best=d; t=s; }
+    }
+    for (int i=0;i<40;++i) {
+        auto [p,d]=k.touch(t);
+        double h=1e-6;
+        auto [p2,d2]=k.touch(std::min(1.,t+h));
+        double dd=dot(d,d)+dot(p-q,(d2-d)/h);
+        if (!(std::abs(dd)>0)) break;
+        double st=-dot(p-q,d)/dd;
+        double nt=std::clamp(t+st,0.,1.);
+        if (std::abs(nt-t)<1e-15) { t=nt; break; }
+        t=nt;
+    }
+    return t;
+}
+
+// Foot point of q on a patch (s, su, sv from E) with the full Newton step: the gradient of |s - q|^2 / 2 and its
+// Hessian with the second derivatives from differenced first derivatives. The usual step in the tangent plane neglects
+// the curvature; at a distance equal to the radius of curvature (the ball of a fillet on a cylinder of the same
+// radius) it overshoots by the same amount every time and does not settle. The difference e = q - s is perpendicular
+// to both tangent vectors (a real foot point).
+bool perpendicular(P e,P su,P sv) {
+    const double l=norm(e);
+    if (l<=1e-11) return true; // q on the patch
+    return std::abs(dot(e,su))<=1e-9*l*norm(su) && std::abs(dot(e,sv))<=1e-9*l*norm(sv);
+}
+template<class E> bool foot_newton(const E& eval,P q,double& bu,double& bv,double lo,double hi) {
+    const double h=1e-6;
+    for (int i=0;i<50;++i) {
+        P s,su,sv,a,au,av,b,bu2,bv2;
+        eval(bu,bv,s,su,sv);
+        const P e=s-q;
+        const double g1=dot(su,e),g2=dot(sv,e);
+        eval(std::clamp(bu+h,lo,hi),bv,a,au,av);
+        eval(std::clamp(bu-h,lo,hi),bv,b,bu2,bv2);
+        const double hu=std::clamp(bu+h,lo,hi)-std::clamp(bu-h,lo,hi);
+        const P suu=(au-bu2)/hu,suv1=(av-bv2)/hu;
+        eval(bu,std::clamp(bv+h,lo,hi),a,au,av);
+        eval(bu,std::clamp(bv-h,lo,hi),b,bu2,bv2);
+        const double hv=std::clamp(bv+h,lo,hi)-std::clamp(bv-h,lo,hi);
+        const P svv=(av-bv2)/hv,suv2=(au-bu2)/hv,suv=(suv1+suv2)*.5;
+        const double a11=dot(su,su)+dot(suu,e),a12=dot(su,sv)+dot(suv,e),a22=dot(sv,sv)+dot(svv,e);
+        const double det=a11*a22-a12*a12;
+        if (!(std::abs(det)>1e-300)) return false;
+        const double du=-(a22*g1-a12*g2)/det,dv=-(a11*g2-a12*g1)/det;
+        const double t_now=std::clamp(bu+du,lo,hi),nv=std::clamp(bv+dv,lo,hi);
+        const bool done=std::abs(t_now-bu)+std::abs(nv-bv)<1e-14;
+        bu=t_now; bv=nv;
+        if (done) break;
+    }
+    P s,su,sv;
+    eval(bu,bv,s,su,sv);
+    return perpendicular(q-s,su,sv);
+}
+namespace {
+// The closest grid point (closest_grid_point), at equal distance the first (as in a pass in order), with a k-d tree: a
+// branch is dropped only if its distance to the splitting plane already exceeds the best distance (the computed
+// distance to a point is never smaller than the computed difference in one coordinate).
+double coord(P p,int a) { return a==0?p.x:a==1?p.y:p.z; }
+void build_tree(Surface::Grid& r,int lo,int hi) {
+    if (hi-lo<=1) return;
+    P mn=r.p[std::size_t(r.tree[lo])],mx=mn;
+    for (int i=lo;i<hi;++i) {
+        const P q=r.p[std::size_t(r.tree[i])];
+        mn={std::min(mn.x,q.x),std::min(mn.y,q.y),std::min(mn.z,q.z)};
+        mx={std::max(mx.x,q.x),std::max(mx.y,q.y),std::max(mx.z,q.z)};
+    }
+    const P d=mx-mn;
+    const int a=d.x>=d.y && d.x>=d.z ? 0 : d.y>=d.z ? 1 : 2;
+    const int mid=(lo+hi)/2;
+    std::nth_element(r.tree.begin()+lo,r.tree.begin()+mid,r.tree.begin()+hi,[&](int x,int y) {
+        const double cx=coord(r.p[std::size_t(x)],a),cy=coord(r.p[std::size_t(y)],a);
+        return cx<cy || (cx==cy && x<y);
+    });
+    r.axis[std::size_t(mid)]=static_cast<unsigned char>(a);
+    build_tree(r,lo,mid);
+    build_tree(r,mid+1,hi);
+}
+void build_tree(Surface::Grid& r) {
+    r.tree.resize(r.p.size());
+    for (std::size_t i=0;i<r.p.size();++i) r.tree[i]=int(i);
+    r.axis.assign(r.p.size(),0);
+    build_tree(r,0,int(r.p.size()));
+}
+void find_closest(const Surface::Grid& r,int lo,int hi,P q,double& best,int& bi) {
+    if (hi<=lo) return;
+    const int mid=(lo+hi)/2,k=r.tree[std::size_t(mid)];
+    const double d=norm(r.p[std::size_t(k)]-q);
+    if (d<best || (d==best && k<bi)) { best=d; bi=k; }
+    if (hi-lo==1) return;
+    const int a=r.axis[std::size_t(mid)];
+    const double v=coord(q,a)-coord(r.p[std::size_t(k)],a);
+    if (v<0) { find_closest(r,lo,mid,q,best,bi); if (!(-v>best)) find_closest(r,mid+1,hi,q,best,bi); }
+    else { find_closest(r,mid+1,hi,q,best,bi); if (!(v>best)) find_closest(r,lo,mid,q,best,bi); }
+}
+int closest_grid_point(const Surface::Grid& r,P q) {
+    double best=1e300;
+    int bi=0;
+    find_closest(r,0,int(r.p.size()),q,best,bi);
+    return bi;
+}
+}
+
+namespace {
+bool same_q(P a,P b) { return std::memcmp(&a,&b,sizeof a)==0; }
+}
+P Surface::foot(P q,P& n,P hint) const {
+    P d=q-o;
+    auto radial=[&](P v,double& h) {
+        h=dot(v,z);
+        P r=v-z*h;
+        if (norm(r)<1e-11*(1+norm(v))) {
+            P w=hint-o;
+            r=w-z*dot(w,z);
+            if (norm(r)<1e-300) r=x;
+        }
+        return one(r);
+    };
+    double h;
+    switch (kind) {
+    case plane: n=z; return q-z*dot(d,z);
+    case cylinder: { P e=radial(d,h); n=e; return o+z*h+e*r; }
+    case sphere: {
+        if (norm(d)<1e-11*(1+norm(q))) d=hint-o;
+        n=one(d); return o+n*r;
+    }
+    case cone: {
+        P e=radial(d,h);
+        double rho=dot(d,e);
+        double sa=dmath::sin(angle),ca=dmath::cos(angle);
+        double s=(rho-r)*sa+h*ca;
+        n=e*ca-z*sa;
+        return o+e*(r+s*sa)+z*(s*ca);
+    }
+    case torus: {
+        P e=radial(d,h);
+        double rho=dot(d,e);
+        double a=rho-R,b=h,l=dmath::hypot(a,b);
+        if (l<1e-11*(1+R)) {
+            P w=hint-o; double hh=dot(w,z); P ew=w-z*hh;
+            a=norm(ew)-R; b=hh; l=dmath::hypot(a,b);
+            require(l>0,"fillet: projection onto the torus center");
+        }
+        a/=l; b/=l;
+        n=e*a+z*b;
+        return o+e*(R+r*a)+z*(r*b);
+    }
+    case spline: {
+        // A Bézier patch (one piece in both directions) continues as a polynomial past its boundary: a foot point just
+        // across the seam with the neighboring piece then stays exact.
+        const bool bezier=patch.ku.size()==std::size_t(2*(patch.gu+1)) && patch.kv.size()==std::size_t(2*(patch.gv+1));
+        auto same_grid=[&] {
+            if (!grid) return false;
+            if (checked==grid.get()) return true;
+            const Patch& a=grid->patch;
+            const bool same=a.gu==patch.gu && a.gv==patch.gv && a.ku==patch.ku && a.kv==patch.kv && a.p==patch.p && a.w==patch.w;
+            if (same) checked=grid.get();
+            return same;
+        };
+        if (bezier) {
+            auto bern=[](int g,double t,double* b,double* d) {
+                // Bernstein of degree g and their derivatives (from those of degree g - 1), also outside [0, 1].
+                double tp[17],sp[17];
+                tp[0]=sp[0]=1;
+                for (int i=1;i<=g;++i) { tp[i]=tp[i-1]*t; sp[i]=sp[i-1]*(1-t); }
+                double c=1,e[16];
+                for (int i=0;i<=g;++i) {
+                    if (i) c=c*(g-i+1)/i;
+                    b[i]=c*tp[i]*sp[g-i];
+                }
+                c=1;
+                for (int i=0;i<g;++i) { if (i) c=c*(g-i)/i; e[i]=c*tp[i]*sp[g-1-i]; }
+                for (int i=0;i<=g;++i) d[i]=g*((i?e[i-1]:0)-(i<g?e[i]:0));
+            };
+            auto evaluate=[&](double u,double v,P& s,P& su,P& sv) {
+                double bu[16],du[16],bv[16],dv[16];
+                bern(patch.gu,u,bu,du); bern(patch.gv,v,bv,dv);
+                P a,au,av; double h=0,hu=0,hv=0;
+                for (int i=0;i<=patch.gu;++i) for (int j=0;j<=patch.gv;++j) {
+                    const double w=patch.w[i][j];
+                    a=a+patch.p[i][j]*(w*bu[i]*bv[j]); au=au+patch.p[i][j]*(w*du[i]*bv[j]); av=av+patch.p[i][j]*(w*bu[i]*dv[j]);
+                    h+=w*bu[i]*bv[j]; hu+=w*du[i]*bv[j]; hv+=w*bu[i]*dv[j];
+                }
+                s=a/h; su=(au-s*hu)/h; sv=(av-s*hv)/h;
+            };
+            if (!same_grid()) {
+                auto created=std::make_shared<Grid>();
+                created->patch=patch;
+                for (int i=0;i<=16;++i) for (int j=0;j<=16;++j) {
+                    P s,su,sv;
+                    evaluate(i/16.,j/16.,s,su,sv);
+                    created->p.push_back(s);
+                }
+                build_tree(*created);
+                grid=created;
+                checked=grid.get();
+            }
+            const Grid& ro=*grid;
+            if (ro.has && same_q(ro.vq,q)) { n=ro.vn; return ro.vs; }
+            const int k=closest_grid_point(*grid,q);
+            double bu=(k/17)/16.,bv=(k%17)/16.;
+            P s,su,sv;
+            bool rest=false;
+            for (int i=0;i<60;++i) {
+                evaluate(bu,bv,s,su,sv);
+                P m=cross(su,sv);
+                double mm=dot(m,m);
+                require(mm>1e-30,"fillet: singular spline face");
+                P e=q-s;
+                double du=dot(cross(e,sv),m)/mm,dv=dot(cross(su,e),m)/mm;
+                double t_now=std::clamp(bu+du,-.25,1.25),nv=std::clamp(bv+dv,-.25,1.25);
+                bool done=std::abs(t_now-bu)+std::abs(nv-bv)<1e-14;
+                bu=t_now; bv=nv;
+                if (done) { rest=true; break; }
+            }
+            if (!rest || (evaluate(bu,bv,s,su,sv),!perpendicular(q-s,su,sv))) {
+                // Not settled, or settled clamped at the bound of the search region after a step that overshot further
+                // and further.
+                double au=bu,av=bv;
+                if (foot_newton(evaluate,q,au,av,-.25,1.25)) { bu=au; bv=av; }
+            }
+            evaluate(bu,bv,s,su,sv);
+            n=one(cross(su,sv));
+            ro.has=true; ro.vq=q; ro.vs=s; ro.vn=n;
+            return s;
+        }
+        if (!same_grid()) {
+            auto created=std::make_shared<Grid>();
+            created->patch=patch;
+            for (int i=0;i<=16;++i) for (int j=0;j<=16;++j) created->p.push_back(patch(i/16.,j/16.).p);
+            // Closed in u (or v): every pole of the first row coincides with that of the last, with the same weight (a
+            // tube or a periodic face from another program, clamped).
+            const std::size_t t_now=patch.p.size(),nv=t_now?patch.p[0].size():0;
+            auto same_pole=[&](std::size_t i,std::size_t j,std::size_t k,std::size_t l) {
+                const P a=patch.p[i][j],b=patch.p[k][l];
+                return norm(a-b)<=1e-12*(1+norm(a)) && patch.w[i][j]==patch.w[k][l];
+            };
+            bool du_=t_now>1,dv_=nv>1;
+            for (std::size_t j=0;j<nv && du_;++j) du_=same_pole(0,j,t_now-1,j);
+            for (std::size_t i=0;i<t_now && dv_;++i) dv_=same_pole(i,0,i,nv-1);
+            created->closed_u=du_; created->closed_v=dv_;
+            build_tree(*created);
+            grid=created;
+            checked=grid.get();
+        }
+        const Grid& ro=*grid;
+        if (ro.has && same_q(ro.vq,q)) { n=ro.vn; return ro.vs; }
+        const int k=closest_grid_point(*grid,q);
+        double bu=(k/17)/16.,bv=(k%17)/16.;
+        bool rest=false;
+        // Settled if the step falls below 1e-14 (like the projection in the boolean; 1e-15 lay in the noise of the
+        // step and cost the last steps).
+        auto newton=[&](double& au,double& av) {
+            for (int i=0;i<60;++i) {
+                auto jt=patch(au,av);
+                P m=cross(jt.du,jt.dv);
+                double mm=dot(m,m);
+                require(mm>1e-30,"fillet: singular spline face");
+                P e=q-jt.p;
+                double du=dot(cross(e,jt.dv),m)/mm,dv=dot(cross(jt.du,e),m)/mm;
+                double t_now=std::clamp(au+du,0.,1.),nv=std::clamp(av+dv,0.,1.);
+                bool done=std::abs(t_now-au)+std::abs(nv-av)<1e-14;
+                au=t_now; av=nv;
+                if (done) return true;
+            }
+            return false;
+        };
+        rest=newton(bu,bv);
+        auto inner=[&](double u,double v,P& s,P& su,P& sv) { auto jt=patch(u,v); s=jt.p; su=jt.du; sv=jt.dv; };
+        auto outer=[&](double u,double v,P& s,P& su,P& sv) { auto jt=nurbs::continued_patch(patch,u,v); s=jt.p; su=jt.du; sv=jt.dv; };
+        if (!rest) {
+            double au=bu,av=bv;
+            if (foot_newton(inner,q,au,av,0.,1.)) { bu=au; bv=av; }
+        }
+        // Closed patch, clamped against the seam: the foot point can lie on the other side of the seam (at equal
+        // distance the grid chooses the first of two coincident rows). So also start on the other side; the closest
+        // foot point counts. A closed direction has no continuation.
+        if ((ro.closed_u && (bu==0 || bu==1)) || (ro.closed_v && (bv==0 || bv==1))) {
+            double au=(ro.closed_u && (bu==0 || bu==1))?1-bu:bu,av=(ro.closed_v && (bv==0 || bv==1))?1-bv:bv;
+            if (!newton(au,av)) foot_newton(inner,q,au,av,0.,1.);
+            if (norm(patch(au,av).p-q)<norm(patch(bu,bv).p-q)) { bu=au; bv=av; }
+        }
+        const bool edge_u=(bu==0 || bu==1) && !ro.closed_u,edge_v=(bv==0 || bv==1) && !ro.closed_v;
+        if (edge_u || edge_v) {
+            // Clamped at the boundary of the domain: if the foot point lies outside, it is on the continuation of the
+            // boundary cell (as a Bézier patch continues as a polynomial). A fillet whose guide extends past the end
+            // of its edge then rolls on smoothly over the surface.
+            double au=bu,av=bv;
+            bool done=false;
+            // a closed direction stays within [0, 1]
+            const double lu=ro.closed_u?0.:-.25,hu=ro.closed_u?1.:1.25,lv=ro.closed_v?0.:-.25,hv=ro.closed_v?1.:1.25;
+            for (int i=0;i<60 && !done;++i) {
+                auto jt=nurbs::continued_patch(patch,au,av);
+                P m=cross(jt.du,jt.dv);
+                double mm=dot(m,m);
+                if (!(mm>1e-30)) break;
+                P e=q-jt.p;
+                double du=dot(cross(e,jt.dv),m)/mm,dv=dot(cross(jt.du,e),m)/mm;
+                double t_now=std::clamp(au+du,lu,hu),nv=std::clamp(av+dv,lv,hv);
+                done=std::abs(t_now-au)+std::abs(nv-av)<1e-14;
+                au=t_now; av=nv;
+            }
+            if (!done && !ro.closed_u && !ro.closed_v) { au=bu; av=bv; done=foot_newton(outer,q,au,av,-.25,1.25); }
+            const double far=std::max({-au,au-1,-av,av-1});
+            if (done && far>1e-12) {
+                auto jt=nurbs::continued_patch(patch,au,av);
+                n=one(cross(jt.du,jt.dv));
+                ro.has=true; ro.vq=q; ro.vs=jt.p; ro.vn=n;
+                return jt.p;
+            }
+        }
+        auto jt=patch(bu,bv);
+        n=one(cross(jt.du,jt.dv));
+        ro.has=true; ro.vq=q; ro.vs=jt.p; ro.vn=n;
+        return jt.p;
+    }
+    }
+    return q;
+}
+
+std::vector<Piece> pieces(const Hull& r) { return pieces(r,false); }
+
+// snap: an end pole further than 1e-8 (the point bound of the nurbs solid) from the shared vertex of the hull is put
+// on that point (two fillets that meet in a touch point compute it with a difference up to 1e-9 of the size); other
+// curves stay unchanged.
+std::vector<Piece> pieces(const Hull& r,bool stick) {
+    std::vector<Piece> s;
+    for (auto& v:r.faces) {
+        Piece t{v.d,v.sense,{}};
+        for (auto& l:v.loops) {
+            auto& loop=t.loops.emplace_back();
+            for (int i:l) {
+                const auto& e=r.edges.at(std::abs(i)-1);
+                Curve k=e.k;
+                if (stick) {
+                    if (norm(k.p.front()-r.points[e.a])>1e-8) k.p.front()=r.points[e.a];
+                    if (norm(k.p.back()-r.points[e.b])>1e-8) k.p.back()=r.points[e.b];
+                    if (r.close_points) { k.a=e.a+1; k.b=e.b+1; k.id=std::abs(i); }
+                }
+                loop.push_back(i>0?k:nurbs::times(k));
+            }
+        }
+        s.push_back(std::move(t));
+    }
+    return s;
+}
+
+Hull sew(const std::vector<Piece>& s) {
+    Hull r;
+    double size=1;
+    for (auto& t:s) for (auto& l:t.loops) for (auto& k:l) size=std::max({size,std::abs(k.p.front().x),
+        std::abs(k.p.front().y),std::abs(k.p.front().z)});
+    const double tol=1e-9*size;
+    bool named=true;
+    for (auto& t:s) for (auto& l:t.loops) for (auto& k:l) named=named && k.a && k.b;
+    std::map<int,int> number; // name -> point
+    auto point=[&](P p,int name) {
+        if (named) { if (auto it=number.find(name); it!=number.end()) return it->second; }
+        else for (std::size_t i=0;i<r.points.size();++i) if (norm(r.points[i]-p)<=tol) return int(i);
+        r.points.push_back(p);
+        number[name]=int(r.points.size()-1);
+        return int(r.points.size()-1);
+    };
+    std::vector<int> names; // per edge the name its producer gave it
+    for (auto& t:s) {
+        Face v{t.d,t.sense,{}};
+        for (auto& l:t.loops) {
+            std::vector<int> ids;
+            for (auto& k:l) {
+                int a=point(k.p.front(),k.a),b=point(k.p.back(),k.b);
+                if (a==b) {
+                    bool zero=true;
+                    for (int i=1;i<8;++i) zero=zero && norm(k(i/8.)-k.p.front())<=tol;
+                    if (zero) continue;
+                }
+                P m=k(.5);
+                int id=0;
+                for (std::size_t i=0;i<r.edges.size() && !id;++i) {
+                    auto& e=r.edges[i];
+                    if (named && k.id && names[i]) {
+                        if (k.id==names[i]) id=int(i+1);
+                        else if (k.id==-names[i]) id=-int(i+1);
+                    }
+                    else if (e.a==a && e.b==b && norm(e.k(.5)-m)<=10*tol) id=int(i+1);
+                    else if (e.a==b && e.b==a && norm(e.k(.5)-m)<=10*tol) id=-int(i+1);
+                }
+                if (!id) { r.edges.push_back({a,b,k.nameless()}); names.push_back(k.id); id=int(r.edges.size()); }
+                ids.push_back(id);
+            }
+            if (!ids.empty()) v.loops.push_back(ids);
+        }
+        if (!v.loops.empty()) r.faces.push_back(std::move(v));
+    }
+    if (named) r.mark_close_points();
+    return r;
+}
+
+void Hull::mark_close_points() {
+    double size=1;
+    for (P p:points) size=std::max({size,std::abs(p.x),std::abs(p.y),std::abs(p.z)});
+    const double tol=std::max(1e-9*size,nurbs::Solid::resolution);
+    // Two points that close lie as close along any direction: sorted along one (skew, so that the vertices of a box do not
+    // share a place on it) only the next few can be.
+    std::vector<std::pair<double,std::size_t>> row;
+    for (std::size_t i=0;i<points.size();++i) row.push_back({dot(points[i],P{.36,.48,.8}),i});
+    std::stable_sort(row.begin(),row.end());
+    close_points=false;
+    for (std::size_t i=0;i<row.size() && !close_points;++i)
+        for (std::size_t j=i+1;j<row.size() && row[j].first-row[i].first<=2*tol && !close_points;++j)
+            close_points=norm(points[row[i].second]-points[row[j].second])<=tol;
+}
+
+namespace {
+// Parameters (angle about the axis, second parameter) on a surface of revolution.
+struct UV { double u,v; };
+P local_y(const Surface& d) { return cross(d.z,d.x); }
+UV param(const Surface& d,P q) {
+    P e=q-d.o,y=local_y(d);
+    double h=dot(e,d.z);
+    double px=dot(e,d.x),py=dot(e,y),rho=dmath::hypot(px,py);
+    double u=dmath::atan2(py,px);
+    switch (d.kind) {
+    case Surface::cylinder: case Surface::cone: return {u,h};
+    case Surface::sphere: return {u,dmath::atan2(h,rho)};
+    case Surface::torus: {
+        double v=dmath::atan2(h,rho-d.R);
+        while (v-d.v0>pi) v-=2*pi;
+        while (v-d.v0<=-pi) v+=2*pi;
+        return {u,v};
+    }
+    default: break;
+    }
+    return {0,0};
+}
+bool revolution(const Surface& d) {
+    return d.kind==Surface::cylinder || d.kind==Surface::cone || d.kind==Surface::sphere || d.kind==Surface::torus;
+}
+double rotate_at(double a,double ref) {
+    while (a-ref>pi) a-=2*pi;
+    while (a-ref<-pi) a+=2*pi;
+    return a;
+}
+// Samples along a loop, the angle unrolled continuously. At the pole of a sphere or the apex of a cone the angle is
+// undetermined.
+bool pole(const Surface& d,P p) {
+    P e=p-d.o;
+    double h=dot(e,d.z),rho=norm(e-d.z*h);
+    if (d.kind==Surface::sphere) return rho<1e-9*d.r;
+    if (d.kind==Surface::cone) return rho<1e-9*(1+std::abs(d.r));
+    if (d.kind==Surface::torus) return rho<1e-9*(1+std::abs(d.R)); // apex of a spindle torus (r > |R|), also a lemon (R < 0)
+    return false;
+}
+// If the loop passes a pole once (a sector of a cone with its apex, of a sphere with its pole), the index of the first
+// sample after that pole, otherwise -1. Across the pole the angle is undetermined: from there the loop runs without a
+// jump to just before the pole (a sector of 270 degrees is 270 degrees wide; the short way over the pole made a full
+// turn of it).
+long after_one_pole(const std::vector<char>& on_pole) {
+    const std::size_t m=on_pole.size();
+    long after=-1;
+    int run=0;
+    for (std::size_t i=0;i<m;++i) if (!on_pole[i] && on_pole[(i+m-1)%m]) { ++run; after=long(i); }
+    return run==1?after:-1;
+}
+std::vector<UV> unroll(const Surface& d,const nurbs::Loop& l,double ref,int n=24) {
+    std::vector<P> p;
+    for (auto& k:l) for (int i=0;i<n;++i) p.push_back(k(double(i)/n));
+    const std::size_t m=p.size();
+    std::vector<char> op(m);
+    for (std::size_t j=0;j<m;++j) op[j]=pole(d,p[j]);
+    const long after=after_one_pole(op);
+    const std::size_t begin=after<0?0:std::size_t(after);
+    std::vector<UV> r(m);
+    double vu=ref,vv=0;
+    bool first=true;
+    for (std::size_t s=0;s<m;++s) {
+        const std::size_t j=(begin+s)%m;
+        auto q=param(d,p[j]);
+        q.u=op[j]?vu:rotate_at(q.u,vu);
+        if (d.kind==Surface::torus) { if (!first) q.v=rotate_at(q.v,vv); }
+        vu=q.u; vv=q.v; first=false;
+        r[j]=q;
+    }
+    return r;
+}
+// Winding about the axis; poles do not count, the jump across them takes the short way. A loop that passes a pole once
+// does not wind about the axis (the pole lies on its boundary).
+double circuit(const Surface& d,const nurbs::Loop& l) {
+    const int n=24;
+    std::vector<char> op;
+    std::vector<double> angle;
+    for (auto& k:l) for (int i=0;i<n;++i) {
+        P p=k(double(i)/n);
+        op.push_back(pole(d,p));
+        angle.push_back(op.back()?0.:param(d,p).u);
+    }
+    if (after_one_pole(op)>=0) return 0;
+    double sum=0,previous=0,first=0;
+    bool started=false;
+    for (std::size_t j=0;j<op.size();++j) {
+        if (op[j]) continue;
+        double u=angle[j];
+        if (!started) { first=previous=u; started=true; continue; }
+        double w=rotate_at(u,previous);
+        sum+=w-previous;
+        previous=w;
+    }
+    if (!started) return 0;
+    sum+=rotate_at(first,previous)-previous;
+    return sum;
+}
+
+Curve segment(P a,P b) { return nurbs::line(a,b); }
+
+// The rational patch of a surface of revolution over [u0,u1] x [v0,v1]. One rational quadratic piece for an arc below
+// 170 degrees: no interior knot, so that the boundary quadrature of a trimmed patch sees no kink in the integrand.
+constexpr double large_piece=170*pi/180;
+double arc_angle(P c,P n,P a,P b) {
+    n=one(n);
+    P x=a-c;
+    P ex=x/norm(x),ey=cross(n,ex),d=b-c;
+    double angle=dmath::atan2(dot(d,ey),dot(d,ex));
+    if (angle<0) angle+=2*pi;
+    return angle;
+}
+Curve arc1(P c,P n,P a,P b) {
+    n=one(n);
+    P x=a-c;
+    double rho=norm(x);
+    P ex=x/rho,ey=cross(n,ex),d=b-c;
+    double angle=dmath::atan2(dot(d,ey),dot(d,ex));
+    if (angle<0) angle+=2*pi;
+    require(angle<170*pi/180,"fillet: arc too large for one piece");
+    double h=angle/2,w=dmath::cos(h);
+    P mid=c+(ex*dmath::cos(h)+ey*dmath::sin(h))*(rho/w);
+    return nurbs::bezier({a,mid,b},{1,w,1});
+}
+
+// The rational patch of a surface of revolution over [u0,u1] x [v0,v1]. With single: one piece per direction (trimmed
+// faces), otherwise quarter pieces like the edges (complete patches).
+Patch cover(const Surface& d,double u0,double u1,double v0,double v1,bool single) {
+    Curve profile;
+    const P n{0,-1,0};
+    // A profile arc of 170 degrees or more (a torus face over half the tube, a sphere face from pole to pole) also
+    // gets quarter pieces in a trimmed face: one rational quadratic piece cannot do it.
+    auto arc_3p=[&](P c,P a,P b) { return single && arc_angle(c,n,a,b)<large_piece?arc1(c,n,a,b):arc(c,n,a,b); };
+    switch (d.kind) {
+    case Surface::cylinder: profile=segment({d.r,0,v0},{d.r,0,v1}); break;
+    case Surface::cone: {
+        double t=dmath::tan(d.angle);
+        profile=segment({std::max(0.,d.r+v0*t),0,v0},{std::max(0.,d.r+v1*t),0,v1});
+        break;
+    }
+    case Surface::sphere:
+        profile=arc_3p({},{d.r*dmath::cos(v0),0,d.r*dmath::sin(v0)},{d.r*dmath::cos(v1),0,d.r*dmath::sin(v1)});
+        break;
+    case Surface::torus:
+        profile=arc_3p({d.R,0,0},{d.R+d.r*dmath::cos(v0),0,d.r*dmath::sin(v0)},{d.R+d.r*dmath::cos(v1),0,d.r*dmath::sin(v1)});
+        break;
+    default: throw Unsupported("fillet: not a surface of revolution");
+    }
+    for (auto& p:profile.p) { if (std::abs(p.y)<1e-300) p.y=0; if (p.x<0 && p.x>-1e-12) p.x=0; }
+    Patch l;
+    if (!single) {
+        // A region of (up to rounding noise) k quarter turns gets k quarter pieces, like arc().
+        double k=std::round((u1-u0)/(pi/2));
+        if (k>=1 && std::abs(u1-u0-k*pi/2)<1e-9) { double m=(u0+u1)/2; u0=m-k*pi/4; u1=m+k*pi/4; }
+        l=nurbs::rotate(profile,u0,u1);
+    }
+    else {
+        require(u1-u0<large_piece,"fillet: trimmed face too wide for one piece");
+        double h=(u1-u0)/2,w=dmath::cos(h);
+        l=Patch{2,profile.g,{0,0,0,1,1,1},profile.k,{},{}};
+        for (int i=0;i<3;++i) {
+            double a=u0+h*i,s=i==1?1/w:1;
+            auto& row=l.p.emplace_back();
+            auto& gew=l.w.emplace_back();
+            for (std::size_t j=0;j<profile.p.size();++j) {
+                P p=profile.p[j];
+                row.push_back({p.x*dmath::cos(a)*s,p.x*dmath::sin(a)*s,p.z});
+                gew.push_back((i==1?w:1)*profile.w[j]);
+            }
+        }
+    }
+    P y=local_y(d);
+    for (auto& row:l.p) for (auto& p:row) p=d.o+d.x*p.x+y*p.y+d.z*p.z;
+    return l;
+}
+
+// Planes in which no seam may lie (see body(hull, avoid)): point and unit normal.
+using Avoid=std::vector<std::pair<P,P>>;
+// Does meridian u of the surface (between heights v0 and v1) lie in or close to a plane to avoid? Three points of the
+// meridian within 2 % of the radius of the plane. Only a choice of a free parameter (where the kernel divides a band),
+// no decision about the shape: taken amply, so that the seam ends up in general position.
+bool meridian_avoided(const Surface& d,double u,double v0,double v1,const Avoid* vm) {
+    if (!vm || vm->empty()) return false;
+    const P er=d.x*dmath::cos(u)+local_y(d)*dmath::sin(u);
+    auto point=[&](double v) {
+        switch (d.kind) {
+        case Surface::cylinder: return d.o+d.z*v+er*d.r;
+        case Surface::cone: return d.o+d.z*v+er*std::max(0.,d.r+v*dmath::tan(d.angle));
+        case Surface::sphere: return d.o+d.z*(d.r*dmath::sin(v))+er*(d.r*dmath::cos(v));
+        default: return d.o+d.z*(d.r*dmath::sin(v))+er*(d.R+d.r*dmath::cos(v));
+        }
+    };
+    const double bound=.02*(std::abs(d.r)+std::abs(d.R))+1e-9;
+    for (auto& [c,n]:*vm) {
+        bool in=true;
+        for (double v:{v0,(v0+v1)/2,v1}) in=in && std::abs(dot(point(v)-c,n))<=bound;
+        if (in) return true;
+    }
+    return false;
+}
+// Height range of a piece on its surface (like region()).
+std::pair<double,double> height_list(const Piece& s) {
+    double v0=1e300,v1=-1e300;
+    const double ref=param(s.d,s.loops.front().front().p.front()).u;
+    for (auto& l:s.loops) for (auto& q:unroll(s.d,l,ref,24)) { v0=std::min(v0,q.v); v1=std::max(v1,q.v); }
+    return {v0,v1};
+}
+
+// Intersection points of a meridian of a cylinder with the edges of a face, from the surface instead of from the
+// evaluated points of every edge separately (those differ by a unit in the last place, and a seam is then not a
+// generator). The anchor is a point of the meridian: a vertex of the face that lies on it, otherwise o + er r.
+P meridian_anchor(const Piece& s,double u) {
+    const auto& d=s.d;
+    for (auto& l:s.loops) for (auto& k:l) for (P q:{k.p.front(),k.p.back()})
+        if (std::abs(rotate_at(param(d,q).u,u)-u)<=1e-12) return q;
+    return d.o+(d.x*dmath::cos(u)+local_y(d)*dmath::sin(u))*d.r;
+}
+// Is k a circle about the axis of cylinder d (all poles exactly at the same height)?
+bool circle_around_axis(const Surface& d,const Curve& k) {
+    if (d.kind!=Surface::cylinder || k.g!=2) return false;
+    const double h=dot(k.p.front()-d.o,d.z);
+    for (P q:k.p) if (dot(q-d.o,d.z)!=h) return false;
+    return true;
+}
+// The intersection of the meridian through the anchor with circle k: the anchor along the axis to the height of k. A
+// coordinate that does not change along the axis (component 0 in the axis) is exactly that of the anchor, a coordinate
+// in which k is flat (all poles equal) exactly that of k.
+P on_meridian(const Surface& d,P anchor,const Curve& k) {
+    const double h=dot(k.p.front()-d.o,d.z);
+    P p=anchor+d.z*(h-dot(anchor-d.o,d.z));
+    double* c[3]={&p.x,&p.y,&p.z};
+    const double za[3]={d.z.x,d.z.y,d.z.z},aa[3]={anchor.x,anchor.y,anchor.z};
+    for (int i=0;i<3;++i) if (za[i]==0) *c[i]=aa[i];
+    auto coord=[](P q,int i) { return i==0?q.x:i==1?q.y:q.z; };
+    for (int i=0;i<3;++i) {
+        bool equal=true;
+        for (P q:k.p) equal=equal && coord(q,i)==coord(k.p.front(),i);
+        if (equal) *c[i]=coord(k.p.front(),i);
+    }
+    return p;
+}
+
+// Divide a band along N meridians u + j 2pi/N: two halves between two winding loops, four quarters around an apex or
+// pole (a cone with its apex or a sphere cap with its pole in the face). Intersections at existing vertices are
+// preferred: every side then stays one edge. No meridian in a plane to avoid (vm).
+std::vector<Piece> part_band(const Piece& s,const Avoid* vm=nullptr) {
+    const auto& d=s.d;
+    std::vector<int> band;
+    for (std::size_t i=0;i<s.loops.size();++i)
+        if (std::abs(circuit(d,s.loops[i]))>pi) band.push_back(int(i));
+    if (band.empty()) return {s};
+    // One winding loop: a cone with its apex or a sphere cap with its pole in the face.
+    P top{};
+    if (band.size()==1) {
+        if (d.kind==Surface::cone) top=d.o-d.z*(d.r/dmath::tan(d.angle));
+        else if (d.kind==Surface::torus && d.r>=d.R) {
+            // Spindle or horn torus: the apex on the axis on the side of the face.
+            const double h=std::sqrt(d.r*d.r-d.R*d.R);
+            top=d.o+d.z*(dot(s.loops[band[0]].front().p.front()-d.o,d.z)>=0?h:-h);
+        } else {
+            require(d.kind==Surface::sphere,"fillet: band with one winding loop on this surface");
+            bool north=(circuit(d,s.loops[band[0]])>0)==s.sense;
+            top=d.o+d.z*(north?d.r:-d.r);
+        }
+    }
+    require(band.size()==1 || band.size()==2,"fillet: band with more than two winding loops");
+    const int N=band.size()==1?4:2;
+    const double step=2*pi/N;
+    auto on_one=[&](double a,double u,double tol) {
+        for (int j=0;j<N;++j) { double m=u+j*step; if (std::abs(rotate_at(a,m)-m)<tol) return true; }
+        return false;
+    };
+    // Candidates: vertex angles of the bands; otherwise the middle between vertices.
+    std::vector<double> candidates;
+    for (int b:band) for (auto& k:s.loops[b]) candidates.push_back(param(d,k.p.front()).u);
+    auto free_of_holes=[&](double u) {
+        for (std::size_t i=0;i<s.loops.size();++i) {
+            if (std::find(band.begin(),band.end(),int(i))!=band.end()) continue;
+            auto m=unroll(d,s.loops[i],u);
+            double lo=1e300,hi=-1e300;
+            for (auto q:m) { lo=std::min(lo,q.u); hi=std::max(hi,q.u); }
+            for (int j=-N;j<=N;++j) for (double k:{-2*pi,0.,2*pi}) { double w=u+j*step; if (w+k>lo-1e-9 && w+k<hi+1e-9) return false; }
+        }
+        return true;
+    };
+    auto score=[&](double u) {
+        int n=0;
+        for (int b:band) for (auto& k:s.loops[b]) {
+            double a=param(d,k.p.front()).u;
+            if (on_one(a,u,1e-9)) ++n;
+        }
+        return n;
+    };
+    // A meridian on which an edge lies (the tangent line of a fillet on a cylinder) cannot be a seam.
+    auto along_edge=[&](double u) {
+        for (auto& l:s.loops) for (auto& k:l) {
+            bool op=true;
+            for (double t:{.25,.5,.75}) {
+                P p=k(t);
+                if (pole(d,p)) continue;
+                double a=param(d,p).u;
+                op=op && on_one(a,u,1e-7);
+            }
+            if (op) return true;
+        }
+        return false;
+    };
+    std::pair<double,double> vb{0,0};
+    if (vm && !vm->empty()) vb=height_list(s);
+    auto avoided=[&](double u) {
+        for (int j=0;j<N;++j) if (meridian_avoided(d,u+j*step,vb.first,vb.second,vm)) return true;
+        return false;
+    };
+    double best=0; int bs=-1;
+    for (double u:candidates) if (free_of_holes(u) && !along_edge(u) && !avoided(u) && score(u)>bs) { bs=score(u); best=u; }
+    if (bs<0) {
+        for (int i=0;i<64 && bs<0;++i) { double u=-pi+2*pi*(i+.5)/64; if (free_of_holes(u) && !along_edge(u) && !avoided(u)) { bs=0; best=u; } }
+        require(bs>=0,"fillet: no free meridian to divide the band");
+    }
+    // Cut every band loop at both meridians.
+    auto cut=[&](nurbs::Loop l,double u) {
+        nurbs::Loop r;
+        for (auto& k:l) {
+            const int n=64;
+            double ref=param(d,k.p.front()).u;
+            std::vector<double> a(n+1);
+            for (int i=0;i<=n;++i) { a[i]=rotate_at(param(d,k(double(i)/n)).u,ref); ref=a[i]; }
+            double target=rotate_at(u,a[0]);
+            bool was_cut=false;
+            for (int i=0;i<n && !was_cut;++i) {
+                double lo=a[i]-target,hi=a[i+1]-target;
+                for (double kk:{0.,2*pi,-2*pi}) {
+                    double l1=lo+kk,h1=hi+kk;
+                    if ((l1<0 && h1>=0) || (l1>0 && h1<=0)) {
+                        double t0=double(i)/n,t1=double(i+1)/n,f0=l1;
+                        for (int it=0;it<80;++it) {
+                            double tm=(t0+t1)/2;
+                            double fm=rotate_at(param(d,k(tm)).u,target-kk)-(target-kk);
+                            if ((fm<0)==(f0<0)) { t0=tm; f0=fm; } else t1=tm;
+                        }
+                        double t=(t0+t1)/2;
+                        if (t>1e-9 && t<1-1e-9) {
+                            P c,n;
+                            if (circle_around_axis(d,k) && circular_arc(k,c,n)) {
+                                // On a cylinder the intersection from the surface (on_meridian).
+                                const P cm=d.o+d.z*dot(k.p.front()-d.o,d.z);
+                                const P q=on_meridian(d,meridian_anchor(s,u),k);
+                                r.push_back(piece_of(k,true,false,arc(cm,n,k.p.front(),q)));
+                                r.push_back(piece_of(k,false,true,arc(cm,n,q,k.p.back())));
+                            } else {
+                                r.push_back(sub_edge(k,0,t));
+                                r.push_back(sub_edge(k,t,1));
+                                r[r.size()-2].p.back()=r.back().p.front();
+                            }
+                            was_cut=true;
+                        }
+                        break;
+                    }
+                }
+            }
+            if (!was_cut) r.push_back(k);
+        }
+        return r;
+    };
+    std::vector<nurbs::Loop> loops=s.loops;
+    for (int b:band) for (int j=0;j<N;++j) loops[b]=cut(loops[b],best+j*step);
+    // Distribute the pieces of the bands over the sectors.
+    auto sector=[&](double u) {
+        double w=rotate_at(u,best+pi)-best;
+        return std::clamp(int(std::floor(w/step)),0,N-1);
+    };
+    auto half_of=[&](const Curve& k) { return sector(param(d,k(.5)).u); };
+    auto on_meridian=[&](P p,double u) { return std::abs(rotate_at(param(d,p).u,u)-u)<1e-7; };
+    std::vector<Piece> exit_index(N,Piece{d,s.sense,{}});
+    for (int h=0;h<N;++h) {
+        double ub=best+h*step,ue=ub+step;
+        // Every band gives one continuous piece inside the half.
+        std::vector<nurbs::Loop> parts;
+        for (int b:band) {
+            auto& l=loops[b];
+            int n=int(l.size()),start=-1;
+            for (int i=0;i<n;++i) if (half_of(l[i])==h && half_of(l[(i+n-1)%n])!=h) start=i;
+            if (start<0 && environment_set("WKERN_ROND_SPOOR")) {
+                std::fprintf(stderr,"band cannot be divided: kind %d o=(%g,%g,%g) N %d sector %d best %g pieces",int(d.kind),d.o.x,d.o.y,d.o.z,N,h,best);
+                for (auto& k:l) std::fprintf(stderr," [u %g..%g s%d]",param(d,k(0)).u,param(d,k(1)).u,half_of(k));
+                std::fprintf(stderr,"\n");
+            }
+            require(start>=0,"fillet: band cannot be divided");
+            nurbs::Loop piece;
+            for (int i=0;i<n;++i) { auto& k=l[(start+i)%n]; if (half_of(k)!=h) break; piece.push_back(k); }
+            parts.push_back(piece);
+        }
+        nurbs::Loop loop;
+        auto seam=[&](P p,P q) {
+            if (d.kind==Surface::cylinder || d.kind==Surface::cone) return nurbs::line(p,q);
+            bool pole=band.size()==1 && norm(p-top)<1e-9*(1+d.r);
+            double um=param(d,pole?q:p).u;
+            P y=local_y(d);
+            P er=d.x*dmath::cos(um)+y*dmath::sin(um);
+            P c=d.kind==Surface::torus?d.o+er*d.R:d.o;
+            P nn=cross(er,d.z);
+            double vp=param(d,p).v,vq=param(d,q).v;
+            return vp<vq?arc(c,nn,p,q):nurbs::times(arc(c,nn,q,p));
+        };
+        if (band.size()==1) {
+            auto& a=parts[0];
+            loop.insert(loop.end(),a.begin(),a.end());
+            P p=a.back().p.back(),q=a.front().p.front();
+            require(on_meridian(p,ub) || on_meridian(p,ue),"fillet: band piece does not end on a meridian");
+            loop.push_back(seam(p,top));
+            loop.push_back(seam(top,q));
+        }
+        for (int i=0;i<2 && band.size()==2;++i) {
+            auto& a=parts[i];
+            auto& b=parts[1-i];
+            loop.insert(loop.end(),a.begin(),a.end());
+            P p=a.back().p.back(),q=b.front().p.front();
+            require(on_meridian(p,ub) || on_meridian(p,ue),"fillet: band piece does not end on a meridian");
+            if (d.kind==Surface::cylinder || d.kind==Surface::cone) loop.push_back(nurbs::line(p,q));
+            else {
+                double um=param(d,p).u;
+                P y=local_y(d);
+                P er=d.x*dmath::cos(um)+y*dmath::sin(um);
+                P c=d.kind==Surface::torus?d.o+er*d.R:d.o;
+                P nn=cross(er,d.z);
+                double vp=param(d,p).v,vq=param(d,q).v;
+                loop.push_back(vp<vq?arc(c,nn,p,q):nurbs::times(arc(c,nn,q,p)));
+            }
+        }
+        exit_index[h].loops.push_back(loop);
+        for (std::size_t i=0;i<loops.size();++i) {
+            if (std::find(band.begin(),band.end(),int(i))!=band.end()) continue;
+            if (sector(param(d,loops[i].front()(.5)).u)==h) exit_index[h].loops.push_back(loops[i]);
+        }
+    }
+    return exit_index;
+}
+
+// Region of a loop in (u,v), unrolled around the angle of the first point.
+struct Region { double u0,u1,v0,v1; };
+Region region(const Piece& s) {
+    double ref=param(s.d,s.loops.front().front().p.front()).u;
+    Region g{1e300,-1e300,1e300,-1e300};
+    for (auto& l:s.loops) {
+        auto m=unroll(s.d,l,ref,48);
+        std::size_t j=0;
+        for (auto& k:l) for (int i=0;i<48;++i,++j) {
+            auto q=m[j];
+            if (!pole(s.d,k(i/48.))) { g.u0=std::min(g.u0,q.u); g.u1=std::max(g.u1,q.u); }
+            g.v0=std::min(g.v0,q.v); g.v1=std::max(g.v1,q.v);
+        }
+    }
+    // Include vertices exactly.
+    for (auto& l:s.loops) for (auto& k:l) for (P p:{k.p.front(),k.p.back()}) {
+        if (pole(s.d,p)) continue;
+        auto q=param(s.d,p);
+        q.u=rotate_at(q.u,(g.u0+g.u1)/2);
+        g.u0=std::min(g.u0,q.u); g.u1=std::max(g.u1,q.u);
+    }
+    return g;
+}
+// The samples of region() can miss the extreme of a curved edge (by up to (1/48)^2/8 of its second derivative, for a
+// fillet edge more than the margin of the patch). If the real extreme (golden section around the best sample) lies
+// outside the patch with its margin, the patch is widened to it: every edge lies on its face.
+Region cover_edges(const Piece& s,Region g) {
+    const double mu=std::max(1e-7,(g.u1-g.u0)*1e-6),mv=std::max(1e-7*(1+std::abs(g.v1)),(g.v1-g.v0)*1e-6);
+    const double mid_u=(g.u0+g.u1)/2,mid_v=(g.v0+g.v1)/2;
+    Region r=g;
+    for (auto& l:s.loops) for (auto& k:l) for (int axis=0;axis<2;++axis) {
+        auto value=[&](double t,bool& valid) {
+            P p=k(t);
+            auto q=param(s.d,p);
+            valid=axis==1 || !pole(s.d,p);
+            if (axis==0) return rotate_at(q.u,mid_u);
+            return s.d.kind==Surface::torus?rotate_at(q.v,mid_v):q.v;
+        };
+        for (int sense:{-1,1}) {
+            int best=-1;
+            double bw=-1e300;
+            bool valid;
+            for (int i=0;i<=48;++i) {
+                double w=sense*value(i/48.,valid);
+                if (valid && w>bw) { bw=w; best=i; }
+            }
+            if (best<0) continue;
+            double a=std::max(0,best-1)/48.,b=std::min(48,best+1)/48.;
+            constexpr double gs=0.6180339887498949;
+            double x1=b-gs*(b-a),x2=a+gs*(b-a);
+            // A pole does not count: the angle is undetermined there (a meridian ending in the pole gave an arbitrary
+            // angle, and the patch was widened to it: "trimmed face too wide for one piece").
+            auto f=[&](double t) { double w=sense*value(t,valid); return valid?w:-1e300; };
+            double f1=f(x1),f2=f(x2);
+            for (int it=0;it<80 && b-a>1e-15;++it) {
+                if (f1<f2) { a=x1; x1=x2; f1=f2; x2=a+gs*(b-a); f2=f(x2); }
+                else { b=x2; x2=x1; f2=f1; x1=b-gs*(b-a); f1=f(x1); }
+            }
+            const double x=sense*std::max(bw,std::max(f1,f2));
+            if (axis==0 && sense>0 && x>g.u1+mu) r.u1=std::max(r.u1,x);
+            if (axis==0 && sense<0 && x<g.u0-mu) r.u0=std::min(r.u0,x);
+            if (axis==1 && sense>0 && x>g.v1+mv) r.v1=std::max(r.v1,x);
+            if (axis==1 && sense<0 && x<g.v0-mv) r.v0=std::min(r.v0,x);
+        }
+    }
+    return r;
+}
+bool rectangle(const Piece& s,const Region& g) {
+    if (s.loops.size()!=1) return false;
+    double mu=(g.u0+g.u1)/2;
+    double su=std::max(1e-9,(g.u1-g.u0)*1e-9),sv=std::max(1e-9,(g.v1-g.v0)*1e-9);
+    int sides=0;
+    for (auto& k:s.loops.front()) {
+        double u0=1e300,u1=-1e300,v0=1e300,v1=-1e300;
+        for (int i=0;i<=8;++i) {
+            P p=k(i/8.);
+            auto q=param(s.d,p);
+            q.u=rotate_at(q.u,mu);
+            bool pole=(s.d.kind==Surface::sphere && std::abs(std::abs(q.v)-pi/2)<1e-9) ||
+                      (s.d.kind==Surface::cone && std::abs(s.d.r+q.v*dmath::tan(s.d.angle))<1e-9) ||
+                      (s.d.kind==Surface::torus && rolling_ball::pole(s.d,p));
+            if (!pole) { u0=std::min(u0,q.u); u1=std::max(u1,q.u); }
+            v0=std::min(v0,q.v); v1=std::max(v1,q.v);
+        }
+        bool fixed_u=u1-u0<su && (std::abs(u0-g.u0)<su || std::abs(u0-g.u1)<su);
+        bool fixed_v=v1-v0<sv && (std::abs(v0-g.v0)<sv || std::abs(v0-g.v1)<sv);
+        if (!fixed_u && !fixed_v) return false;
+        ++sides;
+    }
+    return sides<=4;
+}
+}
+
+// A rectangular face that is the complete patch over its region: every loop edge is a side of that patch, with the
+// same parametrization. A rational quadratic arc of one piece in standard form (weights 1 at the end points, w /
+// sqrt(w0 w2) in the middle): the same curve, the parametrization of arc() and cover(). A piece of a longer arc (cut
+// in a boolean operation) has other weights at its end points.
+Curve standard(Curve k) {
+    if (k.g==2 && k.p.size()==3 && k.w.size()==3 && k.w[0]>0 && k.w[2]>0) {
+        k.w={1.,k.w[1]/std::sqrt(k.w[0]*k.w[2]),1.};
+    }
+    return k;
+}
+// Does the face have a vertex in an apex or pole of its surface?
+bool with_top(const Piece& s) {
+    for (auto& l:s.loops) for (auto& k:l) for (P p:{k.p.front(),k.p.back()}) if (pole(s.d,p)) return true;
+    return false;
+}
+
+static bool has_names(const Piece& s) {
+    for (auto& l:s.loops) for (auto& k:l) if (k.a || k.b) return true;
+    return false;
+}
+
+bool complete_patch(const Piece& s,const Region& gb) {
+    // The sides of a patch have no names: a face with names keeps its own curves, unless its top needs a complete patch.
+    if (has_names(s) && !with_top(s)) return false;
+    if (!rectangle(s,gb)) return false;
+    Patch patch=cover(s.d,gb.u0,gb.u1,gb.v0,gb.v1,false);
+    // Not wider than the distance at which the shell takes two vertices as one (1e-8 mm): a complete patch takes the
+    // sides of the patch as edges, and a neighbor that keeps its own edge must end at the same vertices.
+    double sch=std::min(1e-8,1e-9*std::max(1.,norm(s.d.o)+s.d.r+s.d.R));
+    // A face with an apex is only possible as a complete patch (the parametrization is singular in the apex): its
+    // edges compared in standard form.
+    const bool top=with_top(s);
+    for (auto& k0:s.loops.front()) {
+        const Curve k=top?standard(k0):k0;
+        bool found=false;
+        for (int i=0;i<4 && !found;++i) {
+            Curve r=nurbs::edge(patch,i);
+            for (bool around:{false,true}) {
+                Curve q=around?nurbs::times(r):r;
+                bool same=true;
+                for (double tt:{0.,.25,.5,.75,1.}) same=same && norm(q(tt)-k(tt))<sch;
+                // With an apex: the same curve in another structure (an arc in two pieces) counts too; the patch side
+                // becomes the edge and the neighbor finds it as the same edge in another parametrization. Decided
+                // exactly: the same vertices (the distance at which the shell takes two vertices as one) and the curve
+                // lies on the same isoline of the surface: for a side along v (a meridian) every pole in the plane
+                // through the axis and an end point off the axis (orient3d), for a side along u (a parallel) every
+                // pole in the plane perpendicular to the axis through the first (exact::perpendicular); positive
+                // weights. A curve of the face lies on the surface, so then it is that arc.
+                if (!same && top && norm(q(0)-k(0))<sch && norm(q(1)-k(1))<sch) {
+                    bool pos=true;
+                    for (double w:k.w) pos=pos && w>0;
+                    const double z[3]={s.d.z.x,s.d.z.y,s.d.z.z};
+                    if (pos && i%2) {
+                        const P a=pole(s.d,k.p.front())?k.p.back():k.p.front();
+                        const P b=s.d.o+s.d.z;
+                        const double o3[3]={s.d.o.x,s.d.o.y,s.d.o.z},b3[3]={b.x,b.y,b.z},a3[3]={a.x,a.y,a.z};
+                        same=!pole(s.d,a);
+                        for (P x:k.p) { const double x3[3]={x.x,x.y,x.z}; same=same && exact::orient3d(o3,b3,a3,x3)==0; }
+                    } else if (pos) {
+                        const double a3[3]={k.p[0].x,k.p[0].y,k.p[0].z};
+                        same=true;
+                        for (P x:k.p) { const double x3[3]={x.x,x.y,x.z}; same=same && exact::perpendicular(z,a3,x3); }
+                    }
+                }
+                found=found || same;
+            }
+        }
+        if (!found) {
+            if (environment_set("WKERN_ROND_SPOOR")) {
+                std::fprintf(stderr,"no patch side: kind %d u %.17g..%.17g v %g..%g curve g%d n%zu (%g,%g,%g)->(%g,%g,%g) m(%g,%g,%g)\n",int(s.d.kind),gb.u0,gb.u1,gb.v0,gb.v1,
+                             k.g,k.p.size(),k(0).x,k(0).y,k(0).z,k(1).x,k(1).y,k(1).z,k(.5).x,k(.5).y,k(.5).z);
+                for (int i=0;i<4;++i) { Curve r=nurbs::edge(patch,i); std::fprintf(stderr,"   side %d g%d n%zu (%g,%g,%g)->(%g,%g,%g) m(%g,%g,%g)\n",i,r.g,r.p.size(),r(0).x,r(0).y,r(0).z,r(1).x,r(1).y,r(1).z,r(.5).x,r(.5).y,r(.5).z); }
+            }
+            return false;
+        }
+    }
+    return true;
+}
+
+// A complete patch takes its sides as edges (Solid::add). Those sides become the curves of the loop itself
+// (complete_patch: the same parametrization within 1e-8): vertices and poles are then those of the hull, derived from
+// the surfaces, and not the cos and sin of the angles of the patch (a vertex at (-10, -8, 2) came as (-10, -8,
+// 1.9999999999999998) from r cos(pi/2)). A curve of another structure (degree, knots, number of poles) gives only its
+// end points to the corners of the patch.
+void stick_sides(Patch& patch,const nurbs::Loop& loop0,double sch,bool top) {
+    nurbs::Loop loop=loop0;
+    if (top) for (auto& k:loop) k=standard(k);
+    const std::size_t t_now=patch.p.size(),nv=patch.p.front().size();
+    // Side i forward: 0 v = 0 along u, 1 u = 1 along v, 2 v = 1 along u, 3 u = 0 along v.
+    auto pole=[&](int i,std::size_t j)->std::pair<std::size_t,std::size_t> {
+        switch (i) {
+        case 0: return {j,0};
+        case 1: return {t_now-1,j};
+        case 2: return {j,nv-1};
+        default: return {0,j};
+        }
+    };
+    auto side=[&](int i) {
+        Curve k{i%2?patch.gv:patch.gu,i%2?patch.kv:patch.ku,{},{}};
+        const std::size_t n=i%2?nv:t_now;
+        for (std::size_t j=0;j<n;++j) { auto [a,b]=pole(i,j); k.p.push_back(patch.p[a][b]); k.w.push_back(patch.w[a][b]); }
+        return k;
+    };
+    // Every side once: in a face that runs round in one direction two sides coincide (the seam, twice in the loop),
+    // and the second time the curve must get the other side, not the same one reversed again.
+    bool used[4]={false,false,false,false};
+    // A degenerate side (the apex or pole of the surface: all poles within sch of each other, no curve of the loop):
+    // after snapping the corners all its poles get the vertex, so that it stays exactly degenerate.
+    bool degenerate[4];
+    for (int i=0;i<4;++i) {
+        const Curve r=side(i);
+        degenerate[i]=true;
+        for (P q:r.p) degenerate[i]=degenerate[i] && norm(q-r.p.front())<sch;
+    }
+    for (auto& k:loop) for (int i=0;i<4;++i) {
+        if (used[i]) continue;
+        const Curve r=side(i);
+        bool done=false;
+        for (bool around:{false,true}) {
+            const Curve q=around?nurbs::times(k):k;
+            bool same=true;
+            for (double tt:{0.,.25,.5,.75,1.}) same=same && norm(q(tt)-r(tt))<sch;
+            if (!same) continue;
+            if (q.g==r.g && q.k==r.k && q.p.size()==r.p.size()) {
+                for (std::size_t j=0;j<q.p.size();++j) { auto [a,b]=pole(i,j); patch.p[a][b]=q.p[j]; patch.w[a][b]=q.w[j]; }
+            } else {
+                auto [a0,b0]=pole(i,0);
+                auto [a1,b1]=pole(i,r.p.size()-1);
+                patch.p[a0][b0]=q.p.front(); patch.p[a1][b1]=q.p.back();
+            }
+            done=true;
+            used[i]=true;
+            break;
+        }
+        if (done) break;
+    }
+    for (int i=0;i<4;++i) if (degenerate[i]) {
+        const std::size_t n=i%2?nv:t_now;
+        auto [a0,b0]=pole(i,0);
+        const P angle=patch.p[a0][b0];
+        for (std::size_t j=1;j<n;++j) { auto [a,b]=pole(i,j); patch.p[a][b]=angle; }
+    }
+}
+
+// Divide a face (not a band) along meridian u = uc into two sides. Every loop is cut at the meridian; along the
+// meridian the intersections lie alternately below and above the face and are joined in pairs with a seam. Holes go to
+// the outer loop that contains them.
+std::vector<Piece> part_meridian(const Piece& s,double mid,double uc) {
+    const auto& d=s.d;
+    auto u_of=[&](P p) { return rotate_at(param(d,p).u,mid); };
+    // Orientation of (u,v) against the outward normal.
+    int sense;
+    {
+        P q=s.loops.front().front()(.5);
+        double h=1e-6;
+        auto uv=param(d,q);
+        Surface dd=d;
+        auto point=[&](double u,double v) {
+            P y=local_y(dd),er=dd.x*dmath::cos(u)+y*dmath::sin(u);
+            switch (dd.kind) {
+            case Surface::cylinder: return dd.o+er*dd.r+dd.z*v;
+            case Surface::cone: return dd.o+er*(dd.r+v*dmath::tan(dd.angle))+dd.z*v;
+            case Surface::sphere: return dd.o+(er*dmath::cos(v)+dd.z*dmath::sin(v))*dd.r;
+            default: return dd.o+er*(dd.R+dd.r*dmath::cos(v))+dd.z*(dd.r*dmath::sin(v));
+            }
+        };
+        P du=point(uv.u+h,uv.v)-point(uv.u-h,uv.v),dv=point(uv.u,uv.v+h)-point(uv.u,uv.v-h),n;
+        d.foot(q,n,q);
+        if (!s.sense) n=n*-1.;
+        sense=dot(cross(du,dv),n)>0?1:-1;
+    }
+    struct Cut { P p; double v; int loop; std::size_t piece; int direction; };
+    std::vector<nurbs::Loop> loops;
+    std::vector<Cut> slices;
+    const P anchor=d.kind==Surface::cylinder?meridian_anchor(s,uc):P{};
+    for (std::size_t li=0;li<s.loops.size();++li) {
+        nurbs::Loop exit_index;
+        for (auto& k:s.loops[li]) {
+            const int n=96;
+            std::vector<double> ts{0};
+            double previous=u_of(k(0))-uc;
+            for (int i=1;i<=n;++i) {
+                double ti=double(i)/n,f=u_of(k(ti))-uc;
+                if ((previous<0)!=(f<0) && std::abs(f-previous)<pi) {
+                    double t0=double(i-1)/n,t1=ti,f0=previous;
+                    for (int it=0;it<80;++it) {
+                        double tm=(t0+t1)/2,fm=u_of(k(tm))-uc;
+                        if ((fm<0)==(f0<0)) { t0=tm; f0=fm; } else t1=tm;
+                    }
+                    double tm=(t0+t1)/2;
+                    require(tm>1e-9 && tm<1-1e-9,"fillet: meridian through a corner");
+                    ts.push_back(tm);
+                }
+                previous=f;
+            }
+            ts.push_back(1);
+            // On a cylinder a circle about the axis: the intersection from the surface (on_meridian), the partial arcs
+            // about the center o + z h.
+            std::vector<Curve> exact;
+            if (ts.size()==3 && circle_around_axis(d,k)) {
+                P c,n;
+                if (circular_arc(k,c,n)) {
+                    const P cm=d.o+d.z*dot(k.p.front()-d.o,d.z);
+                    const P q=on_meridian(d,anchor,k);
+                    exact.push_back(piece_of(k,true,false,arc(cm,n,k.p.front(),q)));
+                    exact.push_back(piece_of(k,false,true,arc(cm,n,q,k.p.back())));
+                }
+            }
+            for (std::size_t i=1;i<ts.size();++i) {
+                Curve piece=ts.size()==2?k:!exact.empty()?exact[i-1]:sub_edge(k,ts[i-1],ts[i]);
+                if (!exit_index.empty() && i>1) piece.p.front()=exit_index.back().p.back();
+                exit_index.push_back(piece);
+                if (i+1<ts.size()) {
+                    P p=piece.p.back();
+                    int r=u_of(piece(.5))<uc?1:-1; // from side A (u<uc) to B
+                    slices.push_back({p,param(d,p).v,int(li),exit_index.size()-1,r});
+                }
+            }
+        }
+        loops.push_back(exit_index);
+    }
+    require(slices.size()%2==0,"fillet: odd number of intersections with the meridian");
+    if (slices.empty()) return {s};
+    std::vector<int> order(slices.size());
+    for (std::size_t i=0;i<order.size();++i) order[i]=int(i);
+    std::stable_sort(order.begin(),order.end(),[&](int a,int b) { return slices[a].v<slices[b].v; });
+    std::vector<int> pairing(slices.size(),-1);
+    for (std::size_t i=0;i+1<order.size();i+=2) {
+        auto& a=slices[order[i]];
+        auto& b=slices[order[i+1]];
+        // Lower edge: the face lies above it.
+        require(a.direction*sense>0 && b.direction*sense<0,"fillet: intersections with the meridian do not alternate");
+        pairing[order[i]]=order[i+1];
+        pairing[order[i+1]]=order[i];
+    }
+    auto seam=[&](P p,P q) {
+        if (d.kind==Surface::cylinder || d.kind==Surface::cone) return nurbs::line(p,q);
+        double um=param(d,p).u;
+        P y=local_y(d),er=d.x*dmath::cos(um)+y*dmath::sin(um);
+        P c=d.kind==Surface::torus?d.o+er*d.R:d.o;
+        P nn=cross(er,d.z);
+        double vp=param(d,p).v,vq=param(d,q).v;
+        return vp<vq?arc(c,nn,p,q):nurbs::times(arc(c,nn,q,p));
+    };
+    // Intersection after piece (loop, index): the end point of that piece.
+    std::map<std::pair<int,std::size_t>,int> after;
+    for (std::size_t i=0;i<slices.size();++i) after[{slices[i].loop,slices[i].piece}]=int(i);
+    std::vector<std::vector<bool>> used(loops.size());
+    for (std::size_t i=0;i<loops.size();++i) used[i].assign(loops[i].size(),false);
+    std::vector<nurbs::Loop> created[2];
+    for (std::size_t li=0;li<loops.size();++li) for (std::size_t si=0;si<loops[li].size();++si) {
+        if (used[li][si]) continue;
+        bool crosses=false;
+        for (auto& sn:slices) crosses=crosses || sn.loop==int(li);
+        int side=u_of(loops[li][si](.5))<uc?0:1;
+        nurbs::Loop loop;
+        if (!crosses) {
+            for (std::size_t j=0;j<loops[li].size();++j) used[li][j]=true;
+            created[side].push_back(loops[li]);
+            continue;
+        }
+        int l=int(li); std::size_t k=si;
+        for (int step=0;step<100000;++step) {
+            if (used[l][k]) break;
+            used[l][k]=true;
+            loop.push_back(loops[l][k]);
+            auto it=after.find({l,k});
+            if (it==after.end()) { k=(k+1)%loops[l].size(); continue; }
+            int j=pairing[it->second];
+            loop.push_back(seam(slices[it->second].p,slices[j].p));
+            l=slices[j].loop; k=(slices[j].piece+1)%loops[l].size();
+        }
+        created[side].push_back(loop);
+    }
+    // Outer loops and holes per side.
+    std::vector<Piece> exit_index;
+    for (int z=0;z<2;++z) {
+        auto polygon=[&](const nurbs::Loop& l) {
+            std::vector<UV> r;
+            for (auto& k:l) for (int i=0;i<16;++i) { auto q=param(d,k(i/16.)); q.u=rotate_at(q.u,mid); r.push_back(q); }
+            return r;
+        };
+        auto area=[&](const std::vector<UV>& r) {
+            double a=0;
+            for (std::size_t i=0;i<r.size();++i) { auto& p=r[i]; auto& q=r[(i+1)%r.size()]; a+=p.u*q.v-q.u*p.v; }
+            return a/2*sense;
+        };
+        auto inner=[&](const std::vector<UV>& r,UV q) {
+            bool in=false;
+            for (std::size_t i=0,j=r.size()-1;i<r.size();j=i++)
+                if ((r[i].v>q.v)!=(r[j].v>q.v) && q.u<(r[j].u-r[i].u)*(q.v-r[i].v)/(r[j].v-r[i].v)+r[i].u) in=!in;
+            return in;
+        };
+        std::vector<int> outer;
+        for (std::size_t i=0;i<created[z].size();++i) if (area(polygon(created[z][i]))>0) outer.push_back(int(i));
+        for (int b:outer) {
+            Piece st{d,s.sense,{created[z][b]}};
+            auto vb=polygon(created[z][b]);
+            for (std::size_t i=0;i<created[z].size();++i) {
+                if (std::find(outer.begin(),outer.end(),int(i))!=outer.end()) continue;
+                auto q=param(d,created[z][i].front()(.5)); q.u=rotate_at(q.u,mid);
+                if (inner(vb,q)) st.loops.push_back(created[z][i]);
+            }
+            exit_index.push_back(st);
+        }
+    }
+    return exit_index;
+}
+
+namespace {
+// Does a trimmed face of revolution fit in one rational piece (cover with single)? The region with the widening of
+// cover_edges (the extreme of a curved edge between the samples) and the margin of the patch stays below 170 degrees.
+// If not, it is divided instead of refused ("trimmed face too wide for one piece").
+bool in_one_piece(const Piece& t,const Region& gb) {
+    if (!(gb.u1-gb.u0<large_piece-1e-3)) return false;
+    if (gb.u1-gb.u0<large_piece-.2) return true;  // amply below: the widening is a fraction of a sample step
+    const Region gd=cover_edges(t,gb);
+    const double mu=std::max(1e-7,(gd.u1-gd.u0)*1e-6);
+    return gd.u1-gd.u0+2*mu<large_piece;
+}
+// Divide a face of revolution until every piece is within 170 degrees or a complete patch. No meridian in a plane to
+// avoid (vm).
+void part_wide(std::vector<Piece> work,std::vector<Piece>& all,const Avoid* vm=nullptr) {
+    while (!work.empty()) {
+        Piece t=work.back(); work.pop_back();
+        auto gb=region(t);
+        if (in_one_piece(t,gb) || complete_patch(t,gb)) { all.push_back(t); continue; }
+        if (environment_set("WKERN_ROND_SPOOR"))
+            std::fprintf(stderr,"wide: kind %d u %g..%g v %g..%g loops %zu curves %zu o=(%g,%g,%g)\n",int(t.d.kind),
+                         gb.u0,gb.u1,gb.v0,gb.v1,t.loops.size(),t.loops.front().size(),t.d.o.x,t.d.o.y,t.d.o.z);
+        double mid=(gb.u0+gb.u1)/2,uc=mid;
+        // Away from vertices, and from the seams between the pieces of an edge that is not a circular arc: that one is
+        // cut by knot insertion (subcurve), and a cut close to an existing knot leaves a cell of length zero (a
+        // circular arc is rebuilt from its end points). The meridian is a free choice: it ends up in general position
+        // against the edge.
+        std::vector<double> seams;
+        for (auto& l:t.loops) for (auto& k:l) {
+            P c,n;
+            if (circular_arc(k,c,n)) continue;
+            for (std::size_t i=1;i+1<k.k.size();++i)
+                if (k.k[i]>0 && k.k[i]<1 && k.k[i]!=k.k[i-1]) seams.push_back(param(t.d,k(k.k[i])).u);
+        }
+        for (int trial=0;trial<20;++trial) {
+            bool freeform=true;
+            for (auto& l:t.loops) for (auto& k:l)
+                freeform=freeform && std::abs(rotate_at(param(t.d,k.p.front()).u,mid)-uc)>1e-4;
+            for (double u:seams) freeform=freeform && std::abs(rotate_at(u,mid)-uc)>1e-4;
+            freeform=freeform && !meridian_avoided(t.d,uc,gb.v0,gb.v1,vm);
+            if (freeform) break;
+            uc=mid+(gb.u1-gb.u0)*0.0123*(trial+1)*(trial%2?1:-1);
+        }
+        auto parts=part_meridian(t,mid,uc);
+        require(parts.size()>=2,"fillet: wide face cannot be divided");
+        for (auto& x:parts) work.push_back(x);
+    }
+}
+// A spline face with a collapsed edge (a three-sided face with an apex) whose loop consists of exactly the other edges
+// of its patch: the complete patch, because the apex is a singular point of the parametrization and cannot lie in a
+// trim loop. A full torus: one face bounded only by its two seams (a parallel about the axis and a meridian around the
+// tube, each there and back, all four closed at the same point). It runs round in both directions and fits in no
+// patch; it becomes a grid of 4 x 4 rectangles in (u, v) with circular arcs as edges (each 90 degrees about the axis
+// and 90 degrees around the tube). The vertices lie on the surface, the first is the point of the seams itself; every
+// edge is made once and used by both neighbors.
+bool part_full_torus(const Piece& s,std::vector<Piece>& exit_index) {
+    const auto& d=s.d;
+    if (d.kind!=Surface::torus || !(d.R>d.r) || !(d.r>0) || s.loops.size()!=1 || s.loops[0].size()!=4) return false;
+    const double size=d.R+d.r;
+    for (auto& k:s.loops[0]) if (norm(k.p.front()-k.p.back())>1e-9*size) return false;
+    for (auto& k:s.loops[0]) if (norm(k.p.front()-s.loops[0][0].p.front())>1e-9*size) return false;
+    constexpr int N=4;
+    const P q=s.loops[0][0].p.front();
+    const UV a=param(d,q);
+    const P y=local_y(d);
+    std::array<std::array<P,N>,N> p;
+    for (int i=0;i<N;++i) for (int j=0;j<N;++j) {
+        if (!i && !j) { p[0][0]=q; continue; }
+        const double u=a.u+2*pi*i/N,v=a.v+2*pi*j/N;
+        const P er=d.x*dmath::cos(u)+y*dmath::sin(u);
+        p[i][j]=d.o+er*(d.R+d.r*dmath::cos(v))+d.z*(d.r*dmath::sin(v));
+    }
+    // par[i][j]: parallel at v_j from u_i to u_i+1; mer[i][j]: meridian at u_i from v_j to v_j+1.
+    std::array<std::array<Curve,N>,N> par,mer;
+    for (int i=0;i<N;++i) for (int j=0;j<N;++j) {
+        const double v=a.v+2*pi*j/N,u=a.u+2*pi*i/N;
+        par[i][j]=arc(d.o+d.z*(d.r*dmath::sin(v)),d.z,p[i][j],p[(i+1)%N][j]);
+        const P er=d.x*dmath::cos(u)+y*dmath::sin(u);
+        mer[i][j]=arc(d.o+er*d.R,cross(er,d.z),p[i][j],p[i][(j+1)%N]);
+    }
+    for (int i=0;i<N;++i) for (int j=0;j<N;++j) {
+        nurbs::Loop l{par[i][j],mer[(i+1)%N][j],nurbs::times(par[i][(j+1)%N]),nurbs::times(mer[i][j])};
+        if (!s.sense) l=nurbs::times(l);
+        exit_index.push_back(Piece{d,s.sense,{l}});
+    }
+    return true;
+}
+
+bool patch_with_top(const Piece& s) {
+    if (s.d.kind!=Surface::spline || s.loops.size()!=1) return false;
+    const auto& patch=s.d.patch;
+    double size=1;
+    for (auto& row:patch.p) for (P q:row) size=std::max({size,std::abs(q.x),std::abs(q.y),std::abs(q.z)});
+    const double tol=1e-9*size;
+    std::vector<Curve> edges;
+    for (int i=0;i<4;++i) {
+        Curve k=nurbs::edge(patch,i);
+        bool zero=true;
+        for (P q:k.p) zero=zero && norm(q-k.p.front())<=tol;
+        if (!zero) edges.push_back(k);
+    }
+    const auto& loop=s.loops.front();
+    if (edges.size()==4 || edges.size()!=loop.size()) return false;
+    for (auto& k:loop) {
+        bool found=false;
+        for (auto& e:edges) {
+            const bool forward=norm(k.p.front()-e.p.front())<=tol && norm(k.p.back()-e.p.back())<=tol;
+            const bool back=norm(k.p.front()-e.p.back())<=tol && norm(k.p.back()-e.p.front())<=tol;
+            if ((forward || back) && norm(k(.5)-e(.5))<=tol) found=true;
+        }
+        if (!found) return false;
+    }
+    return true;
+}
+// A cone or sphere piece with its apex or pole as vertex is only possible as a complete patch (the apex is a singular
+// point of every parametrization). If the boundary opposite the apex has more than one curve, the piece is divided
+// into sectors per curve, with seams from every vertex to the apex.
+bool part_top(const Piece& s,std::vector<Piece>& exit_index) {
+    // Also the apex of a spindle or horn torus (r >= R: the tube touches or cuts the axis).
+    const bool torus_top=s.d.kind==Surface::torus && s.d.r>=s.d.R;
+    if (s.loops.size()!=1 || (s.d.kind!=Surface::cone && s.d.kind!=Surface::sphere && !torus_top)) return false;
+    auto& l=s.loops.front();
+    const int n=int(l.size());
+    if (n<=3) return false;
+    int in=-1;
+    for (int i=0;i<n;++i) if (pole(s.d,l[i].p.back())) in=i;
+    if (in<0) return false;
+    const auto& d=s.d;
+    P top=l[in].p.back();
+    auto seam=[&](P p,P q) {
+        if (d.kind==Surface::cone) return nurbs::line(p,q);
+        P m=pole(d,p)?q:p;
+        double um=param(d,m).u;
+        P y=local_y(d),er=d.x*dmath::cos(um)+y*dmath::sin(um);
+        P nn=cross(er,d.z);
+        if (d.kind==Surface::torus) {
+            // A meridian about the center of the tube in the plane through the axis and the vertex; the apex lies on
+            // the axis and has a definite tube angle there (rho - R = -R).
+            const P c=d.o+er*d.R;
+            const double vp=param(d,p).v,vq=param(d,q).v;
+            return vp<vq?arc(c,nn,p,q):nurbs::times(arc(c,nn,q,p));
+        }
+        double vp=param(d,p).v,vq=param(d,q).v;
+        if (pole(d,p)) vp=dot(p-d.o,d.z)>0?pi/2:-pi/2;
+        if (pole(d,q)) vq=dot(q-d.o,d.z)>0?pi/2:-pi/2;
+        return vp<vq?arc(d.o,nn,p,q):nurbs::times(arc(d.o,nn,q,p));
+    };
+    const int out=(in+1)%n;
+    std::vector<Curve> chain;
+    for (int i=(out+1)%n;i!=in;i=(i+1)%n) chain.push_back(l[i]);
+    if (chain.size()<2) return false;
+    for (std::size_t j=0;j<chain.size();++j) {
+        Curve a=j==0?l[out]:seam(top,chain[j].p.front());
+        Curve b=j+1==chain.size()?l[in]:seam(chain[j].p.back(),top);
+        exit_index.push_back(Piece{d,s.sense,{nurbs::Loop{a,chain[j],b}}});
+    }
+    return true;
+}
+
+}
+// Names for the points where a named edge was cut: one name per edge and place (its two faces may cut it in the same place).
+// A seam between two such points takes the names of its neighbors in the loop.
+struct CutNames {
+    double tol; // two cuts of one edge this close are one, as in clip_shared
+    int next;
+    std::map<int,std::vector<std::pair<P,int>>> cuts; // edge name -> its cuts
+    int at(const Curve& k,P p) {
+        auto& row=cuts[std::abs(k.id)];
+        for (auto& [q,name]:row) if (norm(p-q)<=tol) return name;
+        row.push_back({p,++next});
+        return next;
+    }
+    void give(std::vector<Piece>& all) {
+        for (auto& s:all) if (has_names(s)) for (auto& l:s.loops) {
+            for (auto& k:l) if (k.id) {
+                if (!k.a) k.a=at(k,k.p.front());
+                if (!k.b) k.b=at(k,k.p.back());
+            }
+            const std::size_t n=l.size();
+            for (std::size_t i=0;i<n;++i) if (!l[i].id) {
+                if (!l[i].a) l[i].a=l[(i+n-1)%n].b;
+                if (!l[i].b) l[i].b=l[(i+1)%n].a;
+            }
+        }
+    }
+};
+// Cut a shared edge that was cut in one face in its neighbors too.
+void clip_shared(std::vector<Piece>& all) {
+    struct Knot { P p; int name,before,after; }; // the names of the point and of the two edges that meet there in the loop
+    std::vector<Knot> knots;
+    double size=1;
+    for (auto& s:all) for (auto& l:s.loops) for (std::size_t i=0;i<l.size();++i) {
+        const Curve& k=l[i];
+        knots.push_back({k.p.front(),k.a,std::abs(l[(i+l.size()-1)%l.size()].id),std::abs(k.id)});
+        size=std::max({size,std::abs(k.p.front().x),std::abs(k.p.front().y),std::abs(k.p.front().z)});
+    }
+    const double tol=1e-9*size;
+    for (auto& s:all) for (auto& l:s.loops) {
+        nurbs::Loop exit_index;
+        for (auto& k0:l) {
+            std::vector<Curve> stack{k0};
+            while (!stack.empty()) {
+                Curve k=stack.back(); stack.pop_back();
+                P lo=k.p.front(),hi=lo;
+                for (P q:k.p) {
+                    lo={std::min(lo.x,q.x),std::min(lo.y,q.y),std::min(lo.z,q.z)};
+                    hi={std::max(hi.x,q.x),std::max(hi.y,q.y),std::max(hi.z,q.z)};
+                }
+                bool clipped=false;
+                for (const Knot& q:knots) {
+                    const P v=q.p;
+                    // A named edge is cut where a piece of that same edge ends, and nowhere else.
+                    const int id=std::abs(k.id);
+                    if (id && ((q.before!=id && q.after!=id) || q.name==k.a || q.name==k.b)) continue;
+                    if (v.x<lo.x-tol || v.y<lo.y-tol || v.z<lo.z-tol || v.x>hi.x+tol || v.y>hi.y+tol || v.z>hi.z+tol) continue;
+                    if (norm(v-k.p.front())<=tol || norm(v-k.p.back())<=tol) continue;
+                    double tv=closest(k,v);
+                    if (tv<=1e-9 || tv>=1-1e-9 || norm(k(tv)-v)>tol) continue;
+                    Curve a=sub_edge(k,0,tv),b=sub_edge(k,tv,1);
+                    a.p.back()=v; b.p.front()=v;
+                    a.b=b.a=q.name;
+                    stack.push_back(b); stack.push_back(a);
+                    clipped=true;
+                    break;
+                }
+                if (!clipped) exit_index.push_back(k);
+            }
+        }
+        l=exit_index;
+    }
+}
+
+bool same_surface(const nurbs::Analytic& a,const Surface& d) {
+    const double ao[3]={a.o.x,a.o.y,a.o.z},az[3]={a.z.x,a.z.y,a.z.z},dz[3]={d.z.x,d.z.y,d.z.z},dor[3]={d.o.x,d.o.y,d.o.z};
+    const bool same_o=a.o.x==d.o.x && a.o.y==d.o.y && a.o.z==d.o.z;
+    switch (d.kind) {
+    case Surface::plane: return a.kind==0 && exact::parallel(az,dz) && exact::perpendicular(az,ao,dor);
+    case Surface::cylinder:
+        return a.kind==1 && a.r==d.r && exact::parallel(az,dz) && exact::sphere_touches_cylinder(dor,0,ao,az,0);
+    case Surface::sphere: return a.kind==3 && a.r==d.r && same_o;
+    case Surface::torus: return a.kind==4 && d.R>=0 && a.r==d.r && a.k==d.R && same_o && exact::parallel(az,dz);
+    default: return false;
+    }
+}
+bool touch_through_construction(const Hull& r,const nurbs::Analytic& a,const nurbs::Analytic& b) {
+    for (auto& x:r.touch)
+        if ((same_surface(a,x.a) && same_surface(b,x.b)) || (same_surface(a,x.b) && same_surface(b,x.a))) return true;
+    return false;
+}
+void inherit_touch(Hull& u,const Hull& r) {
+    auto equal=[](const Surface& x,const Surface& y) {
+        return x.kind==y.kind && x.o==y.o && x.z==y.z && x.r==y.r && x.R==y.R && x.angle==y.angle;
+    };
+    for (auto& f:r.touch) {
+        bool al=false;
+        for (auto& g:u.touch) al=al || (equal(f.a,g.a) && equal(f.b,g.b));
+        if (!al) u.touch.push_back(f);
+    }
+}
+
+nurbs::Solid solid(const Hull& hull) { return solid(hull,{}); }
+
+nurbs::Solid solid(const Hull& hull,const std::vector<std::pair<P,P>>& avoid) {
+    const Avoid* vm=avoid.empty()?nullptr:&avoid;
+    std::vector<Piece> all;
+    for (auto& s:pieces(hull,true)) {
+        if (s.d.kind==Surface::torus) {
+            // The seam of the tube angle opposite the middle of the face.
+            double c=0,sn=0;
+            for (auto& l:s.loops) for (auto& k:l) for (int i=0;i<8;++i) {
+                P e=k(i/8.)-s.d.o,y=cross(s.d.z,s.d.x);
+                double h=dot(e,s.d.z),rho=dmath::hypot(dot(e,s.d.x),dot(e,y));
+                double v=dmath::atan2(h,rho-s.d.R);
+                c+=dmath::cos(v); sn+=dmath::sin(v);
+            }
+            if (dmath::hypot(c,sn)>1e-9) s.d.v0=dmath::atan2(sn,c);
+        }
+        if (part_full_torus(s,all)) continue;
+        if (revolution(s.d)) part_wide(part_band(s,vm),all,vm);
+        else all.push_back(s);
+    }
+    // Cutting in the neighbors can break a complete patch: then divide after all, and cut again.
+    CutNames names{1e-9*std::max(1.,hull.size()),int(hull.points.size()),{}};
+    for (int rounded=0;;++rounded) {
+        if (hull.close_points) names.give(all);
+        clip_shared(all);
+        std::vector<Piece> created;
+        bool more=false;
+        for (auto& t:all) {
+            if (revolution(t.d) && part_top(t,created)) { more=true; continue; }
+            if (revolution(t.d)) {
+                auto gb=region(t);
+                if (!in_one_piece(t,gb) && !complete_patch(t,gb)) { part_wide({t},created,vm); more=true; continue; }
+            }
+            created.push_back(t);
+        }
+        all=std::move(created);
+        if (!more) break;
+        require(rounded<6,"fillet: faces stay too wide after cutting");
+    }
+    nurbs::Solid g;
+    g.deviation=hull.deviation;
+    for (auto& s:all) {
+        auto& d=s.d;
+        if (d.kind==Surface::plane) {
+            P nrm=d.z*(s.sense?1.:-1.);
+            std::size_t outer=0;
+            for (std::size_t i=0;i<s.loops.size();++i) {
+                P a{};
+                P c=s.loops[i].front().p.front();
+                P previous=c;
+                for (auto& k:s.loops[i]) for (int j=1;j<=16;++j) { P q=k(j/16.); a=a+cross(previous-c,q-c); previous=q; }
+                if (dot(a,nrm)>0) { outer=i; break; }
+            }
+            std::vector<nurbs::Loop> holes;
+            for (std::size_t i=0;i<s.loops.size();++i) if (i!=outer) holes.push_back(s.loops[i]);
+            g.face(s.loops[outer],holes);
+            // The surface itself (point, normal and direction from STEP, exact) stays with the face: a decision about
+            // position in that face is later made on the surface, not on the rounded points of its edges.
+            auto a=std::make_shared<nurbs::Analytic>();
+            a->kind=0; a->o=d.o; a->z=d.z; a->x=d.x; a->sense=s.sense;
+            g.fields.back().analytic=a;
+            continue;
+        }
+        Patch patch;
+        bool full=false;
+        if (d.kind==Surface::spline) { patch=d.patch; full=patch_with_top(s); }
+        else {
+            auto gb=region(s);
+            require(gb.u1-gb.u0<2*pi-1e-9,"fillet: face winds about its axis");
+            full=complete_patch(s,gb);
+            auto make=[&](Region gb) {
+                double mu=full?0:std::max(1e-7,(gb.u1-gb.u0)*1e-6),mv=full?0:std::max(1e-7*(1+std::abs(gb.v1)),(gb.v1-gb.v0)*1e-6);
+                if (d.kind==Surface::sphere) { gb.v0=std::max(-pi/2,gb.v0-mv); gb.v1=std::min(pi/2,gb.v1+mv); }
+                else if (d.kind==Surface::cone) {
+                    double t=dmath::tan(d.angle),apex=-d.r/t;
+                    gb.v0-=mv; gb.v1+=mv;
+                    if (t>0) gb.v0=std::max(gb.v0,apex); else if (t<0) gb.v1=std::min(gb.v1,apex);
+                } else if (d.kind==Surface::torus && d.r>=d.R && d.R>0) {
+                    // Spindle or horn torus: not past the tube angle of the apex on the axis (R + r cos v = 0), like
+                    // the apex of a cone: otherwise the patch runs across the axis and the boundary of the face
+                    // measures wrongly there. A vertex in the apex: up to exactly there (the samples of region() do
+                    // not reach the end point).
+                    const double va=dmath::acos(-d.R/d.r);
+                    gb.v0-=mv; gb.v1+=mv;
+                    if (gb.v1<=va+mv && gb.v0>=-va-mv) {
+                        gb.v0=std::max(gb.v0,-va); gb.v1=std::min(gb.v1,va);
+                        // Which side: the bound closest to the apex (for a horn torus the apex lies at height 0).
+                        for (auto& l:s.loops) for (auto& k:l) for (P p:{k.p.front(),k.p.back()})
+                            if (pole(d,p)) { if (std::abs(gb.v1-va)<=std::abs(gb.v0+va)) gb.v1=va; else gb.v0=-va; }
+                    }
+                } else { gb.v0-=mv; gb.v1+=mv; }
+                return cover(d,gb.u0-mu,gb.u1+mu,gb.v0,gb.v1,!full);
+            };
+            const Region gd=full?gb:cover_edges(s,gb);
+            if (environment_set("WKERN_ROND_SPOOR"))
+                std::fprintf(stderr,"region u [%.17g, %.17g] v [%.17g, %.17g], after the edges u [%.17g, %.17g] v [%.17g, %.17g]\n",
+                             gb.u0,gb.u1,gb.v0,gb.v1,gd.u0,gd.u1,gd.v0,gd.v1);
+            patch=make(gd);
+            // Only for a cylinder (the fillets between planes): for a sphere or torus the snapping changed the
+            // decisions about tangency in the union (OCCT degeneracy cases c58, c68), without the offset needing it.
+            if (full && d.kind==Surface::cylinder) stick_sides(patch,s.loops.front(),std::min(1e-8,1e-9*std::max(1.,norm(d.o)+d.r+d.R)),with_top(s));
+        }
+        // Orientation of the patch against the outward normal.
+        auto j=patch(.5,.5);
+        P ln=cross(j.du,j.dv),nn;
+        d.foot(j.p,nn,j.p);
+        if (!s.sense) nn=nn*-1.;
+        bool around=dot(ln,nn)<0;
+        if (environment_set("WKERN_ROND_SPOOR")) {
+            std::fprintf(stderr,"face %zu kind %d loops %zu full %d rev %d curves",g.fields.size(),int(d.kind),
+                         s.loops.size(),int(full),int(around));
+            for (auto& l:s.loops) std::fprintf(stderr," %zu",l.size());
+            std::fprintf(stderr," o=(%g,%g,%g) z=(%g,%g,%g) r=%g\n",d.o.x,d.o.y,d.o.z,d.z.x,d.z.y,d.z.z,d.r);
+        }
+        if (!full && environment_set("WKERN_ROND_SPOOR")) {
+            nurbs::Field v; v.patch=patch;
+            nurbs::Chart chart(v,s.loops.front().front()(.5));
+            double jump=0,error=0;
+            for (auto& l:s.loops) for (auto& k:l) {
+                try {
+                    P previous=chart.uv(k(0));
+                    for (int i=1;i<=200;++i) {
+                        P q=k(i/200.),w=chart.uv(q);
+                        jump=std::max(jump,norm(w-previous));
+                        error=std::max(error,norm(patch(w.x,w.y).p-q));
+                        previous=w;
+                    }
+                } catch (const std::exception& x) {
+                    std::fprintf(stderr,"   curve g%d n%zu (%g,%g,%g)->(%g,%g,%g): %s\n",k.g,k.p.size(),k(0).x,k(0).y,k(0).z,
+                                 k(1).x,k(1).y,k(1).z,x.what());
+                    for (int i=0;i<=200;++i) {
+                        P q=k(i/200.);
+                        double best=1e100; P w;
+                        for (int a=0;a<=40;++a) for (int b=0;b<=40;++b) {
+                            double f=norm(patch(a/40.,b/40.).p-q);
+                            if (f<best) { best=f; w={a/40.,b/40.,0}; }
+                        }
+                        for (int it=0;it<200;++it) {
+                            auto j=patch(w.x,w.y);
+                            P nn=cross(j.du,j.dv),d=q-j.p;
+                            double du=dot(cross(d,j.dv),nn)/dot(nn,nn),dv=dot(cross(j.du,d),nn)/dot(nn,nn);
+                            w.x=std::clamp(w.x+du,0.,1.); w.y=std::clamp(w.y+dv,0.,1.);
+                        }
+                        double f=norm(patch(w.x,w.y).p-q);
+                        if (f>1e-8) std::fprintf(stderr,"      i %d q (%.9g,%.9g,%.9g) uv (%g,%g) afstand %g\n",i,q.x,q.y,q.z,w.x,w.y,f);
+                    }
+                }
+            }
+            std::fprintf(stderr,"   jump %g error %g\n",jump,error);
+            if (environment_set("WKERN_ROND_KROMMEN")) for (auto& l:s.loops) for (auto& k:l) {
+                P a=chart.uv(k(0)),b=chart.uv(k(1));
+                std::fprintf(stderr,"      g%d n%zu (%.4f,%.4f)->(%.4f,%.4f) xyz (%.3f,%.3f,%.3f)->(%.3f,%.3f,%.3f)\n",k.g,k.p.size(),
+                             a.x,a.y,b.x,b.y,k(0).x,k(0).y,k(0).z,k(1).x,k(1).y,k(1).z);
+            }
+        }
+        if (full) g.append(patch,around,has_names(s)?s.loops.front():nurbs::Loop{});
+        else {
+            std::size_t outer=0;
+            if (s.loops.size()>1) {
+                double best=-1;
+                nurbs::Field temporary; temporary.patch=patch;
+                for (std::size_t i=0;i<s.loops.size();++i) {
+                    double lo[2]={1e300,1e300},hi[2]={-1e300,-1e300};
+                    for (auto& k:s.loops[i]) for (int t=0;t<8;++t) {
+                        nurbs::Chart chart(temporary,k(.5));
+                        P q=chart.uv(k(t/8.));
+                        lo[0]=std::min(lo[0],q.x); hi[0]=std::max(hi[0],q.x);
+                        lo[1]=std::min(lo[1],q.y); hi[1]=std::max(hi[1],q.y);
+                    }
+                    double a=(hi[0]-lo[0])*(hi[1]-lo[1]);
+                    if (a>best) { best=a; outer=i; }
+                }
+            }
+            std::vector<nurbs::Loop> holes;
+            for (std::size_t i=0;i<s.loops.size();++i) if (i!=outer) holes.push_back(s.loops[i]);
+            g.trim(patch,s.loops[outer],holes,around);
+        }
+        // A lemon (torus with R < 0) has no torus surface in STEP: the exact rational patch.
+        if (d.kind!=Surface::spline && !(d.kind==Surface::torus && d.R<0)) {
+            auto a=std::make_shared<nurbs::Analytic>();
+            a->kind=d.kind==Surface::cylinder?1:d.kind==Surface::cone?2:d.kind==Surface::sphere?3:4;
+            a->o=d.o; a->z=d.z; a->x=d.x;
+            a->r=d.r;
+            a->k=d.kind==Surface::torus?d.R:d.kind==Surface::cone?dmath::tan(d.angle):0;
+            a->sense=s.sense;
+            g.fields.back().analytic=a;
+        }
+    }
+    if (environment_set("WKERN_ROND_SPOOR")) {
+        std::vector<int> forward(g.edges.size(),-1),back(g.edges.size(),-1);
+        for (std::size_t j=0;j<g.fields.size();++j) for (auto& l:g.fields[j].loops) for (int id:l) {
+            int& z=(id>0?forward:back)[std::abs(id)-1];
+            if (z>=0) {
+                auto& e=g.edges[std::abs(id)-1];
+                P m=e.curve(.5);
+                std::fprintf(stderr,"DOUBLE edge %d in face %d and %zu m(%.4f,%.4f,%.4f)\n",std::abs(id)-1,z,j,m.x,m.y,m.z);
+            }
+            z=int(j);
+        }
+        for (std::size_t j=0;j<g.fields.size();++j) for (auto& l:g.fields[j].loops) for (std::size_t q=0;q<l.size();++q) {
+            auto& e=g.edges[std::abs(l[q])-1];
+            auto& f=g.edges[std::abs(l[(q+1)%l.size()])-1];
+            const auto end=l[q]>0?e.b:e.a,begin=l[(q+1)%l.size()]>0?f.a:f.b;
+            if (end!=begin) {
+                P x=g.points[end],y=g.points[begin];
+                std::fprintf(stderr,"OPEN loop in face %zu after edge %d: (%.9g,%.9g,%.9g) to (%.9g,%.9g,%.9g)\n",j,std::abs(l[q])-1,
+                             x.x,x.y,x.z,y.x,y.y,y.z);
+            }
+        }
+        for (std::size_t i=0;i<g.edges.size();++i) if (forward[i]<0 || back[i]<0) {
+            auto& e=g.edges[i];
+            P a=g.points[e.a],b=g.points[e.b],m=e.curve(.5);
+            std::fprintf(stderr,"LOOSE edge %zu forward %d back %d g%d (%.4f,%.4f,%.4f)-(%.4f,%.4f,%.4f) m(%.4f,%.4f,%.4f)\n",i,forward[i],back[i],
+                         e.curve.g,a.x,a.y,a.z,b.x,b.y,b.z,m.x,m.y,m.z);
+        }
+    }
+    return g;
+}
+}

@@ -1,16 +1,16 @@
-"""Concrete: de B-rep-kern in Python, met de namen en de betekenis van build123d.
+"""Concrete: the B-rep kernel in Python, with the names and the meaning of build123d.
 
-Een eenvoudig build123d-script draait op deze kern met `from concrete import *` in plaats van
-`from build123d import *` (algebra-modus en BuildPart/BuildSketch). Wat het resultaat is: een bewerkbaar model
-(een bouwboom in het receptformaat van de kern), geen vast lichaam. Bovenop build123d:
+A simple build123d script runs on this kernel with `from concrete import *` instead of `from build123d import *`
+(algebra mode and BuildPart/BuildSketch). The result is an editable model (a build tree in the kernel's recipe
+format), not a fixed solid. On top of build123d:
 
-- stabiele namen: `face.naam`, `edge.naam` ("put/boven", "put/boven|put/voor"); `part.edges("put/boven|put/*")`
-  kiest op naam (met * als joker) en die keuze blijft na elke wijziging dezelfde ribben kiezen;
-- parameters: argumenten met een standaardwaarde, met `@parameters(H=(500, 5000))` ook een bereik; in het model
-  worden het variabelen en uitdrukkingen (`L - 2*wand` blijft "=L-2*wand"), de bewerkbare maten in Godot;
-- `part.json()`: het model als JSON-bouwboom; `als_script(json)`: terug als script.
+- stable names: `face.name`, `edge.name` ("put/boven", "put/boven|put/voor"); `part.edges("put/boven|put/*")`
+  chooses by name (with * as wildcard) and that choice keeps choosing the same edges after every change;
+- parameters: arguments with a default value, with `@parameters(H=(500, 5000))` also a range; in the model they
+  become variables and expressions (`L - 2*wand` stays "=L-2*wand"), the editable sizes in Godot;
+- `part.json()`: the model as a JSON build tree; `as_script(json)`: back as a script.
 
-Zie native/kern/docs/BEWERKBAAR.md ("Scripten") voor wat werkt en wat nog niet.
+See native/kern/docs/API.md for what works and what does not yet.
 """
 import functools as _functools
 import inspect as _inspect
@@ -20,18 +20,18 @@ from enum import Enum as _Enum
 
 from . import _concrete
 
-Fout = _concrete.Fout
+Error = _concrete.Error
 
 __all__ = [
     "Align", "Mode", "GeomType", "SortBy", "Keep", "Kind", "Select", "Vector", "Axis", "Plane", "Location", "Pos",
     "Rot", "Part", "Sketch", "Face", "Edge", "ShapeList", "Box", "Cylinder", "Cone", "Sphere", "Torus",
     "Rectangle", "Circle", "Polygon", "RegularPolygon", "extrude", "revolve", "fillet", "chamfer", "offset",
     "split", "mirror", "sweep", "loft", "BuildPart", "BuildSketch", "BuildLine", "Locations", "export_step",
-    "export_stl", "parameters", "Maat", "bewerking", "als_script", "Fout", "sqrt", "sin", "cos", "tan", "MM",
+    "export_stl", "parameters", "Dimension", "operation", "as_script", "Error", "sqrt", "sin", "cos", "tan", "MM",
 ]
 
 
-# ------------------------------------------------------------------ opsommingen (zoals build123d)
+# ------------------------------------------------------------------ enumerations (like build123d)
 class Align(_Enum):
     MIN = "min"
     CENTER = "center"
@@ -87,10 +87,11 @@ class Select(_Enum):
 MM = 1.0
 
 
-# ------------------------------------------------------------------ maten: getal of uitdrukking in de parameters
-class Maat:
-    """Een getal dat onthoudt hoe het uit de parameters volgt: `L - 2*wand` heeft waarde 1700 en tekst "L-2*wand".
-    Rekenen en vergelijken gaan op de waarde; in het recept komt de uitdrukking."""
+# ------------------------------------------------------------------ sizes: number or expression in the
+#   parameters
+class Dimension:
+    """A number that remembers how it follows from the parameters: `L - 2*wand` has value 1700 and text "L-2*wand".
+    Arithmetic and comparisons use the value; the recipe gets the expression."""
 
     __slots__ = ("w", "t", "p", "vars")
 
@@ -100,8 +101,8 @@ class Maat:
         self.p = p
         self.vars = vars or {}
 
-    def tekst(self):
-        return self.t if self.t is not None else _getal(self.w)
+    def text(self):
+        return self.t if self.t is not None else _number(self.w)
 
     def _prec(self):
         if self.t is not None:
@@ -124,7 +125,7 @@ class Maat:
         return format(self.w, spec)
 
     def __repr__(self):
-        return f"Maat({self.w:g}, {self.t!r})" if self.t else _getal(self.w)
+        return f"Dimension({self.w:g}, {self.t!r})" if self.t else _number(self.w)
 
     def __hash__(self):
         return hash(self.w)
@@ -176,29 +177,29 @@ class Maat:
 
     def __neg__(self):
         if self.t is None:
-            return Maat(-self.w)
+            return Dimension(-self.w)
         t = self.t if self.p >= 3 else f"({self.t})"
-        return Maat(-self.w, "-" + t, 3, self.vars)
+        return Dimension(-self.w, "-" + t, 3, self.vars)
 
     def __pos__(self):
         return self
 
     def __abs__(self):
-        return _functie("abs", abs, self)
+        return _function("abs", abs, self)
 
 
-def _maat(x):
-    if isinstance(x, Maat):
+def _size(x):
+    if isinstance(x, Dimension):
         return x
-    return Maat(float(x))
+    return Dimension(float(x))
 
 
 def _bin(a, b, op, p, f):
-    a, b = _maat(a), _maat(b)
+    a, b = _size(a), _size(b)
     w = f(a.w, b.w)
     if a.t is None and b.t is None:
-        return Maat(w)
-    # Neutrale getallen weglaten: L + 0, 1 * L, L / 1.
+        return Dimension(w)
+    # Leave out neutral numbers: L + 0, 1 * L, L / 1.
     if b.t is None and ((op in "+-" and b.w == 0) or (op in "*/" and b.w == 1)):
         return a
     if a.t is None and ((op == "+" and a.w == 0) or (op == "*" and a.w == 1)):
@@ -206,39 +207,39 @@ def _bin(a, b, op, p, f):
     if a.t is None and op == "-" and a.w == 0:
         return -b
     if op == "*" and ((a.t is None and a.w == 0) or (b.t is None and b.w == 0)):
-        return Maat(0.0)
-    ta, tb = a.tekst(), b.tekst()
+        return Dimension(0.0)
+    ta, tb = a.text(), b.text()
     if a._prec() < p:
         ta = f"({ta})"
     if b._prec() < p or (b._prec() == p and op in ("-", "/", "**")):
         tb = f"({tb})"
-    return Maat(w, f"{ta}{op}{tb}", p, {**a.vars, **b.vars})
+    return Dimension(w, f"{ta}{op}{tb}", p, {**a.vars, **b.vars})
 
 
-def _functie(naam, f, x):
-    x = _maat(x)
+def _function(name, f, x):
+    x = _size(x)
     if x.t is None:
-        return Maat(f(x.w))
-    return Maat(f(x.w), f"{naam}({x.t})", 9, x.vars)
+        return Dimension(f(x.w))
+    return Dimension(f(x.w), f"{name}({x.t})", 9, x.vars)
 
 
 def sqrt(x):
-    return _functie("sqrt", _math.sqrt, x)
+    return _function("sqrt", _math.sqrt, x)
 
 
 def sin(x):
-    return _functie("sin", _math.sin, x)
+    return _function("sin", _math.sin, x)
 
 
 def cos(x):
-    return _functie("cos", _math.cos, x)
+    return _function("cos", _math.cos, x)
 
 
 def tan(x):
-    return _functie("tan", _math.tan, x)
+    return _function("tan", _math.tan, x)
 
 
-def _getal(x):
+def _number(x):
     x = float(x)
     if x == int(x) and abs(x) < 1e15:
         return str(int(x))
@@ -246,24 +247,24 @@ def _getal(x):
 
 
 def _j(x):
-    """Waarde voor het recept: getal of "=uitdrukking"."""
-    if isinstance(x, Maat) and x.t is not None:
+    """Value for the recipe: number or "=expression"."""
+    if isinstance(x, Dimension) and x.t is not None:
         return "=" + x.t
     x = float(x)
     return int(x) if x == int(x) and abs(x) < 1e15 else x
 
 
-def _vars(*waarden):
+def _vars(*values):
     v = {}
-    for x in waarden:
-        if isinstance(x, Maat):
+    for x in values:
+        if isinstance(x, Dimension):
             v.update(x.vars)
         elif isinstance(x, (list, tuple)):
             v.update(_vars(*x))
     return v
 
 
-# ------------------------------------------------------------------ meetkunde
+# ------------------------------------------------------------------ geometry
 class Vector:
     __slots__ = ("X", "Y", "Z")
 
@@ -329,8 +330,8 @@ Axis.Y = Axis((0, 0, 0), (0, 1, 0))
 Axis.Z = Axis((0, 0, 0), (0, 0, 1))
 
 
-def _hoeksnap(graden):
-    a = _math.radians(float(graden))
+def _angle_snap(degrees):
+    a = _math.radians(float(degrees))
     c, s = _math.cos(a), _math.sin(a)
     for v in ("c", "s"):
         x = c if v == "c" else s
@@ -350,7 +351,7 @@ def _mat_mul(a, b):
 
 
 class Location:
-    """Plaatsing: draaiing (matrix) en verschuiving (maten, mogen uitdrukkingen zijn). Location * vorm plaatst."""
+    """Placement: rotation (matrix) and translation (sizes, may be expressions). Location * shape places it."""
 
     def __init__(self, position=(0, 0, 0), rotation=(0, 0, 0)):
         if isinstance(position, Location):
@@ -363,8 +364,8 @@ class Location:
             return
         rx, ry, rz = (list(rotation) + [0, 0, 0])[:3]
         m = [[1, 0, 0], [0, 1, 0], [0, 0, 1]]
-        for as_, g in ((0, rx), (1, ry), (2, rz)):  # intrinsiek XYZ, zoals build123d: R = Rx Ry Rz
-            c, s = _hoeksnap(g)
+        for as_, g in ((0, rx), (1, ry), (2, rz)):  # intrinsic XYZ, like build123d: R = Rx Ry Rz
+            c, s = _angle_snap(g)
             if as_ == 0:
                 d = [[1, 0, 0], [0, c, -s], [0, s, c]]
             elif as_ == 1:
@@ -376,18 +377,18 @@ class Location:
         p = list(position) + [0, 0, 0]
         self.t = (p[0], p[1], p[2])
 
-    def draai(self, v):
-        return tuple(_som3(self.r[i], v) for i in range(3))
+    def rotate(self, v):
+        return tuple(_sum3(self.r[i], v) for i in range(3))
 
     def __mul__(self, o):
         if isinstance(o, Location):
             n = Location()
             n.r = _mat_mul(self.r, o.r)
-            d = self.draai(o.t)
+            d = self.rotate(o.t)
             n.t = tuple(_plus(d[i], self.t[i]) for i in range(3))
             return n
         if isinstance(o, (Part, Sketch)):
-            return o._geplaatst(self)
+            return o._placed(self)
         if isinstance(o, (list, tuple)):
             return [self * x for x in o]
         raise TypeError("Location * " + type(o).__name__)
@@ -401,19 +402,19 @@ class Location:
 
 
 def _plus(a, b):
-    if isinstance(a, Maat) or isinstance(b, Maat):
-        return _maat(a) + b
+    if isinstance(a, Dimension) or isinstance(b, Dimension):
+        return _size(a) + b
     return a + b
 
 
-def _som3(rij, v):
-    uit = 0.0
-    for k, x in zip(rij, v):
+def _sum3(row, v):
+    out = 0.0
+    for k, x in zip(row, v):
         if k == 0:
             continue
         term = x if k == 1 else (-x if k == -1 else k * x)
-        uit = _plus(uit, term) if not (isinstance(uit, float) and uit == 0.0) else term
-    return uit
+        out = _plus(out, term) if not (isinstance(out, float) and out == 0.0) else term
+    return out
 
 
 def Pos(x=0, y=0, z=0):
@@ -451,7 +452,7 @@ Plane.XZ = Plane((0, 0, 0), (1, 0, 0), (0, -1, 0))
 Plane.YZ = Plane((0, 0, 0), (0, 1, 0), (1, 0, 0))
 
 
-def _asletter(u):
+def _axis_letter(u):
     for k, l in enumerate("xyz"):
         e = [0, 0, 0]
         e[k] = 1
@@ -463,8 +464,8 @@ def _asletter(u):
     return None, 0
 
 
-def _as_hoek(r):
-    """As en hoek (graden) van een draaimatrix (voor ["draai", ...])."""
+def _as_angle(r):
+    """Axis and angle (degrees) of a rotation matrix (for ["draai", ...])."""
     tr = r[0][0] + r[1][1] + r[2][2]
     c = max(-1.0, min(1.0, (tr - 1) / 2))
     a = _math.acos(c)
@@ -479,146 +480,146 @@ def _as_hoek(r):
     return tuple(v.normalized()), _math.degrees(a)
 
 
-# ------------------------------------------------------------------ vormen (één bewerking van de bouwboom)
-def _uitlijn(align, maten, rond=False):
-    """Plaats van de lokale doos [min, min + maten] per as, zoals align in build123d."""
+# ------------------------------------------------------------------ shapes (one operation of the build tree)
+def _align(align, sizes, rounding=False):
+    """Position of the local box [min, min + sizes] per axis, like align in build123d."""
     if isinstance(align, Align) or align is None:
         align = (align, align, align)
-    uit = []
-    for a, m in zip(align, maten):
+    out = []
+    for a, m in zip(align, sizes):
         if a == Align.MIN:
-            uit.append(0.0)
+            out.append(0.0)
         elif a == Align.MAX:
-            uit.append(-_maat(m) if isinstance(m, Maat) else -m)
+            out.append(-_size(m) if isinstance(m, Dimension) else -m)
         elif a == Align.NONE or a is None:
-            uit.append(None)
+            out.append(None)
         else:
-            uit.append(-_maat(m) / 2 if isinstance(m, Maat) else -m / 2)
-    return uit
+            out.append(-_size(m) / 2 if isinstance(m, Dimension) else -m / 2)
+    return out
 
 
-def _midden(align, i, r):
-    """Middelpunt langs as i van een ronde vorm met straal r, zoals align in build123d."""
+def _middle(align, i, r):
+    """Center along axis i of a round shape with radius r, like align in build123d."""
     a = align[i] if isinstance(align, (tuple, list)) else align
     if a == Align.MIN:
         return r
     if a == Align.MAX:
-        return -_maat(r) if isinstance(r, Maat) else -r
+        return -_size(r) if isinstance(r, Dimension) else -r
     return 0.0
 
 
-class _Vorm:
-    def __init__(self, soort, maten, align, loc=None):
-        self.soort = soort          # box, cyl, kegel, bol, torus, prisma, omw
-        self.maten = maten          # dict
+class _Shape:
+    def __init__(self, kind, sizes, align, loc=None):
+        self.kind = kind          # box, cyl, kegel, bol, torus, prisma, omw
+        self.sizes = sizes          # dict
         self.align = align
         self.loc = loc or Location()
 
     def json(self):
-        """De vorm in het receptformaat, geplaatst met loc."""
+        """The shape in the recipe format, placed with loc."""
         r, t = self.loc.r, self.loc.t
-        m = self.maten
-        if self.soort == "box":
+        m = self.sizes
+        if self.kind == "box":
             L, B, H = m["L"], m["B"], m["H"]
-            lo = _uitlijn(self.align, (L, B, H))
+            lo = _align(self.align, (L, B, H))
             lo = [0.0 if x is None else x for x in lo]
-            perm = all(sorted(abs(x) for x in rij) == [0, 0, 1] for rij in r)
+            perm = all(sorted(abs(x) for x in row) == [0, 0, 1] for row in r)
             if perm:
-                hoek, maten = [], []
+                angle, sizes = [], []
                 for i in range(3):
                     j = [abs(x) for x in r[i]].index(1)
                     s = r[i][j]
                     size = (L, B, H)[j]
-                    hoek.append(_plus(t[i], lo[j]) if s > 0 else _plus(t[i], -(_maat(lo[j]) + size)))
-                    maten.append(size)
-                return ["box", [_j(x) for x in hoek], [_j(x) for x in maten]]
-            return self._draai(["box", [_j(x) for x in lo], [_j(L), _j(B), _j(H)]])
-        if self.soort in ("cyl", "kegel"):
+                    angle.append(_plus(t[i], lo[j]) if s > 0 else _plus(t[i], -(_size(lo[j]) + size)))
+                    sizes.append(size)
+                return ["box", [_j(x) for x in angle], [_j(x) for x in sizes]]
+            return self._rotate(["box", [_j(x) for x in lo], [_j(L), _j(B), _j(H)]])
+        if self.kind in ("cyl", "kegel"):
             R0, H = m["r0"], m["H"]
             R1 = m.get("r1", R0)
             Rm = R0 if float(R0) >= float(R1) else R1
-            cx, cy = _midden(self.align, 0, Rm), _midden(self.align, 1, Rm)
-            bz = _uitlijn(self.align, (0, 0, H))[2]
+            cx, cy = _middle(self.align, 0, Rm), _middle(self.align, 1, Rm)
+            bz = _align(self.align, (0, 0, H))[2]
             bz = 0.0 if bz is None else bz
-            u = tuple(_som3(r[i], (0, 0, 1)) for i in range(3))
-            basis = tuple(_plus(_som3(r[i], (cx, cy, bz)), t[i]) for i in range(3))
-            letter, teken = _asletter(u)
-            if letter and teken < 0:  # langs -as: zelfde vorm vanaf het andere uiteinde langs +as
+            u = tuple(_sum3(r[i], (0, 0, 1)) for i in range(3))
+            base = tuple(_plus(_sum3(r[i], (cx, cy, bz)), t[i]) for i in range(3))
+            letter, sign = _axis_letter(u)
+            if letter and sign < 0:  # along -axis: same shape from the other end along +axis
                 k = "xyz".index(letter)
-                basis = tuple(_plus(basis[i], -_maat(H)) if i == k else basis[i] for i in range(3))
+                base = tuple(_plus(base[i], -_size(H)) if i == k else base[i] for i in range(3))
                 R0, R1 = R1, R0
             as_ = letter if letter else [float(x) for x in u]
-            if self.soort == "cyl":
-                return ["cyl", [_j(x) for x in basis], _j(R0), _j(H), as_]
-            return ["kegel", [_j(x) for x in basis], _j(R0), _j(R1), _j(H), as_]
-        if self.soort == "bol":
+            if self.kind == "cyl":
+                return ["cyl", [_j(x) for x in base], _j(R0), _j(H), as_]
+            return ["kegel", [_j(x) for x in base], _j(R0), _j(R1), _j(H), as_]
+        if self.kind == "bol":
             R = m["r"]
-            c = [_midden(self.align, i, R) for i in range(3)]
-            return ["bol", [_j(_plus(_som3(r[i], c), t[i])) for i in range(3)], _j(R)]
-        if self.soort == "torus":
-            if abs(r[2][2]) == 1:  # as blijft z: de torus is rond z symmetrisch
+            c = [_middle(self.align, i, R) for i in range(3)]
+            return ["bol", [_j(_plus(_sum3(r[i], c), t[i])) for i in range(3)], _j(R)]
+        if self.kind == "torus":
+            if abs(r[2][2]) == 1:  # the axis stays z: the torus is symmetric about z
                 return ["torus", [_j(x) for x in t], _j(m["R"]), _j(m["r"]), 0, 360]
-            return self._draai(["torus", [0, 0, 0], _j(m["R"]), _j(m["r"]), 0, 360])
-        if self.soort == "prisma":
-            # profiel in (u, v) van een vlak loodrecht op as k, van begin tot begin + lengte
-            k, prof, begin, lengte = m["as"], m["profiel"], m["begin"], m["lengte"]
-            return ["prism_" + "xyz"[k], [[_j(a), _j(b)] for a, b in prof], _j(begin), _j(lengte)]
-        if self.soort == "omw":
+            return self._rotate(["torus", [0, 0, 0], _j(m["R"]), _j(m["r"]), 0, 360])
+        if self.kind == "prisma":
+            # profile in (u, v) of a plane perpendicular to axis k, from begin to begin + length
+            k, prof, begin, length = m["as"], m["profiel"], m["begin"], m["lengte"]
+            return ["prism_" + "xyz"[k], [[_j(a), _j(b)] for a, b in prof], _j(begin), _j(length)]
+        if self.kind == "omw":
             return ["omw", [[_j(a), _j(b)] for a, b in m["profiel"]], [_j(x) for x in t]]
-        raise Fout("onbekende vorm " + self.soort)
+        raise Error("unknown shape " + self.kind)
 
-    def _draai(self, vorm):
-        as_, g = _as_hoek(self.loc.r)
-        return ["draai", vorm, list(as_), g, [0, 0, 0], [_j(x) for x in self.loc.t]]
+    def _rotate(self, shape):
+        as_, g = _as_angle(self.loc.r)
+        return ["draai", shape, list(as_), g, [0, 0, 0], [_j(x) for x in self.loc.t]]
 
     def vars(self):
-        v = _vars(*self.maten.values(), *self.loc.t)
-        if self.soort in ("prisma", "omw"):
-            v.update(_vars(*[x for p in self.maten["profiel"] for x in p]))
+        v = _vars(*self.sizes.values(), *self.loc.t)
+        if self.kind in ("prisma", "omw"):
+            v.update(_vars(*[x for p in self.sizes["profiel"] for x in p]))
         return v
 
 
-# ------------------------------------------------------------------ het model
-_huidige_naam = ["model"]
+# ------------------------------------------------------------------ the model
+_current_name = ["model"]
 
 
-def _nieuw_model(naam=None):
-    return _concrete.lees(_json.dumps({"naam": naam or _huidige_naam[-1], "ops": []}))
+def _new_model(name=None):
+    return _concrete.read(_json.dumps({"naam": name or _current_name[-1], "ops": []}))
 
 
 class Part:
-    """Een lichaam als bouwboom. Een losse vorm (Box(...)) is nog één bewerking die geplaatst kan worden; samengevoegd
-    (+, -, &) of afgewerkt (fillet, chamfer, ...) wordt het een model met meer bewerkingen."""
+    """A solid as a build tree. A single shape (Box(...)) is still one operation that can be placed; once combined
+    (+, -, &) or finished (fillet, chamfer, ...) it becomes a model with more operations."""
 
-    def __init__(self, vorm=None, label="", _h=None):
-        self._vorm = vorm
+    def __init__(self, shape=None, label="", _h=None):
+        self._shape = shape
         self._h = _h
         self.label = label
 
-    # -- het model
+    # -- the model
     def _model(self):
         if self._h is None:
-            if self._vorm is None:
-                raise Fout("leeg lichaam")
-            h = _nieuw_model()
-            _voeg(h, ["basis", self._vorm.json()], self.label, [], self._vorm.vars())
+            if self._shape is None:
+                raise Error("empty solid")
+            h = _new_model()
+            _add(h, ["basis", self._shape.json()], self.label, [], self._shape.vars())
             self._h = h
         return self._h
 
-    def _r(self, methode, *args):
-        return _json.loads(_concrete.roep(self._model(), methode, _json.dumps(list(args), ensure_ascii=False)))
+    def _r(self, method, *args):
+        return _json.loads(_concrete.call(self._model(), method, _json.dumps(list(args), ensure_ascii=False)))
 
-    def _met(self, op, naam="", verwijzingen=(), vars=None):
-        h = _concrete.kopie(self._model())
-        _voeg(h, op, naam, list(verwijzingen), vars or {})
+    def _with(self, op, name="", references=(), vars=None):
+        h = _concrete.copy(self._model())
+        _add(h, op, name, list(references), vars or {})
         return Part(_h=h, label=self.label)
 
-    # -- plaatsen
-    def _geplaatst(self, loc):
-        if self._vorm is not None and self._h is None:
-            v = _Vorm(self._vorm.soort, self._vorm.maten, self._vorm.align, loc * self._vorm.loc)
+    # -- placing
+    def _placed(self, loc):
+        if self._shape is not None and self._h is None:
+            v = _Shape(self._shape.kind, self._shape.sizes, self._shape.align, loc * self._shape.loc)
             return Part(v, self.label)
-        return _verschuif_model(self, loc)
+        return _translate_model(self, loc)
 
     def moved(self, loc):
         return loc * self
@@ -626,32 +627,32 @@ class Part:
     def locate(self, loc):
         return loc * self
 
-    # -- samenvoegen
-    def _samen(self, ander, soort):
-        if isinstance(ander, (list, tuple)):
-            uit = self
-            for a in ander:
-                uit = uit._samen(a, soort)
-            return uit
-        if self._h is None and self._vorm is None:  # Part() + vorm
-            if soort == "min":
-                raise Fout("leeg lichaam min een vorm")
-            return ander
-        if ander._vorm is None or ander._h is not None:
-            if soort in ("plus", "snij") and self._vorm is not None and self._h is None:
-                return ander._samen(self, soort)
-            raise Fout("samenvoegen met een samengesteld lichaam: nog niet in de bouwboom (voeg de vormen "
-                       "één voor één toe)")
-        return self._met([soort, ander._vorm.json()], ander.label, (), ander._vorm.vars())
+    # -- combining
+    def _together(self, other, kind):
+        if isinstance(other, (list, tuple)):
+            out = self
+            for a in other:
+                out = out._together(a, kind)
+            return out
+        if self._h is None and self._shape is None:  # Part() + shape
+            if kind == "min":
+                raise Error("empty solid minus a shape")
+            return other
+        if other._shape is None or other._h is not None:
+            if kind in ("plus", "snij") and self._shape is not None and self._h is None:
+                return other._together(self, kind)
+            raise Error("combining with a composite solid: not in the build tree yet (add the shapes "
+                       "one by one)")
+        return self._with([kind, other._shape.json()], other.label, (), other._shape.vars())
 
     def __add__(self, o):
-        return self._samen(o, "plus")
+        return self._together(o, "plus")
 
     def __sub__(self, o):
-        return self._samen(o, "min")
+        return self._together(o, "min")
 
     def __and__(self, o):
-        return self._samen(o, "snij")
+        return self._together(o, "snij")
 
     def __radd__(self, o):
         if o == 0:
@@ -659,35 +660,35 @@ class Part:
         return NotImplemented
 
     def fuse(self, *o):
-        return self._samen(list(o), "plus")
+        return self._together(list(o), "plus")
 
     def cut(self, *o):
-        return self._samen(list(o), "min")
+        return self._together(list(o), "min")
 
     def intersect(self, *o):
-        return self._samen(list(o), "snij")
+        return self._together(list(o), "snij")
 
-    # -- vragen (build123d)
+    # -- queries (build123d)
     def faces(self, select=None):
         if isinstance(select, str):
-            uit = ShapeList(f for f in self.faces() if _past(select, f.naam))
-            uit._patroon = [select]
-            return uit
+            out = ShapeList(f for f in self.faces() if _past(select, f.name))
+            out._pattern = [select]
+            return out
         return ShapeList(Face(self, d) for d in self._r("vlakken"))
 
-    def edges(self, *namen):
-        if namen and isinstance(namen[0], str):
-            uit = ShapeList(e for e in self.edges() if any(_past_ribbe(n, e.naam) for n in namen))
-            uit._patroon = list(namen)
-            return uit
+    def edges(self, *names):
+        if names and isinstance(names[0], str):
+            out = ShapeList(e for e in self.edges() if any(_past_edge(n, e.name) for n in names))
+            out._pattern = list(names)
+            return out
         return ShapeList(Edge(self, d) for d in self._r("ribben"))
 
     def vertices(self):
-        punten = {}
+        points = {}
         for e in self.edges():
             for p in (e.start_point(), e.end_point()):
-                punten[tuple(round(float(x), 9) for x in p)] = p
-        return ShapeList(punten[k] for k in sorted(punten))
+                points[tuple(round(float(x), 9) for x in p)] = p
+        return ShapeList(points[k] for k in sorted(points))
 
     @property
     def volume(self):
@@ -704,59 +705,59 @@ class Part:
         pts = [p for e in self.edges() for p in (e.start_point(), e.end_point(), e.center())]
         lo = Vector(*[min(float(p[i]) for p in pts) for i in range(3)])
         hi = Vector(*[max(float(p[i]) for p in pts) for i in range(3)])
-        return _Doos(lo, hi)
+        return _Box(lo, hi)
 
     def is_valid(self):
         self._r("lichaam")
         return True
 
-    # -- bovenop build123d
+    # -- on top of build123d
     def json(self):
         return self._r("json")
 
-    def recept(self):
+    def recipe(self):
         return self._r("recept")
 
     @property
-    def vlaknamen(self):
+    def face_names(self):
         return self._r("vlaknamen")
 
     @property
-    def ribbenamen(self):
+    def edge_names(self):
         return self._r("ribbenamen")
 
     @property
-    def variabelen(self):
+    def variables(self):
         return {n: w for n, w, lo, hi in self._r("variabelen")}
 
-    def zet(self, **waarden):
-        """Nieuwe waarden voor parameters (variabelen): het model rekent opnieuw vanaf wat veranderde."""
-        h = _concrete.kopie(self._model())
-        for n, w in waarden.items():
-            _concrete.roep(h, "zet_variabele", _json.dumps([n, float(w)]))
+    def set(self, **values):
+        """New values for parameters (variables): the model recomputes from what changed."""
+        h = _concrete.copy(self._model())
+        for n, w in values.items():
+            _concrete.call(h, "zet_variabele", _json.dumps([n, float(w)]))
         return Part(_h=h, label=self.label)
 
-    def bewerk(self, methode, *args):
-        """Rechtstreekse bewerking op een vlaknaam: duw, verplaats, draai, verwijder, zet_straal, zet_maat."""
-        h = _concrete.kopie(self._model())
+    def edit(self, method, *args):
+        """Direct operation on a face name: duw, verplaats, draai, verwijder, zet_straal, zet_maat."""
+        h = _concrete.copy(self._model())
         args = [list(map(float, a)) if isinstance(a, (tuple, list, Vector)) else
-                (float(a) if isinstance(a, (int, float, Maat)) else a) for a in args]
-        _concrete.roep(h, methode, _json.dumps(args, ensure_ascii=False))
+                (float(a) if isinstance(a, (int, float, Dimension)) else a) for a in args]
+        _concrete.call(h, method, _json.dumps(args, ensure_ascii=False))
         p = Part(_h=h, label=self.label)
         p._r("lichaam")
         return p
 
-    def herkomst(self, vlak):
-        return self._r("herkomst", vlak)
+    def provenance(self, face):
+        return self._r("herkomst", face)
 
-    def meting(self):
+    def measurement(self):
         return self._r("meting")
 
     def __repr__(self):
         return f"Part({self.label or ''})"
 
 
-class _Doos:
+class _Box:
     def __init__(self, lo, hi):
         self.min, self.max = lo, hi
         self.size = hi - lo
@@ -765,132 +766,132 @@ class _Doos:
         return (self.min + self.max) * 0.5
 
 
-def _voeg(h, op, naam, verwijzingen, vars):
-    """Een bewerking achteraan het model, met de parameters die ze gebruikt."""
-    bekend = {n for n, *_ in _json.loads(_concrete.roep(h, "variabelen", "[]"))}
+def _add(h, op, name, references, vars):
+    """An operation at the end of the model, with the parameters it uses."""
+    known = {n for n, *_ in _json.loads(_concrete.call(h, "variabelen", "[]"))}
     for n, (w, lo, hi) in vars.items():
-        if n not in bekend:
-            _concrete.roep(h, "parameter", _json.dumps([n, w, lo, hi]))
-    _concrete.roep(h, "voeg_toe", _json.dumps([_json.dumps(op), naam or "", list(verwijzingen)], ensure_ascii=False))
+        if n not in known:
+            _concrete.call(h, "parameter", _json.dumps([n, w, lo, hi]))
+    _concrete.call(h, "voeg_toe", _json.dumps([_json.dumps(op), name or "", list(references)], ensure_ascii=False))
 
 
-def _verschuif_model(part, loc):
-    """Een samengesteld lichaam verschuiven: elke vorm in de boom schuift mee (draaien: nog niet)."""
+def _translate_model(part, loc):
+    """Translate a composite solid: every shape in the tree moves along (rotating: not yet)."""
     if loc.r != [[1, 0, 0], [0, 1, 0], [0, 0, 1]]:
-        raise Fout("een samengesteld lichaam draaien: nog niet in de bouwboom (draai de vormen)")
+        raise Error("rotating a composite solid: not in the build tree yet (rotate the shapes)")
     model = _json.loads(part.json())
     t = loc.t
 
-    def schuif(v):
+    def shift(v):
         s = v[0]
         if s == "draai":
-            v[5] = [_j(_plus(_lees_maat(v[5][i]), t[i])) for i in range(3)]
+            v[5] = [_j(_plus(_read_size(v[5][i]), t[i])) for i in range(3)]
         elif s in ("box", "cyl", "kegel", "bol", "torus"):
-            v[1] = [_j(_plus(_lees_maat(v[1][i]), t[i])) for i in range(3)]
+            v[1] = [_j(_plus(_read_size(v[1][i]), t[i])) for i in range(3)]
         elif s == "omw":
-            v[2] = [_j(_plus(_lees_maat(v[2][i]), t[i])) for i in range(3)]
+            v[2] = [_j(_plus(_read_size(v[2][i]), t[i])) for i in range(3)]
         else:
-            raise Fout("verschuiven van " + s + ": nog niet")
+            raise Error("translating " + s + ": not yet")
 
     for op in model["ops"]:
         if op[0] in ("basis", "plus", "min", "snij"):
-            schuif(op[1])
+            shift(op[1])
         elif op[0] not in ("afschuin", "afrond", "schil", "offset", "verdik"):
-            raise Fout("verschuiven na " + op[0] + ": nog niet")
+            raise Error("translating after " + op[0] + ": not yet")
     vars = _vars(*t)
-    h = _concrete.lees(_json.dumps(model))
+    h = _concrete.read(_json.dumps(model))
     for n, (w, lo, hi) in vars.items():
-        _concrete.roep(h, "parameter", _json.dumps([n, w, lo, hi]))
+        _concrete.call(h, "parameter", _json.dumps([n, w, lo, hi]))
     return Part(_h=h, label=part.label)
 
 
-def _lees_maat(x):
+def _read_size(x):
     if isinstance(x, str) and x.startswith("="):
-        return Maat(0.0, x[1:].strip(), 1)
+        return Dimension(0.0, x[1:].strip(), 1)
     return x
 
 
-# ------------------------------------------------------------------ build123d-vormen
-def _plaats_in_bouwer(p, rotation, mode):
+# ------------------------------------------------------------------ build123d shapes
+def _place_in_builder(p, rotation, mode):
     if rotation and any(float(a) for a in rotation):
         p = Rot(*rotation) * p
-    return _bouwer_voeg(p, mode)
+    return _builder_add(p, mode)
 
 
 def Box(length, width, height, rotation=(0, 0, 0), align=(Align.CENTER,) * 3, mode=Mode.ADD, label=""):
-    p = Part(_Vorm("box", {"L": length, "B": width, "H": height}, align), label)
-    return _plaats_in_bouwer(p, rotation, mode)
+    p = Part(_Shape("box", {"L": length, "B": width, "H": height}, align), label)
+    return _place_in_builder(p, rotation, mode)
 
 
 def Cylinder(radius, height, arc_size=360, rotation=(0, 0, 0), align=(Align.CENTER,) * 3, mode=Mode.ADD, label=""):
     if float(arc_size) != 360:
-        raise Fout("Cylinder met arc_size: nog niet")
-    p = Part(_Vorm("cyl", {"r0": radius, "H": height}, align), label)
-    return _plaats_in_bouwer(p, rotation, mode)
+        raise Error("Cylinder with arc_size: not yet")
+    p = Part(_Shape("cyl", {"r0": radius, "H": height}, align), label)
+    return _place_in_builder(p, rotation, mode)
 
 
 def Cone(bottom_radius, top_radius, height, arc_size=360, rotation=(0, 0, 0), align=(Align.CENTER,) * 3,
          mode=Mode.ADD, label=""):
     if float(arc_size) != 360:
-        raise Fout("Cone met arc_size: nog niet")
+        raise Error("Cone with arc_size: not yet")
     if float(bottom_radius) == float(top_radius):
         return Cylinder(bottom_radius, height, 360, rotation, align, mode, label)
-    p = Part(_Vorm("kegel", {"r0": bottom_radius, "r1": top_radius, "H": height}, align), label)
-    return _plaats_in_bouwer(p, rotation, mode)
+    p = Part(_Shape("kegel", {"r0": bottom_radius, "r1": top_radius, "H": height}, align), label)
+    return _place_in_builder(p, rotation, mode)
 
 
 def Sphere(radius, arc_size1=-90, arc_size2=90, arc_size3=360, rotation=(0, 0, 0), align=(Align.CENTER,) * 3,
            mode=Mode.ADD, label=""):
     if (float(arc_size1), float(arc_size2), float(arc_size3)) != (-90, 90, 360):
-        raise Fout("Sphere met arc_size: nog niet")
-    p = Part(_Vorm("bol", {"r": radius}, align), label)
-    return _plaats_in_bouwer(p, rotation, mode)
+        raise Error("Sphere with arc_size: not yet")
+    p = Part(_Shape("bol", {"r": radius}, align), label)
+    return _place_in_builder(p, rotation, mode)
 
 
 def Torus(major_radius, minor_radius, minor_start_angle=0, minor_end_angle=360, major_angle=360, rotation=(0, 0, 0),
           align=(Align.CENTER,) * 3, mode=Mode.ADD, label=""):
     if (float(minor_start_angle), float(minor_end_angle), float(major_angle)) != (0, 360, 360):
-        raise Fout("Torus met hoeken: nog niet")
-    p = Part(_Vorm("torus", {"R": major_radius, "r": minor_radius}, align), label)
-    return _plaats_in_bouwer(p, rotation, mode)
+        raise Error("Torus with angles: not yet")
+    p = Part(_Shape("torus", {"R": major_radius, "r": minor_radius}, align), label)
+    return _place_in_builder(p, rotation, mode)
 
 
-# ------------------------------------------------------------------ schetsen en extrude/revolve
+# ------------------------------------------------------------------ sketches and extrude/revolve
 class Sketch:
-    """Een vlakke schets: stukken (rechthoek, cirkel, veelhoek) met + en -, op een vlak (Plane, Pos, Rot)."""
+    """A planar sketch: pieces (rectangle, circle, polygon) with + and -, on a plane (Plane, Pos, Rot)."""
 
-    def __init__(self, stukken=(), loc=None):
-        self.stukken = list(stukken)  # (teken, soort, maten, lokale plaats 2D: Location)
+    def __init__(self, pieces=(), loc=None):
+        self.pieces = list(pieces)  # (sign, kind, sizes, local 2D position: Location)
         self.loc = loc or Location()
 
-    def _geplaatst(self, loc):
-        return Sketch([(t, s, m, loc * l) for t, s, m, l in self.stukken], self.loc)
+    def _placed(self, loc):
+        return Sketch([(t, s, m, loc * l) for t, s, m, l in self.pieces], self.loc)
 
     def __add__(self, o):
-        return Sketch(self.stukken + o.stukken)
+        return Sketch(self.pieces + o.pieces)
 
     def __sub__(self, o):
-        return Sketch(self.stukken + [(-t, s, m, l) for t, s, m, l in o.stukken])
+        return Sketch(self.pieces + [(-t, s, m, l) for t, s, m, l in o.pieces])
 
     def moved(self, loc):
         return loc * self
 
 
 def Rectangle(width, height, rotation=0, align=(Align.CENTER, Align.CENTER), mode=Mode.ADD):
-    s = Sketch([(1, "rechthoek", {"b": width, "h": height, "align": align}, Rot(0, 0, rotation))])
-    return _bouwer_voeg(s, mode)
+    s = Sketch([(1, "rectangle", {"b": width, "h": height, "align": align}, Rot(0, 0, rotation))])
+    return _builder_add(s, mode)
 
 
 def Circle(radius, align=(Align.CENTER, Align.CENTER), mode=Mode.ADD):
     s = Sketch([(1, "cirkel", {"r": radius, "align": align}, Location())])
-    return _bouwer_voeg(s, mode)
+    return _builder_add(s, mode)
 
 
 def Polygon(*pts, rotation=0, align=None, mode=Mode.ADD):
     if len(pts) == 1 and isinstance(pts[0], (list, tuple)) and isinstance(pts[0][0], (list, tuple)):
         pts = pts[0]
     s = Sketch([(1, "veelhoek", {"punten": [tuple(p) for p in pts], "align": align}, Rot(0, 0, rotation))])
-    return _bouwer_voeg(s, mode)
+    return _builder_add(s, mode)
 
 
 def RegularPolygon(radius, side_count, major_radius=True, rotation=0, align=None, mode=Mode.ADD):
@@ -900,158 +901,158 @@ def RegularPolygon(radius, side_count, major_radius=True, rotation=0, align=None
     return Polygon(*pts, rotation=rotation, align=align, mode=mode)
 
 
-def _stuk_vorm(soort, m, loc, amount):
-    """Een schetsstuk geëxtrudeerd langs z van zijn plaats (vóór de plaatsing van de schets)."""
-    if soort == "rechthoek":
+def _piece_shape(kind, m, loc, amount):
+    """A sketch piece extruded along z from its place (before the placement of the sketch)."""
+    if kind == "rectangle":
         al = m["align"]
-        return _Vorm("box", {"L": m["b"], "B": m["h"], "H": amount}, (al[0], al[1], Align.MIN), loc)
-    if soort == "cirkel":
+        return _Shape("box", {"L": m["b"], "B": m["h"], "H": amount}, (al[0], al[1], Align.MIN), loc)
+    if kind == "cirkel":
         al = m["align"]
-        return _Vorm("cyl", {"r0": m["r"], "H": amount}, (al[0], al[1], Align.MIN), loc)
-    if soort == "veelhoek":
+        return _Shape("cyl", {"r0": m["r"], "H": amount}, (al[0], al[1], Align.MIN), loc)
+    if kind == "veelhoek":
         return ("veelhoek", m["punten"], loc, amount)
-    raise Fout("schetsstuk " + soort)
+    raise Error("sketch piece " + kind)
 
 
 def extrude(to_extrude=None, amount=None, dir=None, until=None, target=None, both=False, taper=0.0, clean=True,
             mode=Mode.ADD):
-    """Extrusie van een schets loodrecht op haar vlak (extrude(A - B) = extrude(A) - extrude(B))."""
+    """Extrusion of a sketch perpendicular to its plane (extrude(A - B) = extrude(A) - extrude(B))."""
     if to_extrude is None:
-        to_extrude = _bouwer_schets()
+        to_extrude = _builder_sketch()
     if until is not None or target is not None or float(taper) != 0 or dir is not None:
-        raise Fout("extrude met until, target, taper of dir: nog niet")
+        raise Error("extrude with until, target, taper or dir: not yet")
     if amount is None:
-        raise Fout("extrude: amount ontbreekt")
-    lengte = 2 * _maat(amount) if both else amount
-    deel = None
-    for teken, soort, m, loc in to_extrude.stukken:
+        raise Error("extrude: amount ontbreekt")
+    length = 2 * _size(amount) if both else amount
+    part = None
+    for sign, kind, m, loc in to_extrude.pieces:
         if both:
-            loc = loc * Pos(0, 0, -_maat(amount))
-        v = _stuk_vorm(soort, m, loc, lengte)
+            loc = loc * Pos(0, 0, -_size(amount))
+        v = _piece_shape(kind, m, loc, length)
         if isinstance(v, tuple):
-            v = _prisma(*v)
+            v = _prism(*v)
         p = Part(v)
-        if deel is None:
-            if teken < 0:
-                raise Fout("extrude: schets begint met een uitsparing")
-            deel = p
+        if part is None:
+            if sign < 0:
+                raise Error("extrude: sketch begins with a cutout")
+            part = p
         else:
-            deel = deel + p if teken > 0 else deel - p
-    if deel is None:
-        raise Fout("extrude: lege schets")
-    return _bouwer_voeg(deel, mode)
+            part = part + p if sign > 0 else part - p
+    if part is None:
+        raise Error("extrude: empty sketch")
+    return _builder_add(part, mode)
 
 
-def _prisma(_s, punten, loc, amount):
-    # Veelhoek in het lokale xy-vlak van loc; de normaal van loc moet een as zijn.
-    u = [_som3(loc.r[i], (1, 0, 0)) for i in range(3)]
-    v = [_som3(loc.r[i], (0, 1, 0)) for i in range(3)]
-    n = [_som3(loc.r[i], (0, 0, 1)) for i in range(3)]
-    letter, teken = _asletter(n)
+def _prism(_s, points, loc, amount):
+    # Polygon in the local xy plane of loc; the normal of loc must be an axis.
+    u = [_sum3(loc.r[i], (1, 0, 0)) for i in range(3)]
+    v = [_sum3(loc.r[i], (0, 1, 0)) for i in range(3)]
+    n = [_sum3(loc.r[i], (0, 0, 1)) for i in range(3)]
+    letter, sign = _axis_letter(n)
     if not letter:
-        raise Fout("extrude van een veelhoek schuin op de assen: nog niet")
+        raise Error("extrude of a polygon oblique to the axes: not yet")
     k = "xyz".index(letter)
     if letter != "y":
-        raise Fout("extrude van een veelhoek langs " + letter + ": de exacte kern kent zonder randbewerking alleen "
-                   "prism_y (schets op Plane.XZ); langs x en z nog niet")
-    andere = [i for i in range(3) if i != k]
-    wereld = []
-    for x, y in punten:
-        p = [_plus(_plus(_maat(u[i]) * x if u[i] else 0.0, _maat(v[i]) * y if v[i] else 0.0), loc.t[i])
+        raise Error("extrude of a polygon along " + letter + ": without an edge operation the exact kernel only knows "
+                   "prism_y (sketch on Plane.XZ); along x and z not yet")
+    other = [i for i in range(3) if i != k]
+    world = []
+    for x, y in points:
+        p = [_plus(_plus(_size(u[i]) * x if u[i] else 0.0, _size(v[i]) * y if v[i] else 0.0), loc.t[i])
              for i in range(3)]
-        wereld.append(p)
-    prof = [(w[andere[0]], w[andere[1]]) for w in wereld]
-    begin = wereld[0][k]
-    if teken < 0:
-        begin = _plus(begin, -_maat(amount))
-    return _Vorm("prisma", {"as": k, "profiel": prof, "begin": begin, "lengte": amount}, None)
+        world.append(p)
+    prof = [(w[other[0]], w[other[1]]) for w in world]
+    begin = world[0][k]
+    if sign < 0:
+        begin = _plus(begin, -_size(amount))
+    return _Shape("prisma", {"as": k, "profiel": prof, "begin": begin, "lengte": amount}, None)
 
 
 def revolve(profiles=None, axis=Axis.Z, revolution_arc=360.0, clean=True, mode=Mode.ADD):
-    """Omwenteling van een veelhoek in het XZ-vlak om de z-as (volle omwenteling)."""
+    """Revolution of a polygon in the XZ plane about the z axis (full revolution)."""
     if profiles is None:
-        profiles = _bouwer_schets()
+        profiles = _builder_sketch()
     if float(revolution_arc) != 360 or tuple(axis.direction) != (0, 0, 1) or tuple(axis.position) != (0, 0, 0):
-        raise Fout("revolve: alleen een volle omwenteling om Axis.Z")
-    stukken = profiles.stukken
-    if len(stukken) != 1 or stukken[0][1] != "veelhoek" or stukken[0][0] < 0:
-        raise Fout("revolve: één veelhoek als profiel")
-    _t, _s, m, loc = stukken[0]
+        raise Error("revolve: only a full revolution about Axis.Z")
+    pieces = profiles.pieces
+    if len(pieces) != 1 or pieces[0][1] != "veelhoek" or pieces[0][0] < 0:
+        raise Error("revolve: one polygon as profile")
+    _t, _s, m, loc = pieces[0]
     prof = []
     for x, y in m["punten"]:
-        p = [_plus(_plus(_maat(loc.r[i][0]) * x if loc.r[i][0] else 0.0, _maat(loc.r[i][1]) * y if loc.r[i][1] else 0.0),
+        p = [_plus(_plus(_size(loc.r[i][0]) * x if loc.r[i][0] else 0.0, _size(loc.r[i][1]) * y if loc.r[i][1] else 0.0),
                    loc.t[i]) for i in range(3)]
         if float(p[1]) != 0:
-            raise Fout("revolve: het profiel moet in het XZ-vlak liggen")
+            raise Error("revolve: the profile must lie in the XZ plane")
         prof.append((p[0], p[2]))
-    return _bouwer_voeg(Part(_Vorm("omw", {"profiel": prof}, None)), mode)
+    return _builder_add(Part(_Shape("omw", {"profiel": prof}, None)), mode)
 
 
-# ------------------------------------------------------------------ selectie (build123d)
-def _basisnaam(n):
-    """Naam zonder achtervoegsels (#n per vlak, ~n per ribbe)."""
+# ------------------------------------------------------------------ selection (build123d)
+def _base_name(n):
+    """Name without suffixes (#n per face, ~n per edge)."""
     import re
     n = re.sub(r"~\d+$", "", n)
-    return "|".join(re.sub(r"#\d+$", "", d) for d in _splits(n))
+    return "|".join(re.sub(r"#\d+$", "", d) for d in _split(n))
 
 
-def _splits(n):
-    diepte, delen, begin = 0, [], 0
+def _split(n):
+    depth, parts, begin = 0, [], 0
     for i, c in enumerate(n):
         if c == "[":
-            diepte += 1
+            depth += 1
         elif c == "]":
-            diepte -= 1
-        elif c == "|" and diepte == 0:
-            delen.append(n[begin:i])
+            depth -= 1
+        elif c == "|" and depth == 0:
+            parts.append(n[begin:i])
             begin = i + 1
-    delen.append(n[begin:])
-    return delen
+    parts.append(n[begin:])
+    return parts
 
 
-def _past(patroon, naam):
+def _past(pattern, name):
     import fnmatch
-    return fnmatch.fnmatchcase(naam, patroon) or fnmatch.fnmatchcase(_basisnaam(naam), patroon)
+    return fnmatch.fnmatchcase(name, pattern) or fnmatch.fnmatchcase(_base_name(name), pattern)
 
 
-def _past_ribbe(patroon, naam):
-    d, e = _splits(patroon), _splits(_basisnaam(naam))
+def _past_edge(pattern, name):
+    d, e = _split(pattern), _split(_base_name(name))
     if len(d) != 2 or len(e) != 2:
-        return _past(patroon, naam)
+        return _past(pattern, name)
     import fnmatch
     f = fnmatch.fnmatchcase
-    return (f(e[0], d[0]) and f(e[1], d[1])) or (f(e[1], d[0]) and f(e[0], d[1])) or patroon == naam
+    return (f(e[0], d[0]) and f(e[1], d[1])) or (f(e[1], d[0]) and f(e[0], d[1])) or pattern == name
 
 
 class Face:
     def __init__(self, part, d):
         self._part = part
-        self.naam = d["naam"]
+        self.name = d["naam"]
         self.geom_type = GeomType(d["soort"])
-        self._midden = Vector(*d["midden"])
-        self._normaal = Vector(*d["normaal"])
-        self._punt = Vector(*d["punt"])
+        self._middle = Vector(*d["midden"])
+        self._normal = Vector(*d["normaal"])
+        self._point = Vector(*d["punt"])
         self.area = d["oppervlakte"]
 
     def center(self, *_):
-        return self._midden
+        return self._middle
 
     def normal_at(self, *_):
-        return self._normaal
+        return self._normal
 
     def edges(self):
-        """De ribben van dit vlak (een van hun twee vlakken is dit vlak)."""
-        uit = ShapeList(e for e in self._part.edges() if self.naam in _splits(e.naam.rsplit("~", 1)[0]))
-        return uit
+        """The edges of this face (one of their two faces is this one)."""
+        out = ShapeList(e for e in self._part.edges() if self.name in _split(e.name.rsplit("~", 1)[0]))
+        return out
 
     def __repr__(self):
-        return f"Face({self.naam})"
+        return f"Face({self.name})"
 
 
 class Edge:
     def __init__(self, part, d):
         self._part = part
-        self.naam = d["naam"]
+        self.name = d["naam"]
         self.geom_type = GeomType(d["soort"])
         self._b, self._e, self._m = Vector(*d["begin"]), Vector(*d["eind"]), Vector(*d["midden"])
         self.length = d["lengte"]
@@ -1070,16 +1071,16 @@ class Edge:
         return (self._e - self._b).normalized()
 
     def __repr__(self):
-        return f"Edge({self.naam})"
+        return f"Edge({self.name})"
 
 
-def _plaats_langs(obj, axis):
+def _place_along(obj, axis):
     return (obj.center() - axis.position).dot(axis.direction)
 
 
-def _sleutel(obj, by):
+def _key(obj, by):
     if isinstance(by, Axis):
-        return _plaats_langs(obj, by)
+        return _place_along(obj, by)
     if callable(by) and not isinstance(by, SortBy):
         return by(obj)
     if by == SortBy.LENGTH:
@@ -1090,11 +1091,11 @@ def _sleutel(obj, by):
         return obj.area
     if by == SortBy.DISTANCE:
         return obj.center().length
-    raise Fout(f"sorteren op {by}: nog niet")
+    raise Error(f"sorting by {by}: not yet")
 
 
 class ShapeList(list):
-    _patroon = None
+    _pattern = None
 
     @property
     def first(self):
@@ -1105,13 +1106,13 @@ class ShapeList(list):
         return self[-1]
 
     def sort_by(self, sort_by=Axis.Z, reverse=False):
-        return ShapeList(sorted(self, key=lambda o: _sleutel(o, sort_by), reverse=reverse))
+        return ShapeList(sorted(self, key=lambda o: _key(o, sort_by), reverse=reverse))
 
     def group_by(self, group_by=Axis.Z, reverse=False, tol_digits=6):
-        groepen = {}
+        groups = {}
         for o in self:
-            groepen.setdefault(round(_sleutel(o, group_by), tol_digits), []).append(o)
-        return _GroupBy([ShapeList(groepen[k]) for k in sorted(groepen, reverse=reverse)])
+            groups.setdefault(round(_key(o, group_by), tol_digits), []).append(o)
+        return _GroupBy([ShapeList(groups[k]) for k in sorted(groups, reverse=reverse)])
 
     def filter_by(self, filter_by, reverse=False, tolerance=1e-5):
         def past(o):
@@ -1150,123 +1151,123 @@ class ShapeList(list):
         return ShapeList(r) if isinstance(i, slice) else r
 
     def edges(self):
-        uit, gezien = ShapeList(), set()
+        out, seen = ShapeList(), set()
         for f in self:
             for e in f.edges():
-                if e.naam not in gezien:
-                    gezien.add(e.naam)
-                    uit.append(e)
-        return uit
+                if e.name not in seen:
+                    seen.add(e.name)
+                    out.append(e)
+        return out
 
 
 class _GroupBy(list):
     def group(self, key):
-        raise Fout("group(key): nog niet")
+        raise Error("group(key): not yet")
 
 
-# ------------------------------------------------------------------ afwerken
-def _ribben_van(objects):
+# ------------------------------------------------------------------ finishing
+def _edges_of(objects):
     if isinstance(objects, Edge):
         objects = ShapeList([objects])
     objects = list(objects)
     if not objects:
-        raise Fout("geen ribben gekozen")
+        raise Error("no edges chosen")
     part = objects[0]._part
     if any(o._part is not part for o in objects):
-        raise Fout("ribben uit verschillende lichamen")
+        raise Error("edges from different solids")
     return part, objects
 
 
-def _verwijzingen(objects, alle):
-    """Namen voor de keuze: het patroon als dat de keuze maakte, anders per ribbe of vlak de naam, zonder
-    achtervoegsel als alle delen van die naam gekozen zijn."""
-    if getattr(objects, "_patroon", None):
-        return list(objects._patroon)
-    gekozen = [o.naam for o in objects]
-    uit = []
-    for n in gekozen:
-        b = _basisnaam(n)
-        delen = [x.naam for x in alle if _basisnaam(x.naam) == b]
-        if all(d in gekozen for d in delen):
-            if b not in uit:
-                uit.append(b)
-        elif n not in uit:
-            uit.append(n)
-    return uit
+def _references(objects, every):
+    """Names for the choice: the pattern when that made the choice, otherwise per edge or face the name, without
+    suffix when all parts of that name are chosen."""
+    if getattr(objects, "_pattern", None):
+        return list(objects._pattern)
+    chosen = [o.name for o in objects]
+    out = []
+    for n in chosen:
+        b = _base_name(n)
+        parts = [x.name for x in every if _base_name(x.name) == b]
+        if all(d in chosen for d in parts):
+            if b not in out:
+                out.append(b)
+        elif n not in out:
+            out.append(n)
+    return out
 
 
 def fillet(objects, radius, label=""):
     if objects is None:
-        objects = _bouwer_part().edges()
-    part, ribben = _ribben_van(objects)
-    refs = _verwijzingen(objects, part.edges())
-    uit = part._met(["afrond", {"soort": "randen", "lijst": []}, _j(radius)], label, refs, _vars(radius))
-    return _bouwer_vervang(part, uit)
+        objects = _builder_part().edges()
+    part, edges = _edges_of(objects)
+    refs = _references(objects, part.edges())
+    out = part._with(["afrond", {"soort": "randen", "lijst": []}, _j(radius)], label, refs, _vars(radius))
+    return _builder_replace(part, out)
 
 
 def chamfer(objects, length, length2=None, angle=None, reference=None, label=""):
     if length2 is not None or angle is not None or reference is not None:
-        raise Fout("chamfer met length2, angle of reference: nog niet")
-    part, ribben = _ribben_van(objects)
-    refs = _verwijzingen(objects, part.edges())
-    uit = part._met(["afschuin", {"soort": "randen", "lijst": []}, _j(length)], label, refs, _vars(length))
-    return _bouwer_vervang(part, uit)
+        raise Error("chamfer with length2, angle or reference: not yet")
+    part, edges = _edges_of(objects)
+    refs = _references(objects, part.edges())
+    out = part._with(["afschuin", {"soort": "randen", "lijst": []}, _j(length)], label, refs, _vars(length))
+    return _builder_replace(part, out)
 
 
 def offset(objects=None, amount=0, openings=None, kind=Kind.ARC, side=None, closed=True, min_edge_length=None,
            mode=Mode.REPLACE):
-    """offset(part, amount, openings): met openingen een schil (amount < 0: wand naar binnen), anders een offset."""
-    part = objects if isinstance(objects, Part) else _bouwer_part()
-    verbinding = "boog" if kind == Kind.ARC else "snij"
+    """offset(part, amount, openings): with openings a shell (amount < 0: wall inward), otherwise an offset."""
+    part = objects if isinstance(objects, Part) else _builder_part()
+    connection = "boog" if kind == Kind.ARC else "snij"
     if openings is not None:
         if isinstance(openings, Face):
             openings = ShapeList([openings])
-        refs = _verwijzingen(openings, part.faces())
-        opties = {"zijde": "binnen" if float(amount) < 0 else "buiten", "verbinding": verbinding}
-        uit = part._met(["schil", {"soort": "vlakken", "punten": []}, _j(abs(_maat(amount))), opties], "", refs,
+        refs = _references(openings, part.faces())
+        options = {"zijde": "binnen" if float(amount) < 0 else "buiten", "verbinding": connection}
+        out = part._with(["schil", {"soort": "vlakken", "punten": []}, _j(abs(_size(amount))), options], "", refs,
                         _vars(amount))
     else:
-        uit = part._met(["offset", _j(amount), {"verbinding": verbinding}], "", (), _vars(amount))
-    return _bouwer_vervang(part, uit)
+        out = part._with(["offset", _j(amount), {"verbinding": connection}], "", (), _vars(amount))
+    return _builder_replace(part, out)
 
 
 def split(objects=None, bisect_by=Plane.XZ, keep=Keep.TOP, mode=Mode.REPLACE):
-    """Halveren met een vlak loodrecht op een as: doorsnede met een grote doos aan de kant die blijft."""
-    part = objects if isinstance(objects, Part) else _bouwer_part()
+    """Halve with a plane perpendicular to an axis: intersection with a large box on the side that stays."""
+    part = objects if isinstance(objects, Part) else _builder_part()
     if keep == Keep.BOTH:
-        raise Fout("split met Keep.BOTH: nog niet (twee lichamen)")
-    letter, teken = _asletter([round(float(x), 15) for x in bisect_by.z_dir])
+        raise Error("split with Keep.BOTH: not yet (two solids)")
+    letter, sign = _axis_letter([round(float(x), 15) for x in bisect_by.z_dir])
     if not letter:
-        raise Fout("split met een schuin vlak: nog niet")
+        raise Error("split with an oblique plane: not yet")
     k = "xyz".index(letter)
-    doos = part.bounding_box()
-    groot = 10 * max(float(doos.size[i]) for i in range(3)) + 1000
-    c = [float(doos.center()[i]) for i in range(3)]
-    boven = (keep == Keep.TOP) == (teken > 0)
-    lo = [c[i] - groot for i in range(3)]
+    box = part.bounding_box()
+    large = 10 * max(float(box.size[i]) for i in range(3)) + 1000
+    c = [float(box.center()[i]) for i in range(3)]
+    upper = (keep == Keep.TOP) == (sign > 0)
+    lo = [c[i] - large for i in range(3)]
     o = float(bisect_by.origin[k])
-    lo[k] = o if boven else o - 2 * groot
-    vorm = ["box", [_j(x) for x in lo], [_j(2 * groot)] * 3]
-    uit = part._met(["snij", vorm])
-    return _bouwer_vervang(part, uit)
+    lo[k] = o if upper else o - 2 * large
+    shape = ["box", [_j(x) for x in lo], [_j(2 * large)] * 3]
+    out = part._with(["snij", shape])
+    return _builder_replace(part, out)
 
 
 def mirror(objects=None, about=Plane.XZ, mode=Mode.ADD):
-    raise Fout("mirror: nog niet in de bouwboom")
+    raise Error("mirror: not in the build tree yet")
 
 
 def sweep(*a, **k):
-    raise Fout("sweep: nog niet in de bouwboom (de kern kan vegen: ['basis', ['veeg', ...]] met bewerking())")
+    raise Error("sweep: not in the build tree yet (the kernel can sweep: ['basis', ['veeg', ...]] with operation())")
 
 
 def loft(*a, **k):
-    raise Fout("loft: nog niet in de bouwboom")
+    raise Error("loft: not in the build tree yet")
 
 
-def bewerking(part, naam, recept, verwijzingen=()):
-    """Elke andere bewerking van het receptformaat, met verwijzingen op naam (uitbreiding op build123d)."""
-    op = _json.loads(recept) if isinstance(recept, str) else recept
-    return part._met(op, naam, verwijzingen)
+def operation(part, name, recipe, references=()):
+    """Any other operation of the recipe format, with references by name (extension of build123d)."""
+    op = _json.loads(recipe) if isinstance(recipe, str) else recipe
+    return part._with(op, name, references)
 
 
 def export_step(part, path):
@@ -1279,44 +1280,45 @@ def export_stl(part, path, *a, **k):
     return True
 
 
-# ------------------------------------------------------------------ parameters (de grepen in Godot)
-def parameters(**bereik):
-    """@parameters(H=(500, 5000), ...): de argumenten met een getal als standaardwaarde worden parameters van het
-    model; rekenen ermee geeft uitdrukkingen in het recept. Aanroepen met andere waarden: put(H=2000)."""
+# ------------------------------------------------------------------ parameters (the handles in Godot)
+def parameters(**ranges):
+    """@parameters(H=(500, 5000), ...): the arguments with a number as default become parameters of the model;
+    computing with them gives expressions in the recipe. Call with other values: manhole(H=2000)."""
     def deco(f):
         sig = _inspect.signature(f)
 
         @_functools.wraps(f)
-        def maak(*args, **kwargs):
-            gebonden = sig.bind_partial(*args, **kwargs)
-            argumenten, gedeclareerd = {}, {}
-            for naam, p in sig.parameters.items():
-                v = gebonden.arguments.get(naam, p.default)
+        def make(*args, **kwargs):
+            bound = sig.bind_partial(*args, **kwargs)
+            arguments, declared = {}, {}
+            for name, p in sig.parameters.items():
+                v = bound.arguments.get(name, p.default)
                 if isinstance(v, (int, float)) and not isinstance(v, bool):
-                    lo, hi = bereik.get(naam, (None, None))
-                    gedeclareerd[naam] = (float(v), lo, hi)
-                    argumenten[naam] = Maat(float(v), naam, 9, {naam: (float(v), lo, hi)})
+                    lo, hi = ranges.get(name, (None, None))
+                    declared[name] = (float(v), lo, hi)
+                    arguments[name] = Dimension(float(v), name, 9, {name: (float(v), lo, hi)})
                 else:
-                    argumenten[naam] = v
-            _huidige_naam.append(f.__name__)
+                    arguments[name] = v
+            _current_name.append(f.__name__)
             try:
-                deel = f(**argumenten)
+                part = f(**arguments)
             finally:
-                _huidige_naam.pop()
-            h = deel._model()
-            bekend = {n for n, *_ in _json.loads(_concrete.roep(h, "variabelen", "[]"))}
-            for naam, (w, lo, hi) in gedeclareerd.items():
-                if naam not in bekend or bereik.get(naam):
-                    _concrete.roep(h, "parameter", _json.dumps([naam, w, lo, hi]))
-            return deel
+                _current_name.pop()
+            h = part._model()
+            known = {n for n, *_ in _json.loads(_concrete.call(h, "variabelen", "[]"))}
+            for name, (w, lo, hi) in declared.items():
+                if name not in known or ranges.get(name):
+                    _concrete.call(h, "parameter", _json.dumps([name, w, lo, hi]))
+            return part
 
-        maak.bereik = dict(bereik)
-        return maak
+        make.ranges = dict(ranges)
+        return make
     return deco
 
 
-# ------------------------------------------------------------------ bouwers (BuildPart, BuildSketch, Locations)
-_bouwers = []
+# ------------------------------------------------------------------ builders (BuildPart, BuildSketch,
+#   Locations)
+_builders = []
 
 
 class BuildPart:
@@ -1325,18 +1327,18 @@ class BuildPart:
         self.mode = mode
 
     def __enter__(self):
-        _bouwers.append(self)
+        _builders.append(self)
         return self
 
     def __exit__(self, *a):
-        _bouwers.remove(self)
+        _builders.remove(self)
         return False
 
     def faces(self, select=None):
         return self.part.faces(select)
 
-    def edges(self, *namen):
-        return self.part.edges(*namen)
+    def edges(self, *names):
+        return self.part.edges(*names)
 
     def vertices(self):
         return self.part.vertices()
@@ -1352,22 +1354,22 @@ class BuildSketch:
         return self.sketch
 
     def __enter__(self):
-        _bouwers.append(self)
+        _builders.append(self)
         return self
 
     def __exit__(self, *a):
-        _bouwers.remove(self)
-        geplaatst = Location(self.plane) * self.sketch if isinstance(self.plane, Plane) else self.sketch
-        self.sketch = geplaatst
-        ouder = next((b for b in reversed(_bouwers) if isinstance(b, BuildPart)), None)
-        if ouder is not None:
-            ouder._schets = geplaatst
+        _builders.remove(self)
+        placed = Location(self.plane) * self.sketch if isinstance(self.plane, Plane) else self.sketch
+        self.sketch = placed
+        parent = next((b for b in reversed(_builders) if isinstance(b, BuildPart)), None)
+        if parent is not None:
+            parent._sketch = placed
         return False
 
 
 class BuildLine:
     def __init__(self, *a, **k):
-        raise Fout("BuildLine: nog niet (gebruik Polygon)")
+        raise Error("BuildLine: not yet (use Polygon)")
 
 
 class Locations:
@@ -1375,126 +1377,126 @@ class Locations:
         self.locs = [p if isinstance(p, Location) else Pos(*p) for p in pts]
 
     def __enter__(self):
-        _bouwers.append(self)
+        _builders.append(self)
         return self
 
     def __exit__(self, *a):
-        _bouwers.remove(self)
+        _builders.remove(self)
         return False
 
 
-def _bouwer_voeg(obj, mode):
-    """In een bouwer (with BuildPart/BuildSketch) komt een nieuwe vorm in het lichaam of de schets van die bouwer."""
-    if not _bouwers or mode == Mode.PRIVATE:
+def _builder_add(obj, mode):
+    """Inside a builder (with BuildPart/BuildSketch) a new shape joins that builder's solid or sketch."""
+    if not _builders or mode == Mode.PRIVATE:
         return obj
-    plaatsen = [Location()]
-    for b in _bouwers:
+    places = [Location()]
+    for b in _builders:
         if isinstance(b, Locations):
-            plaatsen = [p * q for p in plaatsen for q in b.locs]
-    bouwer = next((b for b in reversed(_bouwers) if isinstance(b, (BuildPart, BuildSketch))), None)
-    if bouwer is None:
+            places = [p * q for p in places for q in b.locs]
+    builder = next((b for b in reversed(_builders) if isinstance(b, (BuildPart, BuildSketch))), None)
+    if builder is None:
         return obj
-    for loc in plaatsen:
+    for loc in places:
         o = loc * obj
-        if isinstance(bouwer, BuildSketch):
+        if isinstance(builder, BuildSketch):
             if isinstance(o, Sketch):
-                bouwer.sketch = bouwer.sketch + o if mode != Mode.SUBTRACT else bouwer.sketch - o
+                builder.sketch = builder.sketch + o if mode != Mode.SUBTRACT else builder.sketch - o
         elif isinstance(o, Part):
-            p = bouwer.part
+            p = builder.part
             if mode == Mode.SUBTRACT:
-                bouwer.part = p - o
+                builder.part = p - o
             elif mode == Mode.INTERSECT:
-                bouwer.part = p & o
+                builder.part = p & o
             elif mode == Mode.REPLACE:
-                bouwer.part = o
+                builder.part = o
             else:
-                bouwer.part = p + o
+                builder.part = p + o
     return obj
 
 
-def _bouwer_part():
-    b = next((b for b in reversed(_bouwers) if isinstance(b, BuildPart)), None)
+def _builder_part():
+    b = next((b for b in reversed(_builders) if isinstance(b, BuildPart)), None)
     if b is None:
-        raise Fout("geen lichaam (geef het als argument of gebruik BuildPart)")
+        raise Error("no solid (give it as an argument or use BuildPart)")
     return b.part
 
 
-def _bouwer_schets():
-    b = next((b for b in reversed(_bouwers) if isinstance(b, BuildPart)), None)
-    if b is None or getattr(b, "_schets", None) is None:
-        raise Fout("geen schets (geef ze als argument of gebruik BuildSketch)")
-    s = b._schets
-    b._schets = None
+def _builder_sketch():
+    b = next((b for b in reversed(_builders) if isinstance(b, BuildPart)), None)
+    if b is None or getattr(b, "_sketch", None) is None:
+        raise Error("no sketch (give it as an argument or use BuildSketch)")
+    s = b._sketch
+    b._sketch = None
     return s
 
 
-def _bouwer_vervang(oud, nieuw):
-    b = next((b for b in reversed(_bouwers) if isinstance(b, BuildPart)), None)
-    if b is not None and b.part is oud:
-        b.part = nieuw
-    return nieuw
+def _builder_replace(old, created):
+    b = next((b for b in reversed(_builders) if isinstance(b, BuildPart)), None)
+    if b is not None and b.part is old:
+        b.part = created
+    return created
 
 
-# ------------------------------------------------------------------ recept -> script
-def als_script(model_json):
-    """Een model (JSON-bouwboom) als build123d-script voor concrete; uitvoeren geeft hetzelfde model."""
+# ------------------------------------------------------------------ recipe -> script
+def as_script(model_json):
+    """A model (JSON build tree) as a build123d script for concrete; running it gives the same model."""
     m = _json.loads(model_json)
-    naam = m.get("naam", "model")
+    name = m.get("naam", "model")
     par = m.get("parameters", {})
-    bereik = m.get("bereik", {})
-    boom = m.get("boom", [])
-    regels = ["from concrete import *", ""]
-    if bereik:
-        regels.append("@parameters(" + ", ".join(f"{k}=({_getal(v[0])}, {_getal(v[1])})" for k, v in bereik.items())
+    ranges = m.get("bereik", {})
+    tree = m.get("boom", [])
+    lines = ["from concrete import *", ""]
+    if ranges:
+        lines.append("@parameters(" + ", ".join(f"{k}=({_number(v[0])}, {_number(v[1])})" for k, v in ranges.items())
                       + ")")
     else:
-        regels.append("@parameters()")
-    regels.append(f"def {naam}(" + ", ".join(f"{k}={_getal(v)}" for k, v in par.items()) + "):")
+        lines.append("@parameters()")
+    lines.append(f"def {name}(" + ", ".join(f"{k}={_number(v)}" for k, v in par.items()) + "):")
 
     def w(x):
         if isinstance(x, str) and x.startswith("="):
             return x[1:]
         if isinstance(x, str):
             return repr(x)
-        return _getal(x)
+        return _number(x)
 
     def p(v):
         return "(" + ", ".join(w(x) for x in v) + ")"
 
     MIN3 = "align=(Align.MIN, Align.MIN, Align.MIN)"
-    BODEM = "align=(Align.CENTER, Align.CENTER, Align.MIN)"
+    FLOOR = "align=(Align.CENTER, Align.CENTER, Align.MIN)"
     ROT = {"x": "Rot(0, 90, 0) * ", "y": "Rot(-90, 0, 0) * ", "z": ""}
     for i, op in enumerate(m["ops"]):
-        info = boom[i] if i < len(boom) else {}
+        info = tree[i] if i < len(tree) else {}
         n = info.get("naam", "")
         refs = info.get("verwijzingen", [])
-        soort = op[0]
-        vorm = op[1] if len(op) > 1 and isinstance(op[1], list) else None
+        kind = op[0]
+        shape = op[1] if len(op) > 1 and isinstance(op[1], list) else None
         expr = None
-        if soort in ("basis", "plus", "min", "snij") and vorm and vorm[0] == "box":
-            expr = f"Pos{p(vorm[1])} * Box({', '.join(w(x) for x in vorm[2])}, {MIN3}, label={n!r})"
-        elif soort in ("basis", "plus", "min", "snij") and vorm and vorm[0] in ("cyl", "kegel") and \
-                isinstance(vorm[-1], str):
-            r = ", ".join(w(x) for x in vorm[2:-1])
-            f = "Cylinder" if vorm[0] == "cyl" else "Cone"
-            expr = f"Pos{p(vorm[1])} * {ROT[vorm[-1]]}{f}({r}, {BODEM}, label={n!r})"
-        elif soort in ("basis", "plus", "min", "snij") and vorm and vorm[0] == "bol":
-            expr = f"Pos{p(vorm[1])} * Sphere({w(vorm[2])}, label={n!r})"
+        if kind in ("basis", "plus", "min", "snij") and shape and shape[0] == "box":
+            expr = f"Pos{p(shape[1])} * Box({', '.join(w(x) for x in shape[2])}, {MIN3}, label={n!r})"
+        elif kind in ("basis", "plus", "min", "snij") and shape and shape[0] in ("cyl", "kegel") and \
+                isinstance(shape[-1], str):
+            r = ", ".join(w(x) for x in shape[2:-1])
+            f = "Cylinder" if shape[0] == "cyl" else "Cone"
+            expr = f"Pos{p(shape[1])} * {ROT[shape[-1]]}{f}({r}, {FLOOR}, label={n!r})"
+        elif kind in ("basis", "plus", "min", "snij") and shape and shape[0] == "bol":
+            expr = f"Pos{p(shape[1])} * Sphere({w(shape[2])}, label={n!r})"
         if expr is not None:
-            if soort == "basis":
-                regels.append(f"    deel = {expr}")
+            if kind == "basis":
+                lines.append(f"    part = {expr}")
             else:
-                teken = {"plus": "+", "min": "-", "snij": "&"}[soort]
-                regels.append(f"    deel {teken}= {expr}")
+                sign = {"plus": "+", "min": "-", "snij": "&"}[kind]
+                lines.append(f"    part {sign}= {expr}")
             continue
-        if soort in ("afschuin", "afrond") and refs and not isinstance(op[2], dict):
-            f = "chamfer" if soort == "afschuin" else "fillet"
-            regels.append(f"    deel = {f}(deel.edges({', '.join(repr(r) for r in refs)}), {w(op[2])}, label={n!r})")
+        if kind in ("afschuin", "afrond") and refs and not isinstance(op[2], dict):
+            f = "chamfer" if kind == "afschuin" else "fillet"
+            lines.append(f"    part = {f}(part.edges({', '.join(repr(r) for r in refs)}), {w(op[2])}, label={n!r})")
             continue
         if i == 0:
-            regels.append(f"    deel = bewerking(Part(), {n!r}, {_json.dumps(op)!r}, {refs!r})")
+            lines.append(f"    part = operation(Part(), {n!r}, {_json.dumps(op)!r}, {refs!r})")
         else:
-            regels.append(f"    deel = bewerking(deel, {n!r}, {_json.dumps(op)!r}, {refs!r})")
-    regels.append("    return deel")
-    regels.append("")
-    return "\n".join(regels) + "\n"
+            lines.append(f"    part = operation(part, {n!r}, {_json.dumps(op)!r}, {refs!r})")
+    lines.append("    return part")
+    lines.append("")
+    return "\n".join(lines) + "\n"
