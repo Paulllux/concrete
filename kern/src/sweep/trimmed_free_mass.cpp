@@ -22,6 +22,7 @@
 #include <cstdlib>
 #include <iostream>
 #include "core/libm.h"
+#include "core/instr.h"
 
 namespace wkern::body_sweep {
 namespace {
@@ -78,7 +79,7 @@ const Rule& rule(int n) {
         for(int step=0;step<100;++step) {
             double dx=legendre(x,dp)/dp;
             x-=dx;
-            if(std::abs(dx)<1e-16) break;
+            if(instr::abs(dx)<1e-16) break;
         }
         legendre(x,dp);
         g.x[i]=.5*(1-x);
@@ -107,7 +108,7 @@ const Rule& lobatto(int n) {
             if(i==0 || i==N) break;
             double dx=(x*p1-p0)/((N+1)*p1);
             x-=dx;
-            if(std::abs(dx)<1e-16) {
+            if(instr::abs(dx)<1e-16) {
                 p0=1;
                 p1=x;
                 for(int k=2;k<=N;++k) {double p2=((2*k-1)*x*p1-(k-1)*p0)/k;p0=p1;p1=p2;}
@@ -294,8 +295,8 @@ bool uv_size_adaptive(const Face& v,V3 origin,double L,Coord& out) {
             Coord k=s.sum();
             m.volume+=k.volume;
             m.area+=k.area;
-            fv+=std::abs(k.volume-s.whole.value.volume);
-            fo+=std::abs(k.area-s.whole.value.area);
+            fv+=instr::abs(k.volume-s.whole.value.volume);
+            fo+=instr::abs(k.area-s.whole.value.area);
         }
     };
     auto total=[&](const Grid& x,Coord& m,double& fv,double& fo) {
@@ -326,8 +327,8 @@ bool uv_size_adaptive(const Face& v,V3 origin,double L,Coord& out) {
                 total(*prior,a,x,y);
                 total(*r,m,fv,fo);
                 if(!std::isfinite(m.volume+m.area)) return false;
-                if(std::abs(a.volume-m.volume)<2.5e-11*(1+std::abs(m.volume)) &&
-                   std::abs(a.area-m.area)<2.5e-11*(1+std::abs(m.area))) return true;
+                if(instr::abs(a.volume-m.volume)<2.5e-11*(1+instr::abs(m.volume)) &&
+                   instr::abs(a.area-m.area)<2.5e-11*(1+instr::abs(m.area))) return true;
             }
             if(++ordering>=std::size(orders)) return false;
             grid(orders[ordering]);
@@ -339,7 +340,7 @@ bool uv_size_adaptive(const Face& v,V3 origin,double L,Coord& out) {
             }
         }
     };
-    static const bool trace=std::getenv("WKERN_MEETSPOOR")!=nullptr;
+    static const bool trace=std::getenv("WKERN_MEASURE_TRACE")!=nullptr;
     auto fail=[&](const char* truthy) {
         if(trace) std::cerr<<"  adaptive fails: "<<truthy<<" order "<<orders[std::min(ordering,std::size(orders)-1)]<<" whole face "<<whole_face
             <<" pieces "<<pieces.size()<<" error "<<fv<<" "<<fo<<" size "<<m.volume<<" "<<m.area<<"\n";
@@ -359,14 +360,14 @@ bool uv_size_adaptive(const Face& v,V3 origin,double L,Coord& out) {
     }
     // Refine the edges where the error is.
     for(int rounded=0;;++rounded) {
-        const double tv=5e-11*(1+std::abs(m.volume)),to=5e-11*(1+std::abs(m.area));
+        const double tv=5e-11*(1+instr::abs(m.volume)),to=5e-11*(1+instr::abs(m.area));
         std::vector<size_t> row;
         std::vector<double> error(pieces.size()),dv(pieces.size()),darea(pieces.size());
         for(size_t i=0;i<pieces.size();++i) {
             auto& s=pieces[i];
             Coord k=s.sum();
-            dv[i]=std::abs(k.volume-s.whole.value.volume);
-            darea[i]=std::abs(k.area-s.whole.value.area);
+            dv[i]=instr::abs(k.volume-s.whole.value.volume);
+            darea[i]=instr::abs(k.area-s.whole.value.area);
             error[i]=std::max(dv[i]/tv,darea[i]/to);
         }
         double open=0,noise_v=0,noise_u=0;
@@ -395,7 +396,7 @@ bool uv_size_adaptive(const Face& v,V3 origin,double L,Coord& out) {
         }
         if(open<1) {
             // Noise on the edges: the same bound as the order ladder of measure().
-            if(!(noise_v<1e-9*(L*L*L+std::abs(m.volume)) && noise_u<1e-9*(L*L+std::abs(m.area))))
+            if(!(noise_v<1e-9*(L*L*L+instr::abs(m.volume)) && noise_u<1e-9*(L*L+instr::abs(m.area))))
                 return fail("noise on an edge");
             // Again with the finer edges: is the grid still settled?
             const size_t was=ordering;

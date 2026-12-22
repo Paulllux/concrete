@@ -5,6 +5,7 @@
 #include "sweep/swept_screw_curves.h"
 #include <set>
 #include "core/libm.h"
+#include "core/instr.h"
 
 namespace wkern::body_sweep {
 namespace {
@@ -23,11 +24,11 @@ struct Gang {
         if (b.grow==0) return dz/h;
         const double d=b.pitch*b.pitch+4*b.grow*dz;
         if (d<=0) refuse("screw: non-monotone rise");
-        return 4*PI*dz/(b.pitch+std::sqrt(d));
+        return 4*PI*dz/(b.pitch+instr::sqrt(d));
     }
-    V3 pole(double r,double a,double z) const {return s.back({r*dmath::cos(a),r*dmath::sin(a),z});}
+    V3 pole(double r,double a,double z) const {const auto t=dmath::sincos(a);return s.back({r*t.c,r*t.s,z});}
     V3 op(V3 p,double a,double z) const {
-        const double c=dmath::cos(a),d=dmath::sin(a);
+        const auto [d,c]=dmath::sincos(a);
         return s.back({c*p[0]-d*p[1],d*p[0]+c*p[1],z});
     }
     Surface lateral(double r) const {return cylinder(s.p,s.a,r);}
@@ -52,15 +53,15 @@ Loop contact(const Shadow& sch,double a,double b,int sense,bool spline) {
         const auto& piece=sch.S[e.s];
         const auto f=sch.K[piece.k].f;
         auto parameter=[&](double q) {
-            if (std::abs(q-piece.r0)<1e-13*b) return piece.s0;
-            if (std::abs(q-piece.r1)<1e-13*b) return piece.s1;
+            if (instr::abs(q-piece.r0)<1e-13*b) return piece.s0;
+            if (instr::abs(q-piece.r1)<1e-13*b) return piece.s1;
             return sch.sigma(piece,q);
         };
         const double x=parameter(e.q0),y=parameter(e.q1);
         std::vector<double> kn{x};
         if (spline) {
             for (double t=std::floor(std::min(x,y))+1;t<std::max(x,y);t+=1)
-                if (std::min(std::abs(x-t),std::abs(y-t))>1e-12) kn.push_back(t);
+                if (std::min(instr::abs(x-t),instr::abs(y-t))>1e-12) kn.push_back(t);
             if (x>y) std::reverse(kn.begin()+1,kn.end());
         }
         kn.push_back(y);
@@ -103,7 +104,7 @@ Profile prism_profile(const dv::Shape& t,double R,double angle_span) {
         if (dmath::hypot(Q[i].dp[0],Q[i].dp[1])>1e-11) refuse("screw: oblique prism");
         if (dv::in2(p,d)<=0 && dv::in2(p,e)>=0 && dmath::hypot(p[0],p[1])<R) ++minima;
         const double l=dv::in2(e,e), u=-dv::in2(p,e)/l;
-        if (u>0 && u<1 && std::abs(dv::kr(p,e))<R*std::sqrt(l)) ++minima;
+        if (u>0 && u<1 && instr::abs(dv::kr(p,e))<R*instr::sqrt(l)) ++minima;
     }
     const auto rho=dv::rho_polygon(Q);
     const double a=rho.a,hm=dmath::atan2(rho.pa[1],rho.pa[0]);
@@ -243,7 +244,7 @@ void through_bar(Shell& m,Gang g,const Profile& p,double low,double high,double 
 void enclosed(Shell& m,Gang g,const Box& box,double R,double low,double high) {
     const auto axis=g.s.a;
     auto radial=box.e[0];
-    if (std::abs(dot(radial,axis))>1e-11 || norm(box.e[2]-axis)>1e-11 ||
+    if (instr::abs(dot(radial,axis))>1e-11 || norm(box.e[2]-axis)>1e-11 ||
         g.b.grow || g.b.runout) refuse("screw: cavity requires a radial prism with constant pitch");
     g.s.u=radial;
     g.s.v=cross(axis,radial);
@@ -251,7 +252,7 @@ void enclosed(Shell& m,Gang g,const Box& box,double R,double low,double high) {
     const double a=o[0]+box.lo[0],b=o[0]+box.hi[0],c=o[1]+box.hi[1];
     const double p=o[2]+box.lo[2],q=o[2]+box.hi[2],h=g.h;
     const double r=dmath::hypot(b,c),gamma=dmath::atan2(c,b),d=(q-p)/h,T=g.b.until-g.b.from;
-    if (!(a>0 && c>0 && r<R && std::abs(c+o[1]+box.lo[1])<1e-11*R &&
+    if (!(a>0 && c>0 && r<R && instr::abs(c+o[1]+box.lo[1])<1e-11*R &&
           T>d && d>2*gamma && d+2*dmath::atan2(c,a)<2*PI-1e-9))
         refuse("screw: no separate turns with a closed outer wall");
     const double z0=p+h*g.b.from,z1=q+h*g.b.until;
@@ -307,11 +308,11 @@ void bar(Shell& m,Gang g,const Json& tool,const Json& work) {
     if (!(R>0 && high>low && dmath::hypot(x[0],x[1])<1e-11*R && dmath::hypot(y[0],y[1])<1e-11*R))
         refuse("screw: bar not on the axis");
     const double start=g.rise(g.b.from),end=g.rise(g.b.until);
-    if (is_kind(tool,"doos") || is_kind(tool,"veelvlak")) {
+    if (is_kind(tool,"cuboid") || is_kind(tool,"polyhedron")) {
         const auto t=dv::read_shape(tool,g.s);
         for (double z:t->kink) if (z>t->zlo+1e-10*R && z<t->zhi-1e-10*R)
             refuse("screw: changing prism section");
-        if (is_kind(tool,"doos") && t->zlo+start>low && t->zhi+end<high) {
+        if (is_kind(tool,"cuboid") && t->zlo+start>low && t->zhi+end<high) {
             enclosed(m,g,read_box(tool),R,low,high);
             return;
         }
@@ -322,8 +323,8 @@ void bar(Shell& m,Gang g,const Json& tool,const Json& work) {
         if (g.b.runout) {
             // Retraction along the local +x axis. Inside the bar only a radial supporting plane, so that the last
             // position covers everything.
-            if (!is_kind(tool,"doos") || tool.size()!=3 || p.lower.size()!=1 || p.upper.size()!=1 ||
-                std::abs(p.reference)>1e-12 || read_box(tool).hi[0]<R || norm(g.s.u-V3{1,0,0})>1e-12)
+            if (!is_kind(tool,"cuboid") || tool.size()!=3 || p.lower.size()!=1 || p.upper.size()!=1 ||
+                instr::abs(p.reference)>1e-12 || read_box(tool).hi[0]<R || norm(g.s.u-V3{1,0,0})>1e-12)
                 refuse("screw: retraction outside the end position");
         }
         through_bar(m,g,p,low,high,t->zlo+end,std::min(high,t->zhi+end));
@@ -333,7 +334,7 @@ void bar(Shell& m,Gang g,const Json& tool,const Json& work) {
         const auto k=read_curves(tool,g.s,g.h,R,reason);
         if (!reason.empty()) refuse("screw: "+reason);
         // The projection at h=0 determines the height range inside the bar.
-        const bool spline=is_kind(tool,"spline_staaf");
+        const bool spline=is_kind(tool,"spline_bar");
         const auto face=envelope_curve(read_curves(tool,g.s,0,R,reason),0,R,spline);
         for (auto& l:{face.upper,face.lower}) for (auto& f:l) for (int i=0;i<=128;++i) {
             const double z=f(i/128.)[2];
@@ -363,12 +364,12 @@ struct Sector {
 // Angle window from circumscribed balls around both axis ends. Only a single pass leaves out the start and end
 // position.
 void passage(const Json& j,Gang g,Sector w) {
-    if (is_kind(j,"unie")) {
+    if (is_kind(j,"union")) {
         for (size_t i=1;i<j.size();++i) passage(j[i],g,w);
         return;
     }
-    const bool ball=is_kind(j,"bol"),k=is_kind(j,"kegel");
-    if (!ball && !k && !is_kind(j,"cilinder")) refuse("screw sector: unknown angle window");
+    const bool ball=is_kind(j,"sphere"),k=is_kind(j,"cone");
+    if (!ball && !k && !is_kind(j,"cylinder")) refuse("screw sector: unknown angle window");
     const double r=ball?j[2].num():k?std::max(j[3].num(),j[4].num()):j[3].num();
     if (!(r>0)) refuse("screw sector: no radius range");
     for (int i=1;i<=(ball?1:2);++i) {
@@ -388,18 +389,18 @@ void through_caps(Shell& model,Gang g,Sector w,V3 A,V3 B,double r) {
     if (A[2]>B[2]) std::swap(A,B);
     const auto M=.5*(A+B),n=unit(B-A);
     const double D=dmath::hypot(M[0],M[1]),c=n[2],s=(M[0]*n[1]-M[1]*n[0])/D,h=g.h;
-    if (!(D>r && c>0 && std::abs(n[0]*M[0]+n[1]*M[1])<1e-12*D))
+    if (!(D>r && c>0 && instr::abs(n[0]*M[0]+n[1]*M[1])<1e-12*D))
         refuse("screw sector: cylinder axis not tilted tangentially");
     const double a=angle_round({M[0],M[1]},w.angle(.5)-.5*(g.b.from+g.b.until));
     const double q0=w.z[0]-M[2]-h*(w.a[1]-a),q1=w.z[1]-M[2]-h*(w.a[0]-a);
-    const double Z=std::max(std::abs(q0),std::abs(q1)),X=D-r,H=std::abs(s)*h;
+    const double Z=std::max(instr::abs(q0),instr::abs(q1)),X=D-r,H=instr::abs(s)*h;
     // Lower bound on the derivative with respect to m and hence an upper bound on |m|. The chord between both extremes
     // must fit too: at fixed (u,v) z-h*phi is strictly increasing along the axis.
     const double C=c*(c*D-s*h),d=C-s*s*r-H*(c+H*D/(X*X));
     if (!(d>0 && c*X>H)) refuse("screw sector: several contact curves possible");
-    const double lim=std::abs(s)*Z/d,V=r*lim,P=(V+std::abs(s)*Z)/(c*X-H);
-    if (!(Z+h*P+std::abs(s)*V<c*norm(B-A)/2 && X>w.r[0] &&
-          dmath::hypot(D+r,(V+std::abs(s)*Z)/(c-H/X))<w.r[1]))
+    const double lim=instr::abs(s)*Z/d,V=r*lim,P=(V+instr::abs(s)*Z)/(c*X-H);
+    if (!(Z+h*P+instr::abs(s)*V<c*norm(B-A)/2 && X>w.r[0] &&
+          dmath::hypot(D+r,(V+instr::abs(s)*Z)/(c-H/X))<w.r[1]))
         refuse("screw sector: oblique cylinder does not cut freely through both caps");
     for (int i=0;i<2;++i) {
         model.part=i;
@@ -408,11 +409,11 @@ void through_caps(Shell& model,Gang g,Sector w,V3 A,V3 B,double r) {
             double l=-lim,t=lim;
             const double z=w.height(v),f=w.angle(u),q=z-M[2]-h*(f-a);
             for (int j=0;j<52;++j) {
-                const double m=(l+t)/2,x=sign*r/std::sqrt(1+m*m);
+                const double m=(l+t)/2,x=sign*r/instr::sqrt(1+m*m);
                 const double psi=dmath::atan(m*(c-s*h/(D+x)));
                 (m*(C-s*s*x)-s*h*psi<s*q?l:t)=m;
             }
-            const double m=(l+t)/2,x=D+sign*r/std::sqrt(1+m*m);
+            const double m=(l+t)/2,x=D+sign*r/instr::sqrt(1+m*m);
             return g.pole(dmath::hypot(x,m*(c*x-s*h)),f,z);
         };
         Field lateral=[=](double u,double v){return g.pole(w.r[i],w.angle(u),w.height(v));};
@@ -520,18 +521,18 @@ void sector(Shell& m,Gang g,const Json& tool,const Json& work) {
     passage(tool,g,w);
     // A ball or standing frustum cuts every concentric cylinder in one piece. This also holds for a union with a
     // common axis and a center on the cylinder axis, within both end faces.
-    if (is_kind(tool,"cilinder") || is_kind(tool,"kegel")) {
+    if (is_kind(tool,"cylinder") || is_kind(tool,"cone")) {
         const auto a=g.s.to(tool[1].v3()),b=g.s.to(tool[2].v3());
         if (dmath::hypot(b[0]-a[0],b[1]-a[1])>1e-11*norm(b-a)) {
-            if (is_kind(tool,"kegel")) refuse("screw sector: oblique frustum");
+            if (is_kind(tool,"cone")) refuse("screw sector: oblique frustum");
             through_caps(m,g,w,a,b,tool[3].num());
             return;
         }
-    } else if (is_kind(tool,"unie")) {
+    } else if (is_kind(tool,"union")) {
         if (tool.size()!=3) refuse("screw sector: no proof of connectedness for this union");
-        const auto& ball=is_kind(tool[1],"bol")?tool[1]:tool[2];
-        const auto& cyl=is_kind(tool[1],"bol")?tool[2]:tool[1];
-        if (!is_kind(ball,"bol") || !is_kind(cyl,"cilinder")) refuse("screw sector: parts of different kinds");
+        const auto& ball=is_kind(tool[1],"sphere")?tool[1]:tool[2];
+        const auto& cyl=is_kind(tool[1],"sphere")?tool[2]:tool[1];
+        if (!is_kind(ball,"sphere") || !is_kind(cyl,"cylinder")) refuse("screw sector: parts of different kinds");
         const auto c=g.s.to(ball[1].v3()),a=g.s.to(cyl[1].v3()),b=g.s.to(cyl[2].v3());
         if (dmath::hypot(a[0]-c[0],a[1]-c[1])+dmath::hypot(b[0]-c[0],b[1]-c[1])>1e-11*w.r[1] ||
             (a[2]-c[2])*(b[2]-c[2])>0) refuse("screw sector: ball not on the standing cylinder axis");
@@ -570,14 +571,14 @@ void sector(Shell& m,Gang g,const Json& tool,const Json& work) {
         const double a=shadow(i?p.lower.back()(1):p.upper.front()(0))[1];
         const double b=shadow(i?p.upper.back()(1):p.lower.front()(0))[1];
         const double r=i?p.outer:p.inner;
-        if (std::abs(b-a)>1e-10*w.r[1])
+        if (instr::abs(b-a)>1e-10*w.r[1])
             wall([=](double u){return V2{r,a+(b-a)*u};},g.lateral(r));
     }
     for (int i=0;i<2;++i) for (int j=0;j<2;++j) {
         std::vector<double> rr{w.r[0],w.r[1]};
         for (auto& f:side[i]) for (double t:{0.,1.}) {
             const V3 x=g.s.to(f(t));
-            if (std::abs(x[2]-w.z[j])<1e-10*w.r[1]) rr.push_back(dmath::hypot(x[0],x[1]));
+            if (instr::abs(x[2]-w.z[j])<1e-10*w.r[1]) rr.push_back(dmath::hypot(x[0],x[1]));
         }
         std::stable_sort(rr.begin(),rr.end());
         if (rr.size()%2) refuse("screw sector: incomplete section on an edge");
@@ -734,7 +735,7 @@ struct Tube {
             refuse("ball screw: seam between turns not simple");
         validation(D,1);
         const double a=collision(D).angle();
-        if (!(a<PI/2 && std::abs(2*r*dmath::sin(a)/L-h*D)<1e-9))
+        if (!(a<PI/2 && instr::abs(2*r*dmath::sin(a)/L-h*D)<1e-9))
             refuse("ball screw: double contact does not lie on the first contact arc");
         // Up to D the contact angle decreases: its derivative can vanish only at a double contact. From D to 2π the
         // distance at that angle is convex. For 2π..3π sin(d)>=0 and d>D.
@@ -752,7 +753,8 @@ void free_sphere(Shell& m,Gang g,const Json& tool) {
     const auto center=[=](double t){return g.pole(R,f0+t,c[2]+g.h*(g.b.from+t));};
     const auto angle=[=](double t){return D>0?tube.collision(std::min(t,D)).angle():PI;};
     const auto point=[=](double t,double u) {
-        const double x=R+r*dmath::cos(u),z=r*dmath::sin(u)/L;
+        const auto w=dmath::sincos(u);
+        const double x=R+r*w.c,z=r*w.s/L;
         return g.op({x,-h*z,0},f0+t,c[2]+g.h*(g.b.from+t)+z);
     };
     // The same knots on both sides of the double contact, so both lateral pieces share one edge in space along the
@@ -807,12 +809,13 @@ void screw(Shell& m,const Recipe& r) {
     const Gang g{dv::system(b.p,b.axis),b,b.pitch/(2*PI)};
     if (!r.workpiece) {
         if (b.grow || b.runout) refuse("screw: free motion requires constant pitch");
-        if (is_kind(*r.tool,"romp")) free_hull(m,g,*r.tool);
-        else if (is_kind(*r.tool,"bol")) free_sphere(m,g,*r.tool);
-        else refuse("screw: free motion only with a ball or a convex hull");
+        if (is_kind(*r.tool,"hull")) free_hull(m,g,*r.tool);
+        else if (is_kind(*r.tool,"sphere")) free_sphere(m,g,*r.tool);
+        else if (is_kind(*r.tool,"ring_sector")) free_sector(m,b,*r.tool);
+        else refuse("screw: free motion only with a ball, a convex hull or a ring sector about the axis");
     }
-    else if (is_kind(*r.workpiece,"cilinder")) bar(m,g,*r.tool,*r.workpiece);
-    else if (is_kind(*r.workpiece,"ringsector")) sector(m,g,*r.tool,*r.workpiece);
+    else if (is_kind(*r.workpiece,"cylinder")) bar(m,g,*r.tool,*r.workpiece);
+    else if (is_kind(*r.workpiece,"ring_sector")) sector(m,g,*r.tool,*r.workpiece);
     else refuse("screw: workpiece must be a bar or ring sector on the screw axis");
 }
 }

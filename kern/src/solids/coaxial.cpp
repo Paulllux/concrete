@@ -747,7 +747,7 @@ std::optional<BRep> sector(const std::vector<Operation>& ops) {
 }
 
 // Inside the original sphere a box is a height strip if the four side walls fully enclose the largest disk of
-// the strip. Only min and snij keep the result inside that original sphere.
+// the strip. Only subtract and intersect keep the result inside that original sphere.
 std::optional<BRep> sphere_zones(const std::vector<Operation>& ops) {
     if (ops.size()<2) return std::nullopt;
     auto row=ops;

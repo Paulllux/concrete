@@ -31,8 +31,7 @@ bool same(const Curve& a,const Curve& b,bool back) {
     };
     return check(a,false) && check(b,back);
 }
-// The same curve in another parametrization (e.g. a rolling ball arc of two pieces): every sample of a lies
-// within tol on b (nearest point: grid, then Newton).
+}
 bool same_shape(const Curve& a,const Curve& b) {
     for (int j=1;j<16;++j) {
         const P q=a(j/16.);
@@ -52,7 +51,6 @@ bool same_shape(const Curve& a,const Curve& b) {
         if (norm(b(t)-q)>tol) return false;
     }
     return true;
-}
 }
 
 Curve bezier(std::vector<P> p,Row w) {
@@ -295,7 +293,7 @@ void Solid::check() const {
             else require(end==a,"edges in loop do not connect");
             end=id>0?e.b:e.a;
             auto& side=(id>0?forward:back)[i];
-            if (side!=none && environment_set("WKERN_ROND_SPOOR")) {
+            if (side!=none && environment_set("WKERN_ROUND_TRACE")) {
                 const P a=edges[i].curve.p.front(),b=edges[i].curve.p.back();
                 std::fprintf(stderr,"check: edge %zu (%g,%g,%g)-(%g,%g,%g) in face %zu and %zu in the same sense\n",std::size_t(i),
                              a.x,a.y,a.z,b.x,b.y,b.z,std::size_t(side),std::size_t(j));
@@ -330,8 +328,31 @@ void Solid::scale(double factor,P center) {
     for (auto& v:fields) {
         set(v.c);
         v.radius*=factor;
+        if (v.turned) set(*v.turned);
         for (auto& row:v.patch.p) for (P& p:row) set(p);
     }
     deviation*=factor;
+}
+
+void Solid::stretch(P f) {
+    require(f.x>0 && f.y>0 && f.z>0 && std::isfinite(norm(f)),"positive stretch factors expected");
+    if (f.x==f.y && f.x==f.z) return scale(f.x);
+    auto set=[&](P& p) { p={p.x*f.x,p.y*f.y,p.z*f.z}; };
+    auto turn=[&](P& n) { n={n.x/f.x,n.y/f.y,n.z/f.z}; n=n/norm(n); }; // a normal goes with the inverse transpose
+    for (P& p:points) set(p);
+    for (auto& e:edges) for (P& p:e.curve.p) set(p);
+    for (auto& v:fields) {
+        require(v.radius==0,"stretch: a cylinder without a patch");
+        set(v.c);
+        if (!v.patch.gu) turn(v.n);
+        if (v.turned && f.x==f.y) set(*v.turned); else v.turned.reset();
+        for (auto& row:v.patch.p) for (P& p:row) set(p);
+        if (v.analytic && v.analytic->kind==0) {
+            auto a=*v.analytic;
+            set(a.o); turn(a.z); set(a.x); a.x=a.x/norm(a.x);
+            v.analytic=std::make_shared<const Analytic>(a);
+        } else v.analytic=nullptr; // no longer a surface of revolution
+    }
+    deviation*=std::max({f.x,f.y,f.z});
 }
 }

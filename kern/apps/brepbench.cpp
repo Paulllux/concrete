@@ -98,7 +98,7 @@ std::string only_case(const std::string& bank,const std::string& name) {
                 else {
                     std::size_t k=j+1;
                     while (k<bank.size() && (bank[k]==' ' || bank[k]=='\n' || bank[k]=='\r' || bank[k]=='\t')) ++k;
-                    key_name=t=="naam" && k<bank.size() && bank[k]==':';
+                    key_name=t=="name" && k<bank.size() && bank[k]==':';
                 }
             }
             i=j;
@@ -120,13 +120,13 @@ std::string only_case(const std::string& bank,const std::string& name) {
 }
 
 // Where the recipes are: a folder with one file per case (<folder>/<category>/<case>.json, see tools/cases.py)
-// or one recipe bank. WKERN_RECEPTEN points at either; without that variable the folder cases next to the
+// or one recipe bank. WKERN_RECIPES points at either; without that variable the folder cases next to the
 // runner's folder (its place in brep-bench), otherwise the bank in the checkout.
 class RecipeSource {
 public:
     RecipeSource() {
         const Path beside=runner_path().parent_path().parent_path()/"cases";  // kernels/<name>/cases in brep-bench
-        if (auto p=environment("WKERN_RECEPTEN"); p && !p->empty()) path_=*p;
+        if (auto p=environment("WKERN_RECIPES"); p && !p->empty()) path_=*p;
         else if (std::filesystem::is_directory(beside)) path_=beside;
         else path_=runner_path().parent_path().parent_path().parent_path().parent_path()/"proeven/kern/varianten/brepbench.json";
         map_=std::filesystem::is_directory(path_);
@@ -199,7 +199,7 @@ bool revolved_route(const revolved::Command& o, const SweepRecipe& sweep_op,
     if (!l) return false;
     // If the STEP writer refuses, our own measurement with the STL is the answer (SPEC: step_error). A partial
     // revolution gets STEP and a fine mesh from the sweep model.
-    const bool part=sweep_op && sweep_op->kind=="boog" && sweep_op->end_profile.empty();
+    const bool part=sweep_op && sweep_op->kind=="arc" && sweep_op->end_profile.empty();
     std::string step_error;
     if (with_step) {
         try {
@@ -259,14 +259,14 @@ void write_model(const feat::Model& m,const Mesh& mesh,const std::string& stl,co
     }
     write_stl_or_text(mesh.triangles.empty()?feat::Skin(m).mesh():mesh,stl,v);
     std::map<std::string,std::size_t> faces;
-    if(o && o->kind=="schroeflijn"){
+    if(o && o->kind=="helix"){
         // The helix samples the lateral and the caps directly.
         faces["other"]=1;
-        faces[o->ending=="bol"?"sphere":"plane"]=2;
+        faces[o->ending=="sphere"?"sphere":"plane"]=2;
     }
     for(auto& f:m.pieces){
         auto& t=f.type;
-        ++faces[t=="dakbol"?"sphere":t=="dakcilinder"?"cylinder":
+        ++faces[t=="roof_sphere"?"sphere":t=="roof_cylinder"?"cylinder":
                   t=="plane"||t=="sphere"||t=="cylinder"||t=="cone"||t=="torus"?t:"other"];
     }
     Answer().field("volume",v).field("area",a).field("area_error",std::nextafter(a,INFINITY)-a)
@@ -283,14 +283,14 @@ public:
         try {
             auto list=parameters::Reader{bank}.value();
             for (const auto& g:list.a) {
-                const auto* id=g.field("naam");
+                const auto* id=g.field("name");
                 const auto* ops=g.field("ops");
                 if (!id || id->s!=name || !ops || ops->a.empty() || ops->a.front().a.empty()) continue;
                 first=ops->a.front().a.front().s;
                 break;
             }
         } catch (const std::exception&) { first.clear(); }
-        for (const char* r:{"basis","nurbs","spline11","geveegd","plaatwerk","ontbreekt","lappen","rond"})
+        for (const char* r:{"base","nurbs","spline11","swept","sheet_metal","missing","patches","round"})
             known=known || first==r;
     }
     bool has(const char* r) const {return first==r;}
@@ -328,7 +328,7 @@ const char* type(const BRep& b,const Face& f) {
 int run_main(int argc,const std::vector<std::string>& argv) {
     using namespace wkern;
     if (argc==2 && argv[1]=="--version") {
-        std::cout<<KERNEL_NAME " 12 (brep-bench 1.23)\n";
+        std::cout<<KERNEL_NAME " 13 (brep-bench 1.23)\n";
         return 0;
     }
     std::cout<<std::setprecision(17);
@@ -349,10 +349,10 @@ int run_main(int argc,const std::vector<std::string>& argv) {
             with_params=true;
         }
         {
-            const auto k=bank.find("\"naam\": \""+name+"\"");
+            const auto k=bank.find("\"name\": \""+name+"\"");
             bool has=false;
             if (k!=std::string::npos) {
-                const auto next=bank.find("\"naam\":",k+8);
+                const auto next=bank.find("\"name\":",k+8);
                 has=bank.substr(k,next==std::string::npos?std::string::npos:next-k).find("\"parameters\"")!=std::string::npos;
             }
             if (has) {
@@ -372,7 +372,7 @@ int run_main(int argc,const std::vector<std::string>& argv) {
             throw Unsupported("fixed recipes only, no parameter substitution");
         const bool with_step=argc==4;
         auto write_free=[&](const nurbs::Solid& g) {
-            if (environment("WKERN_TOETS_VLAK"))
+            if (environment("WKERN_CHECK_FACE"))
                 std::cerr<<"deviation_mm "<<std::setprecision(17)<<g.deviation<<'\n';
             if (with_step) {
                 write_step(g,step);
@@ -391,9 +391,9 @@ int run_main(int argc,const std::vector<std::string>& argv) {
                 return 0;
             }
         }
-        if (route.has("rond")) {
+        if (route.has("round")) {
             auto list=parameters::Reader{bank}.value();
-            auto* ops=parameters::route_ops(list,name,"rond");
+            auto* ops=parameters::route_ops(list,name,"round");
             if (!ops) throw Unsupported("invalid round recipe");
             write_free(rolling_ball::build_route(*ops));
             return 0;
@@ -422,8 +422,8 @@ int run_main(int argc,const std::vector<std::string>& argv) {
             return 0;
         }
         if (route.takes("spline11")) if (auto o=spline11::find(bank,name)) {
-            if (o->kind=="loft" || o->kind=="normaal" || o->kind=="draai_z" ||
-                (o->kind=="prisma" && !o->sizes.count("fillet") && !o->sizes.count("chamfer"))) {
+            if (o->kind=="loft" || o->kind=="normal" || o->kind=="revolve_z" ||
+                (o->kind=="prism" && !o->sizes.count("fillet") && !o->sizes.count("chamfer"))) {
                 write_free(nurbs::make(*o));
                 return 0;
             }
@@ -434,14 +434,14 @@ int run_main(int argc,const std::vector<std::string>& argv) {
                       .step_error(with_step?"STEP not supported for this free form":"").ending(time());
             return 0;
         }
-        if (route.has("geveegd")) {
+        if (route.has("swept")) {
             auto g=body_sweep::read_json(bank);
             auto ops=g[0].field("ops");
             if(!ops || ops->size()!=1 || (*ops)[0].size()!=2) throw Unsupported("invalid sweep recipe");
             auto s=body_sweep::sweep((*ops)[0][1]);
             if(with_step) {
                 double error=write_step(s,step);
-                if(environment("WKERN_VEEGTOETS")) std::cerr<<std::setprecision(12)<<error<<" "<<s.faces.size()<<"\n";
+                if(environment("WKERN_SWEEP_CHECK")) std::cerr<<std::setprecision(12)<<error<<" "<<s.faces.size()<<"\n";
                 step_done(time());
             } else {
                 auto m=body_sweep::measure(s);
@@ -453,22 +453,22 @@ int run_main(int argc,const std::vector<std::string>& argv) {
             return 0;
         }
         // A recipe that names the missing operation: the kernel refuses with that reason.
-        if (route.has("ontbreekt")) {
+        if (route.has("missing")) {
             auto list=parameters::Reader{bank}.value();
-            auto* ops=parameters::route_ops(list,name,"ontbreekt");
+            auto* ops=parameters::route_ops(list,name,"missing");
             if (!ops || ops->a[0].a.size()!=2 || ops->a[0].a[1].kind!='"') throw Unsupported("invalid refusal");
             throw Unsupported("missing operation: "+ops->a[0].a[1].s);
         }
-        if (route.has("lappen")) {
+        if (route.has("patches")) {
             auto list=parameters::Reader{bank}.value();
-            auto* ops=parameters::route_ops(list,name,"lappen");
+            auto* ops=parameters::route_ops(list,name,"patches");
             if (!ops) throw Unsupported("invalid patches recipe");
             write_free(patches::build(*ops));
             return 0;
         }
-        if (route.has("plaatwerk")) {
+        if (route.has("sheet_metal")) {
             auto list=parameters::Reader{bank}.value();
-            auto* ops=parameters::route_ops(list,name,"plaatwerk");
+            auto* ops=parameters::route_ops(list,name,"sheet_metal");
             if (!ops || ops->a.size()!=1 || ops->a[0].a.size()!=2) throw Unsupported("invalid sheet metal recipe");
             write_model(sheet_metal::build(ops->a[0].a[1]),{},stl,step,with_step,time);
             return 0;

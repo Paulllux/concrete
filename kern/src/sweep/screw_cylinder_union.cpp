@@ -2,9 +2,11 @@
 // the sweep. Give both surfaces the same cut edges. The outlines of the strips outside them join the uncut parts of
 // both lateral faces.
 #include "sweep/sweep_body.h"
+#include "core/memo.h"
 #include <algorithm>
 #include <cmath>
 #include "core/libm.h"
+#include "core/instr.h"
 
 namespace wkern::body_sweep {
 namespace {
@@ -13,18 +15,19 @@ struct ScrewSurface {
     V3 o,x,y,z;
     double R,r,h,t0,t1;
 
-    V3 radius(double t) const {return dmath::cos(t)*x+dmath::sin(t)*y;}
+    V3 radius(double t) const {return on_circle(t,x,y);}
     V3 point(double t,double u) const {
-        return o+(R+r*dmath::cos(u))*radius(t)+(h*t+r*dmath::sin(u))*z;
+        const auto w=dmath::sincos(u);
+        return o+(R+r*w.c)*radius(t)+(h*t+r*w.s)*z;
     }
     V3 dt(double t,double u) const {return (R+r*dmath::cos(u))*cross(z,radius(t))+h*z;}
-    V3 du(double t,double u) const {return -r*dmath::sin(u)*radius(t)+r*dmath::cos(u)*z;}
+    V3 du(double t,double u) const {const auto w=dmath::sincos(u);return -r*w.s*radius(t)+r*w.c*z;}
 };
 
 struct Bar {
     V3 a,d,e,f;
     double L,b;
-    V3 point(double th,double l) const {return a+l*d+b*(dmath::cos(th)*e+dmath::sin(th)*f);}
+    V3 point(double th,double l) const {return a+l*d+b*on_circle(th,e,f);}
     V3 radial(V3 p) const {return p-a-dot(p-a,d)*d;}
     double angle(V3 p) const {return dmath::atan2(dot(p-a,f),dot(p-a,e));}
     double level(V3 p) const {return dot(p-a,d);}
@@ -44,10 +47,10 @@ struct Slice {
         double dt=dmath::hypot(v.R+v.r,v.h)*dx,du=v.r*dy,E=dt+du+1e-10;
         if (norm(q)>c.b+E) return;
         double l=c.level(p);
-        if (w>0 && std::abs(x-t)+dx<w-1e-12 && std::abs(y-u)+dy<PI-1e-12 && l>E && l+E<c.L) {
+        if (w>0 && instr::abs(x-t)+dx<w-1e-12 && instr::abs(y-u)+dy<PI-1e-12 && l>E && l+E<c.L) {
             if (norm(q)+E<c.b) return;
             V3 m=(x-t)*v.dt(x,y)+(y-u)*v.du(x,y);
-            double error=E+std::abs(x-t)*(dt+du)+std::abs(y-u)*v.r*(dx+dy);
+            double error=E+instr::abs(x-t)*(dt+du)+instr::abs(y-u)*v.r*(dx+dy);
             if (dot(q,m)>E*norm(m)+c.b*error+1e-9) return;
         }
         if (depth>=30) refuse("cut loop not clear of the ends or not star-shaped in the screw parameters");
@@ -70,7 +73,7 @@ struct Slice {
     V2 on_bar(double a,double b) const {
         double k=cut(a,b);
         V3 p=v.point(t+k*a*w,u+k*b*PI);
-        if (std::abs(norm(c.radial(p))-c.b)>1e-10) refuse("uncertain cut loop on the bar");
+        if (instr::abs(norm(c.radial(p))-c.b)>1e-10) refuse("uncertain cut loop on the bar");
         return {angle+std::remainder(c.angle(p)-angle,2*PI),c.level(p)};
     }
 };
@@ -124,7 +127,7 @@ std::vector<Slice> windows(ScrewSurface v,Bar c) {
         g.lo=c.L;g.hi=0;
         for (int j=0;j<96;++j) {
             double a=dmath::cos(2*PI*j/96),b=dmath::sin(2*PI*j/96);
-            double m=std::max(std::abs(a),std::abs(b));
+            double m=std::max(instr::abs(a),instr::abs(b));
             auto p=g.on_bar(a/m,b/m);
             g.lo=std::min(g.lo,p[1]);g.hi=std::max(g.hi,p[1]);
         }
@@ -147,12 +150,10 @@ void cut_strips(Shell& s,Slice g) {
         V2 p=edge[i],q=edge[i+1];
         // In the surface fit and the measurement many points return on the same parameter ray. Solve for the radius of
         // the cut only once.
-        auto cache=std::make_shared<std::map<double,double>>();
+        auto cut=std::make_shared<Memo<double,double>>();
         auto inner=[=](double u) {
             double x=p[0]+u*(q[0]-p[0]),y=p[1]+u*(q[1]-p[1]);
-            auto it=cache->try_emplace(u,0.);
-            if (it.second) it.first->second=g.cut(x,y);
-            return V3{x,y,it.first->second};
+            return V3{x,y,(*cut)(u,[&]{return g.cut(x,y);})};
         };
         s.piece([=](double u,double v) {
             auto a=inner(u);
@@ -170,7 +171,7 @@ void cut_strips(Shell& s,Slice g) {
         for (int k=0;k<=128;++k) {
             double u=k/128.;
             auto a=face(u,0),b=face(u,1);
-            if (!(std::abs(a[0]-g.angle)<PI/2 && std::abs(a[1]-z)<h))
+            if (!(instr::abs(a[0]-g.angle)<PI/2 && instr::abs(a[1]-z)<h))
                 refuse("cut loop outside the cylinder window");
             for (double v:{0.,1.}) {
                 V3 du=face(u+1e-5,v)-face(u-1e-5,v);
@@ -226,10 +227,10 @@ void skin(Shell& s,ScrewSurface v,Bar c,std::vector<Slice> window) {
 } // namespace
 
 void unite(Shell& s,const Json& o) {
-    const auto& g=*o.field("gereedschap");
-    auto w=o.field("werkstuk");
-    auto m=read_motion(*o.field("beweging"));
-    if (!(w && is_kind(*w,"cilinder_as") && is_kind(g,"schijf") &&
+    const auto& g=*o.field("tool");
+    auto w=o.field("workpiece");
+    auto m=read_motion(*o.field("motion"));
+    if (!(w && is_kind(*w,"cylinder_axis") && is_kind(g,"disk") &&
           m.kind==Motion::screw && !m.grow && !m.runout))
         refuse("union requires a screw sweep of a disk and a cylinder");
     Bar c{(*w)[1].v3(),unit((*w)[2].v3()),{},{},(*w)[3].num(),(*w)[4].num()};
@@ -237,7 +238,7 @@ void unite(Shell& s,const Json& o) {
     V3 p=g[1].v3(),a=m.p+dot(p-m.p,m.axis)*m.axis,x=unit(p-a),y=cross(m.axis,x);
     ScrewSurface v{a,x,y,m.axis,norm(p-a),g[3].num(),m.pitch/(2*PI),std::min(m.from,m.until),std::max(m.from,m.until)};
     if (!(norm(cross(unit(g[2].v3()),y))<1e-10 && v.r>0 && v.R>v.r && c.L>0 && c.b>0 &&
-          v.t1>v.t0 && std::abs(m.pitch)>2*v.r))
+          v.t1>v.t0 && instr::abs(m.pitch)>2*v.r))
         refuse("screw sweep requires a meridian disk and free turns");
     for (double t:{v.t0,v.t1}) {
         V3 middle=a+v.R*v.radius(t)+(v.h*t)*m.axis;
@@ -248,7 +249,7 @@ void unite(Shell& s,const Json& o) {
         bool outer=false;
         for (int j=0;j<16;++j) {
             V3 q=c.point(j*PI/8,l)-a;
-            if (std::abs(norm(q-dot(q,m.axis)*m.axis)-v.R)>v.r) outer=true;
+            if (instr::abs(norm(q-dot(q,m.axis)*m.axis)-v.R)>v.r) outer=true;
         }
         if (!outer) refuse("cylinder cap possibly enclosed in the screw sweep");
     }

@@ -5,6 +5,7 @@
 //
 // A singular contact point, where the velocity of the center circle has no normal component, is blown up: around that
 // point in (u,t) the patches run in polar coordinates, the pole itself is an arc of the tube circle.
+#include "sweep/motion_depth.h"
 #include "sweep/trim.h"
 #include <algorithm>
 #include <array>
@@ -12,14 +13,10 @@
 #include <iostream>
 #include <memory>
 #include "core/libm.h"
+#include "core/instr.h"
 
 namespace wkern::body_sweep {
 namespace {
-V3 roll(V3 x,V3 axis,double h) {
-    double c=dmath::cos(h);
-    return c*x+dmath::sin(h)*cross(axis,x)+((1-c)*dot(x,axis))*axis;
-}
-
 struct RingTrack {
     V3 A,B,z,n,c,x,y;
     double R,r,v,w,a,b;
@@ -28,7 +25,7 @@ struct RingTrack {
     struct Position {V3 p,e;double d,l;};
     Position orientation(double u,double t) const {
         auto h=roll(c-A,z,v*t);
-        auto e=dmath::cos(u)*x+dmath::sin(u)*y;
+        auto e=on_circle(u,x,y);
         auto p=A+h+R*e-B;
         auto D=v*cross(z,h)+w*cross(n,p);
         return {p,e,dot(D,e),dot(D,z)};
@@ -36,7 +33,8 @@ struct RingTrack {
     // Derivatives of (d, l) with respect to u and t: [[d_u, d_t], [l_u, l_t]].
     std::array<double,4> jacobi(double u,double t) const {
         auto h=roll(c-A,z,v*t);
-        auto e=dmath::cos(u)*x+dmath::sin(u)*y,eu=-dmath::sin(u)*x+dmath::cos(u)*y;
+        const auto cu=dmath::sincos(u);
+        auto e=cu.c*x+cu.s*y,eu=-cu.s*x+cu.c*y;
         auto p=A+h+R*e-B;
         auto D=v*cross(z,h)+w*cross(n,p);
         auto Du=w*cross(n,R*eu);
@@ -81,32 +79,36 @@ struct RingTrack {
         double m=dmath::hypot(s.d,s.l);
         return direction((side/m)*(s.l*s.e-s.d*z),t);
     }
-    double distance(V3 p,double t) const {
-        auto q=roll(p-B,n,-w*t)+B-A-roll(c-A,z,v*t);
+    // The ring at one moment: the turn back about the second axis and the way from A to the center.
+    struct Moment {Turn back;V3 h;};
+    Moment at(double t) const {return {Turn(n,-w*t),roll(c-A,z,v*t)};}
+    double distance(const V3& p,const Moment& m) const {
+        auto q=m.back(p-B)+B-A-m.h;
         double h=dot(z,q);
         return dmath::hypot(h,norm(q-h*z)-R)-r;
     }
-    // smallest distance over the whole motion (negative: inside a position)
-    double depth(V3 p) const {
-        const int N=1024;
-        std::vector<double> f(N+1);
-        for(int i=0;i<=N;++i) f[i]=distance(p,a+(b-a)*i/N);
-        double best=*std::min_element(f.begin(),f.end());
+    // Smallest distance over the whole motion (negative: inside a position), or a value below `enough` if the depth
+    // lies below it.
+    static constexpr int N=1024;
+    std::vector<Moment> moments;   // at a+(b-a)*i/N
+    double depth(const V3& p,double enough=-1e300) const {
+        const double rounding=1e-11*(norm(p)+norm(A)+norm(B)+norm(c)+R);
+        const double step=(instr::abs(w)*norm(cross(n,p-B))+instr::abs(v)*norm(cross(z,c-A)))*(b-a)/N+rounding;
+        const auto s=low_samples<N>([&](int i){return distance(p,moments[size_t(i)]);},step,enough);
+        double best=s.lowest;
+        if(best<enough) return best;
         // refine the lowest local minima
         std::vector<std::pair<double,int>> cand;
-        for(int i=0;i<=N;++i) {
-            bool left=i==0 || f[i]<=f[i-1],right=i==N || f[i]<=f[i+1];
-            if(left && right) cand.push_back({f[i],i});
-        }
+        for(int i=0;i<=N;++i) if(s.f[size_t(i)]<=best+step && s.valley(i)) cand.push_back({s.f[size_t(i)],i});
         std::stable_sort(cand.begin(),cand.end());
-        for(size_t k=0;k<cand.size() && k<4;++k) {
+        for(size_t k=0;k<cand.size() && k<4 && !(cand[k].first>best+step);++k) {
             int i=cand[k].second;
             double l=a+(b-a)*std::max(i-1,0)/N,h=a+(b-a)*std::min(i+1,N)/N;
             for(int it=0;it<60;++it) {
                 double p1=l+(h-l)*.381966011250105,p2=h-(h-l)*.381966011250105;
-                if(distance(p,p1)<distance(p,p2)) h=p2; else l=p1;
+                if(distance(p,at(p1))<distance(p,at(p2))) h=p2; else l=p1;
             }
-            best=std::min(best,distance(p,.5*(l+h)));
+            best=std::min(best,distance(p,at(.5*(l+h))));
         }
         return best;
     }
@@ -127,18 +129,24 @@ struct Valley {
     double wk=0,h=0,lam=0,T0=0,T1=0,ta=0,tb=0,c0=0,c1=0,eps2min=0;
     int j0=0,j1=0;                  // rows of the valley
     std::vector<double> bound;      // row boundaries of the grid
-    std::vector<double> cc,ce;      // Chebyshev series of c(t) and eps(t)^2 on [T0, T1]
-    static double series(const std::vector<double>& c,double x) {
-        double b1=0,b2=0;
-        for(size_t k=c.size();k-->1;) {double b=2*x*b1-b2+c[k];b2=b1;b1=b;}
-        return x*b1-b2+c[0];
-    }
+    std::vector<V2> series;         // Chebyshev coefficients of c(t) and eps(t)^2 on [T0, T1]
     double x(double t) const {return (2*t-(T0+T1))/(T1-T0);}
-    double middle(double t) const {return series(cc,x(t));}
+    // c(t) and eps(t)^2
+    V2 at(double t) const {
+        const double x=this->x(t);
+        double c1=0,c2=0,e1=0,e2=0;
+        for(size_t k=series.size();k-->1;) {
+            const double c=2*x*c1-c2+series[k][0],e=2*x*e1-e2+series[k][1];
+            c2=c1;c1=c;
+            e2=e1;e1=e;
+        }
+        return {x*c1-c2+series[0][0],x*e1-e2+series[0][1]};
+    }
+    double middle(double t) const {return at(t)[0];}
     // atanh(sqrt(y) T)/sqrt(y), analytically continued to y <= 0
     static double F(double y,double T) {
-        if(y>1e-3) {double r=std::sqrt(y);return dmath::atanh(r*T)/r;}
-        if(y<-1e-3) {double r=std::sqrt(-y);return dmath::atan(r*T)/r;}
+        if(y>1e-3) {double r=instr::sqrt(y);return dmath::atanh(r*T)/r;}
+        if(y<-1e-3) {double r=instr::sqrt(-y);return dmath::atan(r*T)/r;}
         double s=0,term=T;
         for(int k=0;k<40;++k) {s+=term/(2*k+1);term*=y*T*T;}
         return s;
@@ -152,12 +160,14 @@ struct Valley {
     // u at parameter w in row j (t inside that row)
     double u(double w,double t,int j) const {
         double s=std::remainder(w-wk,2*PI);
-        if(!(std::abs(s)<2*h)) return w;
-        double bt,mu=0;
+        if(!(instr::abs(s)<2*h)) return w;
+        double bt,mu=0,eps2=0;
         if(j<j0) bt=c0+(wk-c0)*((T0-t)/(T0-ta));
         else if(j>j1) bt=c1+(wk-c1)*((t-T1)/(tb-T1));
         else {
-            bt=middle(t);
+            const V2 c=at(t);
+            bt=c[0];
+            eps2=c[1];
             double th=(t-bound[j])/(bound[j+1]-bound[j]);
             mu=1;
             if(j==j1) mu*=1-power(th);
@@ -165,10 +175,10 @@ struct Valley {
         }
         double D=bt-wk,b=0;
         if(mu>0) {
-            double e=std::sqrt(std::max(series(ce,x(t)),eps2min));
+            double e=instr::sqrt(std::max(eps2,eps2min));
             b=mu*(lam/(e+lam));
         }
-        double G=stretch(std::abs(s),b)/stretch(2*h,b);
+        double G=stretch(instr::abs(s),b)/stretch(2*h,b);
         double v=s>=0?D+(2*h-D)*G:D-(D+2*h)*G;
         return w+(v-s);
     }
@@ -182,9 +192,10 @@ RingTrack read(const Json& tool,const Json& m) {
                ring.R,ring.r,m[3][2].num(),m[4][2].num(),m[1].num()*PI/180,m[2].num()*PI/180};
     if(norm(cross(ring.axis,b.z))>1e-12 || !(b.a<b.b)) refuse("tumble: first axis not parallel to the ring axis");
     if(!(ring.r>0 && ring.r<ring.R)) refuse("tumble: ring without a hole");
-    V3 h=std::abs(b.z[0])<.9?V3{1,0,0}:V3{0,1,0};
+    V3 h=instr::abs(b.z[0])<.9?V3{1,0,0}:V3{0,1,0};
     b.x=unit(h-dot(h,b.z)*b.z);
     b.y=cross(b.z,b.x);
+    for(int i=0;i<=b.N;++i) b.moments.push_back(b.at(b.a+(b.b-b.a)*i/b.N));
     return b;
 }
 
@@ -197,9 +208,9 @@ bool valley_point(const RingTrack& b,double t,double& u,double& eps) {
         double k2=J[0]*J[0]+J[2]*J[2];
         if(!(k2>0)) return false;
         double du=(s.d*J[0]+s.l*J[2])/k2;
-        if(!(std::abs(du)<.05)) return false;
+        if(!(instr::abs(du)<.05)) return false;
         u-=du;
-        if(std::abs(du)<1e-14) {
+        if(instr::abs(du)<1e-14) {
             s=b.orientation(u,t);
             J=b.jacobi(u,t);
             eps=dmath::hypot(s.d,s.l)/dmath::hypot(J[0],J[2]);
@@ -240,7 +251,7 @@ std::shared_ptr<const Valley> make_valley(const RingTrack& b,double u0,double t0
             guess=uu+(guess-uu)*(tn-t)/(r*h);
             t=tn;
             double un=guess;
-            if(!valley_point(b,t,un,e) || !(std::abs(un-guess)<(n>1?.25:5.)*h+1e-9)) refuse("tumble: valley cannot be followed along t");
+            if(!valley_point(b,t,un,e) || !(instr::abs(un-guess)<(n>1?.25:5.)*h+1e-9)) refuse("tumble: valley cannot be followed along t");
             prior=uu;
             uu=un;
             trace.push_back({t,uu});
@@ -276,8 +287,8 @@ std::shared_ptr<const Valley> make_valley(const RingTrack& b,double u0,double t0
         }
         return c;
     };
-    D->cc=coef(fc);
-    D->ce=coef(fe);
+    const auto cc=coef(fc),ce=coef(fe);
+    for(int k=0;k<N;++k) D->series.push_back({cc[size_t(k)],ce[size_t(k)]});
     D->eps2min=.25*emin*emin;
     D->c0=D->middle(D->T0);
     D->c1=D->middle(D->T1);
@@ -292,17 +303,17 @@ std::shared_ptr<const Valley> make_valley(const RingTrack& b,double u0,double t0
         double wk=ustart+k*D->h,m=0;
         for(int i=0;i<=16;++i) {
             double t=D->T0+(D->T1-D->T0)*i/16;
-            m=std::max(m,std::abs(std::remainder(D->middle(t)-wk,2*PI)));
+            m=std::max(m,instr::abs(std::remainder(D->middle(t)-wk,2*PI)));
         }
         if(m<best) {best=m;D->wk=wk;}
     }
     if(!(best<1.5*D->h)) refuse("tumble: valley too oblique for a band of columns");
     // c(t) as the value close to wk (same turn)
     double sh=D->wk+std::remainder(D->c0-D->wk,2*PI)-D->c0;
-    D->cc[0]+=sh;
+    D->series[0][0]+=sh;
     D->c0+=sh;
     D->c1+=sh;
-    if(std::getenv("WKERN_TRIMSPOOR"))
+    if(std::getenv("WKERN_TRIM_TRACE"))
         std::cerr<<"valley: rows "<<D->j0<<" .. "<<D->j1<<", t "<<D->T0<<" .. "<<D->T1<<", middle "<<D->c0<<" .. "<<D->c1
                  <<", eps min "<<emin<<", wk "<<D->wk<<", shift at most "<<best<<"\n";
     return D;
@@ -314,7 +325,7 @@ void ring_patches(std::shared_ptr<const RingTrack> T,int part,Bounding& g) {
     // Singular contact points: d = l = 0 (the center circle slides along itself; Whitney umbrella of the trace of the
     // center circle). Find them on a grid and solve them exactly with Newton.
     const int NOW=8;
-    double fast=std::abs(b.v)+std::abs(b.w);
+    double fast=instr::abs(b.v)+instr::abs(b.w);
     int nt=std::max(1,int(std::ceil((b.b-b.a)*fast/.5)));
     const double ht=(b.b-b.a)/nt;
     double large=0;
@@ -349,7 +360,7 @@ void ring_patches(std::shared_ptr<const RingTrack> T,int part,Bounding& g) {
                 if(dmath::hypot(s.d,s.l)<1e-14*large) {zero=true;break;}
                 auto J=b.jacobi(u,t);
                 double det=J[0]*J[3]-J[1]*J[2];
-                if(!(std::abs(det)>1e-12*large*large)) break;
+                if(!(instr::abs(det)>1e-12*large*large)) break;
                 double du=(J[3]*s.d-J[1]*s.l)/det,dt=(-J[2]*s.d+J[0]*s.l)/det;
                 u-=du;t-=dt;
             }
@@ -362,7 +373,7 @@ void ring_patches(std::shared_ptr<const RingTrack> T,int part,Bounding& g) {
             }
             u=std::remainder(u,2*PI);
             bool known=false;
-            for(auto& q:sing) if(std::abs(std::remainder(q.u-u,2*PI))+std::abs(q.t-t)<1e-9) known=true;
+            for(auto& q:sing) if(instr::abs(std::remainder(q.u-u,2*PI))+instr::abs(q.t-t)<1e-9) known=true;
             if(!known) sing.push_back({u,t});
         }
     }
@@ -393,7 +404,7 @@ void ring_patches(std::shared_ptr<const RingTrack> T,int part,Bounding& g) {
         auto deep=*std::min_element(pits.begin(),pits.end(),[](const Pit& p,const Pit& q){return p.x<q.x;});
         valley=make_valley(b,deep.u,deep.t,2*PI/NOW/16,bound,j_singular==size_t(-1)?-1:int(j_singular),ustart,NOW);
         for(auto& k:pits)
-            if(!(k.t>valley->T0 && k.t<valley->T1 && std::abs(std::remainder(k.u-valley->middle(k.t),2*PI))<.05))
+            if(!(k.t>valley->T0 && k.t<valley->T1 && instr::abs(std::remainder(k.u-valley->middle(k.t),2*PI))<.05))
                 refuse("tumble: more than one valley of almost singular contact");
     }
     auto Uw=[valley](double w,double t,int j){return valley?valley->u(w,t,j):w;};
@@ -451,7 +462,8 @@ void ring_patches(std::shared_ptr<const RingTrack> T,int part,Bounding& g) {
         auto cap=[T,Uw,flank,t,jj](double u,double q) {
             auto s=T->orientation(Uw(u,t,jj),t);
             double psi=flank*PI*q;
-            return T->tube(s,dmath::cos(psi),dmath::sin(psi),t);
+            const auto h=dmath::sincos(psi);
+            return T->tube(s,h.c,h.s,t);
         };
         Field f=[cap,u0,u1](double s,double q){return cap(u0+s*(u1-u0),q);};
         Field around=[cap,u0,u1](double s,double q){return cap(u1+s*(u0-u1),q);};
@@ -460,8 +472,8 @@ void ring_patches(std::shared_ptr<const RingTrack> T,int part,Bounding& g) {
         double m=dmath::hypot(s.d,s.l);
         V3 U=(1/m)*(s.l*s.e-s.d*b.z),V=(1/m)*(s.d*s.e+s.l*b.z);
         double psi=flank*PI*.5;
-        patch(f,T->direction(dmath::cos(psi)*U+dmath::sin(psi)*V,t),
-            (flank<0?"begin u":"eind u")+std::to_string(i),around);
+        patch(f,T->direction(on_circle(psi,U,V),t),
+            (flank<0?"begin u":"end u")+std::to_string(i),around);
     }
 }
 
@@ -471,7 +483,7 @@ double scale(const RingTrack& b) {
         double t=b.a+(b.b-b.a)*j/64;
         auto s=b.orientation(2*PI*i/32,t);
         double psi=2*PI*k/8;
-        V3 q=b.world(s.p+b.r*(dmath::cos(psi)*s.e+dmath::sin(psi)*b.z),t);
+        V3 q=b.world(s.p+b.r*on_circle(psi,s.e,b.z),t);
         for(int a=0;a<3;++a){lo[a]=std::min(lo[a],q[a]);hi[a]=std::max(hi[a],q[a]);}
     }
     return norm(hi-lo);
@@ -488,7 +500,7 @@ void ring_tumble(Shell& s,const Json& tool,const Json& m) {
     ring_patches(T,0,g);
     const double S=g.scale;
     g.choose=[T,S](V3 x,int) {
-        double d=T->depth(x);
+        double d=T->depth(x,-1e-6*S);
         if(d>-1e-9*S) return 1;
         if(d<-1e-6*S) return -1;
         return 0;
@@ -496,33 +508,33 @@ void ring_tumble(Shell& s,const Json& tool,const Json& m) {
     limit(s,g);
 }
 
-// workpiece = ["veeg", ring, motion]; operation union, difference or intersection.
+// workpiece = ["sweep", ring, motion]; operation union, difference or intersection.
 void ring_tumble_operation(Shell& s,const Json& o) {
-    auto G=o.field("gereedschap"),W=o.field("werkstuk"),bw=o.field("beweging"),op=o.field("bewerking");
-    if(!W || W->size()!=3 || !op) refuse("operation of two sweeps requires workpiece [veeg, ring, motion]");
+    auto G=o.field("tool"),W=o.field("workpiece"),bw=o.field("motion"),op=o.field("operation");
+    if(!W || W->size()!=3 || !op) refuse("operation of two sweeps requires workpiece [sweep, ring, motion]");
     auto TG=std::make_shared<const RingTrack>(read(*G,*bw));
     auto TW=std::make_shared<const RingTrack>(read((*W)[1],(*W)[2]));
     std::string kind=op->s;
-    if(kind!="unie" && kind!="verschil" && kind!="doorsnede") refuse("unknown operation of two sweeps: "+kind);
+    if(kind!="union" && kind!="difference" && kind!="intersection") refuse("unknown operation of two sweeps: "+kind);
     Bounding g;
     g.scale=std::max(scale(*TG),scale(*TW));
     g.grid_cell=std::min(g.scale/120,std::min(TG->r,TW->r)/4);
     // part 0: workpiece, part 1: tool
     ring_patches(TW,0,g);
     ring_patches(TG,1,g);
-    if(kind=="verschil") g.times[1]=true;
+    if(kind=="difference") g.times[1]=true;
     const double S=g.scale;
     g.choose=[TG,TW,S,kind](V3 x,int part) {
         auto sign=[S](double d){return d>1e-9*S?1:(d<-1e-6*S?-1:0);};
         // first: does x lie on the boundary of its own sweep
-        double own=(part?TG:TW)->depth(x);
+        double own=(part?TG:TW)->depth(x,-1e-6*S);
         if(own<-1e-6*S) return -1;
         if(!(own>-1e-9*S)) return 0;
-        int other=sign((part?TW:TG)->depth(x));
+        int other=sign((part?TW:TG)->depth(x,-1e-6*S));
         if(other==0) return 0;
         bool inner=other<0;
-        if(kind=="unie") return inner?-1:1;
-        if(kind=="doorsnede") return inner?1:-1;
+        if(kind=="union") return inner?-1:1;
+        if(kind=="intersection") return inner?1:-1;
         // difference workpiece - tool
         if(part==0) return inner?-1:1;
         return inner?1:-1;
@@ -533,7 +545,7 @@ void ring_tumble_operation(Shell& s,const Json& o) {
     // is the minimum over a grid in t with refinement: the deduction covers a missed minimum.
     g.margin=[TG,TW,S,kind](V3 x,int part) {
         const double own=(part?TG:TW)->depth(x),other=(part?TW:TG)->depth(x);
-        const bool outer_away=kind=="doorsnede" || (kind=="verschil" && part==1);
+        const bool outer_away=kind=="intersection" || (kind=="difference" && part==1);
         return std::max(-own,outer_away?other:-other)-2e-3*S;
     };
     limit(s,g);

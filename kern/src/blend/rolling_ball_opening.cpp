@@ -363,7 +363,7 @@ std::optional<Hull> opening(const Hull& r,double radius,std::string& reason) {
     }
     bool three=true;
     for (int g:degree) three=three && g==3;
-    if (environment_set("WKERN_ROND_SPOOR"))
+    if (environment_set("WKERN_ROUND_TRACE"))
         for (int f=0;f<nf;++f) if (K.counts[f]<3) std::fprintf(stderr,"opening: face %d vanishes (touches the shrunk polyhedron in %d vertices)\n",f,K.counts[f]);
     if (same && three) return std::nullopt;
     return build(K,r.faces,radius,true,size,r.deviation,"fillet","radius "+rs,reason);
@@ -399,11 +399,14 @@ std::optional<Hull> half_spaces(const std::vector<Face>& faces,double a,double b
                "offset: the solid shrunk by "+rs+" is flat",reason))
         return std::nullopt;
     // Every face through a vertex of an open face is perpendicular to it and not open itself (exact): then the body ends
-    // on the open face as a prism does, and neither the shift nor the growth of the other faces changes that plane.
+    // on the open face as a prism does, and neither the shift nor the growth of the other faces changes that plane. Without
+    // growth it is enough that none of them leans over it (offset/shrink_convex.cpp).
     for (auto& w:K.angles) for (int f:w.T) if (opened[f]) for (int g:w.T) {
         const P m=K.h[f].n,n=K.h[g].n;
-        if (g!=f && K.counts[g]>=3 && (opened[g] || bdot(bvec(m),bvec(n)).sign()!=0)) {
-            reason="offset: a face next to an open face is not perpendicular to it";
+        if (g==f || K.counts[g]<3) continue;
+        const int lean=bdot(bvec(m),bvec(n)).sign();
+        if (opened[g] || lean>0 || (b>0 && lean<0)) {
+            reason=b>0?"offset: a face next to an open face is not perpendicular to it":"offset: a face next to an open face leans over it";
             return std::nullopt;
         }
     }

@@ -9,6 +9,7 @@
 #include <cstdlib>
 #include <iostream>
 #include <numeric>
+#include "core/instr.h"
 
 namespace wkern::body_sweep {
 namespace {
@@ -26,8 +27,8 @@ int knots_loose(Shell& s,size_t first) {
     const size_t nv=s.faces.size();
     if(nv<=first) return 0;
     std::vector<std::vector<int>> use(s.edges.size());
-    for(size_t f=first;f<nv;++f) for(auto& l:s.faces[f].loops) for(int k:l) use[std::abs(k)-1].push_back(int(f-first));
-    auto head=[&](int id){const auto& e=s.edges[std::abs(id)-1];return id>0?e.b:e.a;};
+    for(size_t f=first;f<nv;++f) for(auto& l:s.faces[f].loops) for(int k:l) use[instr::abs(k)-1].push_back(int(f-first));
+    auto head=[&](int id){const auto& e=s.edges[instr::abs(id)-1];return id>0?e.b:e.a;};
     // corners per node: (arriving edge id, leaving edge id), oriented in the face
     struct Angle {int in,out;};
     std::vector<std::vector<Angle>> angles(s.points.size());
@@ -60,7 +61,7 @@ int knots_loose(Shell& s,size_t first) {
                 if(kinds[i]!=loose[w]) continue;
                 marked.push_back(h[i].in);
                 for(int id:{h[i].in,h[i].out}) {
-                    auto& e=s.edges[std::abs(id)-1];
+                    auto& e=s.edges[instr::abs(id)-1];
                     if(e.a==e.b) continue;
                     if(e.a==int(v)) e.a=created;
                     if(e.b==int(v)) e.b=created;
@@ -83,7 +84,7 @@ int knots_loose(Shell& s,size_t first) {
         if(ordinal[w]<0) ordinal[w]=pieces++;
         s.faces[first+f].part=ordinal[w]==0?base:base+ordinal[w];
     }
-    if(std::getenv("WKERN_TRIMSPOOR")) std::cerr<<"nodes: "<<split_parts<<" non-manifold nodes split, "<<pieces<<" solids\n";
+    if(std::getenv("WKERN_TRIM_TRACE")) std::cerr<<"nodes: "<<split_parts<<" non-manifold nodes split, "<<pieces<<" solids\n";
     return split_parts;
 }
 }

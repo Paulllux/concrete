@@ -18,9 +18,9 @@ if(NOT CMAKE_BUILD_TYPE)
 endif()
 
 # Public name (runner --version, STL header) and file name of the runner.
-set(KERN_NAAM "kern" CACHE STRING "Public name of the kernel")
-set(KERN_BINAIR "kern_brepbench" CACHE STRING "File name of the brep-bench runner")
-option(KERN_PROEVEN "Also build the self-checking test programs (ctest)" OFF)
+set(KERNEL_NAME "kern" CACHE STRING "Public name of the kernel")
+set(KERNEL_BINARY "kern_brepbench" CACHE STRING "File name of the brep-bench runner")
+option(KERNEL_TESTS "Also build the self-checking test programs (ctest)" OFF)
 
 set(KERNEL_DIR ${CMAKE_CURRENT_SOURCE_DIR})
 set(NATIVE ${KERNEL_DIR}/..)
@@ -34,7 +34,7 @@ else()
         add_compile_options(-msse2 -mfpmath=sse)
     endif()
 endif()
-add_compile_definitions(KERNEL_NAME="${KERN_NAAM}")
+add_compile_definitions(KERNEL_NAME="${KERNEL_NAME}")
 
 # Arithmetic layers: exact integers, polynomials and Miller integrals (algebra), surfaces of revolution (torus).
 file(GLOB ALGEBRA_SOURCES CONFIGURE_DEPENDS ${NATIVE}/algebra/src/*.cpp)
@@ -66,7 +66,7 @@ endif()
 
 # The brep-bench runner and the libm helper of proeven/kern/wisproef.py (wkern::dmath over a row of arguments).
 add_executable(brepbench apps/brepbench.cpp)
-set_target_properties(brepbench PROPERTIES OUTPUT_NAME ${KERN_BINAIR})
+set_target_properties(brepbench PROPERTIES OUTPUT_NAME ${KERNEL_BINARY})
 target_link_libraries(brepbench PRIVATE kernel)
 add_executable(libm_row apps/libm_row.cpp)
 set_target_properties(libm_row PROPERTIES OUTPUT_NAME wkern_wisrij)
@@ -79,11 +79,11 @@ target_include_directories(concrete PUBLIC api)
 target_link_libraries(concrete PUBLIC kernel)
 
 # Python module concrete (api/python_*.cpp + api/python/concrete): stable Python C API (abi3), no other
-# dependency. KERN_PYTHON = python.exe whose headers and python3.lib are used (empty: not built).
+# dependency. KERNEL_PYTHON = python.exe whose headers and python3.lib are used (empty: not built).
 # Output: <runtime dir>/python/concrete/ (_concrete.pyd and __init__.py).
-set(KERN_PYTHON "" CACHE FILEPATH "python.exe for the module concrete (empty: not built)")
-if(KERN_PYTHON)
-    execute_process(COMMAND "${KERN_PYTHON}" -I -c
+set(KERNEL_PYTHON "" CACHE FILEPATH "python.exe for the module concrete (empty: not built)")
+if(KERNEL_PYTHON)
+    execute_process(COMMAND "${KERNEL_PYTHON}" -I -c
         "import sysconfig,sys;print(sysconfig.get_paths()['include']);print(sys.base_prefix)"
         OUTPUT_VARIABLE PY_OUT OUTPUT_STRIP_TRAILING_WHITESPACE RESULT_VARIABLE PY_ERROR)
     if(PY_ERROR EQUAL 0)
@@ -117,7 +117,7 @@ endif()
 
 # Test programs (tests/CMakeLists.txt; not part of the public export).
 if(EXISTS ${KERNEL_DIR}/tests/CMakeLists.txt)
-    if(KERN_PROEVEN)
+    if(KERNEL_TESTS)
         enable_testing()
     endif()
     add_subdirectory(tests)

@@ -92,6 +92,9 @@ std::unique_ptr<Expr> difference(std::unique_ptr<Expr> a,std::unique_ptr<Expr> b
 // The part of a below (or above) the height z0; within tolz of it z0 is the only bound height.
 std::unique_ptr<Expr> half_sheet(std::unique_ptr<Expr> a,double z0,bool below,double tolz);
 std::unique_ptr<Expr> draft_sheet(const Layers&,const std::vector<char>& chosen,double k,double z0,int sheet);
+// Tangency by construction after that draft: two neighboring walls that touch in r and get the same draft move by the same
+// distance at every height, so they touch again, all along their line.
+std::vector<rolling_ball::Touch> draft_touch(const Hull& r,const Layers&,const std::vector<char>& chosen,double k,double z0);
 // Chosen walls (per face of the hull) shifted parallel by d, or removed (the neighbors extended).
 std::unique_ptr<Expr> shifted_sheet(const Layers&,const std::vector<char>& chosen,double d,int sheet);
 std::unique_ptr<Expr> without_sheet(const Layers&,const std::vector<char>& chosen,int sheet);

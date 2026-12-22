@@ -1,5 +1,6 @@
 #pragma once
 #include "nurbs/nurbs.h"
+#include <array>
 #include <functional>
 #include <memory>
 #include <optional>
@@ -8,11 +9,11 @@
 
 // Filleting with a rolling ball on a B-rep with analytic surfaces and B-splines.
 //
-//   ["rond", {"lichaam": [operations ...]}],
-//   ["afrond", {"soort": "randen", "lijst": [[low, high], ...]}, radius], ...
-//   ["afrond", {"soort": "punten", "lijst": [[x, y, z], ...]}, radius]   edge through each point
-//   ["afschuin", choice, distance]                                       chamfer at equal distance
-// With "stralen": [r, ...] next to "lijst" every edge gets its own radius. Where three fillets of different radius
+//   ["round", {"solid": [operations ...]}],
+//   ["fillet", {"kind": "edges", "list": [[low, high], ...]}, radius], ...
+//   ["fillet", {"kind": "points", "list": [[x, y, z], ...]}, radius]   edge through each point
+//   ["chamfer", choice, distance]                                       chamfer at equal distance
+// With "radii": [r, ...] next to "list" every edge gets its own radius. Where three fillets of different radius
 // meet, each goes smoothly (C7) over a length 4 |R - r| to the largest radius R of the corner, which closes with a
 // ball R (setback corner piece).
 //
@@ -85,15 +86,27 @@ struct Hull {
     // Two different points lie closer than the distance at which points are otherwise taken as one: they are different by
     // construction (sew with names), and whoever takes this hull apart has to go by point and edge number.
     bool close_points=false;
+    bool hollow=false; // some of the shells are cavities
     void mark_close_points();
     double size() const;
 };
+// The surface with the outward side of a face on it (not a patch, not a lemon).
+nurbs::Analytic analytic(const Surface& d,bool sense);
+// Three points of a plane (point, point plus x, point plus z x x).
+std::array<std::array<double,3>,3> three_points(const nurbs::Analytic& a);
 // Is a the same surface as d (exact, no tolerance): a plane with parallel normal through the point of d, a cylinder
-// with the same radius and axis, a sphere or torus with the same center, axis and radii. A cone, a patch or a lemon
-// does not count (no fact, so the usual exact check).
+// with the same radius and axis, a sphere or torus with the same center, axis and radii, a cone given by the same
+// numbers. A patch or a lemon does not count (no fact, so the usual exact check).
 bool same_surface(const nurbs::Analytic& a,const Surface& d);
-// Do surfaces a and b touch by construction (a fact in r.touch, in either order)?
+// Do the faces on a and b go on into each other smoothly: exactly on their numbers (touch_exactly: plane and cylinder,
+// two pieces of one surface, cylinder and sphere of the same radius with the center on the axis) or by construction (a
+// fact in r.touch, in either order: a rounding touches the faces its ball rolled on, even where that does not come out
+// exact in doubles)?
+bool touch_exactly(const nurbs::Analytic& a,const nurbs::Analytic& b);
 bool touch_through_construction(const Hull& r,const nurbs::Analytic& a,const nurbs::Analytic& b);
+inline bool tangent(const Hull& r,const nurbs::Analytic& a,const nurbs::Analytic& b) {
+    return touch_exactly(a,b) || touch_through_construction(r,a,b);
+}
 // Add the facts of r that u still lacks (after an operation that made u from r).
 void inherit_touch(Hull& u,const Hull& r);
 // A face as loops of curves; filleting builds the new hull from these.
@@ -102,18 +115,27 @@ struct Piece {
     bool sense=true;
     std::vector<nurbs::Loop> loops;
 };
-Hull read_step_text(const std::string& text,bool multiple=false); // STEP text; several: more than one shell allowed
+// STEP text. multiple: more than one shell allowed; voids: cavities too, their faces turned inward (Hull::hollow).
+Hull read_step_text(const std::string& text,bool multiple=false,bool voids=false);
 std::vector<Hull> parts(const Hull&);                     // connected parts
 // The hull of faces given by their boundary curves. If every curve names its ends (Curve::a, b), points and edges are
 // matched by those names (edges between the same two points by Curve::id, or else by their middle); otherwise by distance.
 Hull sew(const std::vector<Piece>&);
+// Vertices with exactly two edges, between the same two faces and running on smoothly, are removed. closed: also in a loop
+// that has no other vertices (one of them stays).
+Hull simplify(const Hull&,double tol,bool closed=false);
 std::vector<Piece> pieces(const Hull&);
 std::vector<Piece> pieces(const Hull&,bool stick); // snap: end poles onto the shared vertices
 // Cut a shared edge that was cut in one face (a vertex of another face lies on it) in the neighbors too.
 void clip_shared(std::vector<Piece>&);
 // An edge chosen by its bounding box (low, high) or, with point, as the edge through low. radius > 0: own radius for
 // this edge (and its tangent chain), otherwise that of the operation.
-struct Choice { P low,high; bool point=false; double radius=0; };
+// setback: own chamfer distances of this edge (chamfer_edges without a distance).
+// The contact of a chamfer on a side face lies in the plane perpendicular to the edge, at the straight distance left or right
+// from it; left is the face to the left of the edge, seen from outside, when the edge is followed in direction along. With
+// degrees > 0 only one of the two is given (the reference face, the other 0): the chamfer makes that angle with it.
+struct Setback { P along; double left=0,right=0,degrees=0; };
+struct Choice { P low,high; bool point=false; double radius=0; std::optional<Setback> setback={}; };
 Hull fillet_edges(const Hull&,const std::vector<Choice>&,double radius);
 // All edges of a convex polyhedron with one radius: the opening (shrinking and growing by r,
 // blend/rolling_ball_opening.cpp). No value if the shape is not a convex polyhedron or if the rolling ball makes the
@@ -124,8 +146,8 @@ std::optional<Hull> opening(const Hull&,double radius,std::string& reason);
 // >= 0, grown by b >= 0 (b = 0: the polyhedron itself): with the same exact decisions as the opening
 // (blend/rolling_ball_opening.cpp). No value, with a reason, if the intersection is empty or flat or has an edge
 // shorter than the rounding error of its vertices. open (per face, or empty): a plane that is neither shifted nor
-// grown. The body ends on it, as if the faces next to it, which must be exactly perpendicular to it, went on beyond
-// it: the part of a cavity below the face it opens in.
+// grown. The body ends on it, as if the faces next to it, which must be exactly perpendicular to it (b = 0: not lean over
+// it), went on beyond it: the part of a cavity below the face it opens in.
 std::optional<Hull> half_spaces(const std::vector<Face>& faces,double a,double b,double size,std::string& reason,
                                 const std::vector<char>& open={});
 // The body r minus the cavity c, where c lies inside r and touches its boundary only in planar faces of its own that lie in
@@ -135,13 +157,20 @@ Hull open_cavity(const Hull& r,const Hull& c);
 // Filleting with a variation: [point, radius] per vertex of the chosen edges (and per kink inside an edge, which is
 // split there); linear along a straight edge, with sections perpendicular to the edge.
 Hull fillet_edges(const Hull&,const std::vector<Choice>&,const std::vector<std::pair<P,double>>& course);
+// The same along one straight edge between two planes, as the envelope of the rolling ball itself: a cone with its apex where
+// the radius is zero. law: two points on the line of the edge with their radii (blend/ball_cone.cpp).
+Hull ball_fillet(const Hull&,const Choice&,const std::array<std::pair<P,double>,2>& law);
 // Chamfering at equal distance from the edge: the chord of the rolling ball (plane, cone or ruled B-spline face). All
 // chosen edges with the same angle between their faces; corners: tangent chain or perpendicular end face.
 Hull chamfer_edges(const Hull&,const std::vector<Choice>&,double distance);
+// Chamfer with own distances per edge: every choice by a point, with its setback. A tangent chain takes over the distances of
+// the chosen edge; two chamfers that meet in a vertex end where their contact curves on the shared face meet; three chamfers
+// close the corner with the plane through those three points.
+Hull chamfer_edges(const Hull&,const std::vector<Choice>&);
 // Milling a chamber in a planar face:
-//   ["kamer", {"o": point, "u": direction, "v": direction, "schets": [vertex, ...], "diepte": d}]
+//   ["chamber", {"o": point, "u": direction, "v": direction, "sketch": [vertex, ...], "depth": d}]
 // vertex: [x, y] (line to the next), [x, y, r] (arc to the next, r > 0 counter-clockwise about u x v, smaller than a
-// semicircle), [x, y, r, "groot"] (the same, larger than a semicircle). u x v is the outward normal of the host face;
+// semicircle), [x, y, r, "large"] (the same, larger than a semicircle). u x v is the outward normal of the host face;
 // the chamber goes in against it over d.
 struct Chamber {
     struct Node { double x=0,y=0,r=0; bool large=false; };
@@ -150,9 +179,9 @@ struct Chamber {
     double depth=0;
 };
 Hull chamber(const Hull&,const Chamber&);
-// Extrusion of a planar sketch (lines, arcs or an ellipse) with draft as a closed shell, tool for ["plus" | "min" |
-// "snij", ["extrusie", {...}]] after the solid (see sweep/sketch_extrude.cpp). After the solid also ["plus" | "min" |
-// "snij", {"lichaam": [operations ...]}] and ["lappen", {...}]: the general boolean operation on the nurbs shell
+// Extrusion of a planar sketch (lines, arcs or an ellipse) with draft as a closed shell, tool for ["add" | "subtract" |
+// "intersect", ["extrusion", {...}]] after the solid (see sweep/sketch_extrude.cpp). After the solid also ["add" | "subtract" |
+// "intersect", {"solid": [operations ...]}] and ["patches", {...}]: the general boolean operation on the nurbs shell
 // (patches::boolean), then a hull again. labels: walls of lines as plane and of arcs without draft as cylinder in STEP
 // (the solid of the route; as a tool still without, so that existing results stay the same).
 nurbs::Solid extrusion(const parameters::W&,bool labels=false);
@@ -162,14 +191,17 @@ nurbs::Solid solid(const Hull&);
 nurbs::Solid solid(const Hull&,const std::vector<std::pair<P,P>>& avoid);
 // Thickening a region of a face along its normal (offset/thicken.cpp): the tool (upper face = offset of the region,
 // side wall = ruled surface along the normal) and in kind the operation ('+' thicken, '-' recess).
-//   ["verdik", {"gebieden": [{"vlak": point, "o": point, "as": direction, "straal": r}, ...], "afstand": d}]
+//   ["thicken", {"regions": [{"face": point, "o": point, "axis": direction, "radius": r}, ...], "distance": d}]
 nurbs::Solid thickening(const Hull&,const parameters::W&,char& kind);
 nurbs::Solid build_route(const parameters::W& ops);
-// Convex hull of two circles: ["rond", {"omhulsel": [circle, circle]}] (sweep/circle_hull.cpp).
+// Convex hull of two circles: ["round", {"convex_hull": [circle, circle]}] (sweep/circle_hull.cpp).
 Hull envelope(const parameters::W& circles);
-// Revolution of a planar sketch about an axis over an angle: ["omwenteling", {...}] (sweep/sketch_revolve.cpp). A
+// Revolution of a planar sketch about an axis over an angle: ["revolution", {...}] (sweep/sketch_revolve.cpp). A
 // torus with negative large radius is the inner part of a spindle torus (a lemon).
 Hull revolution(const parameters::W& w);
+// A solid sewn from faces given by their parameter ranges on surfaces of revolution: ["round", {"faces": [...]}]
+// (boolean/sewn_faces.cpp).
+Hull sewn_faces(const parameters::W& faces);
 // Union of two solids that touch only in coincident planar faces (boolean/glue.cpp).
 Hull glue(const Hull& solid,const Hull& tool);
 
@@ -186,6 +218,17 @@ Curve sub_edge(const Curve&,double t0,double t1);
 bool is_circular_arc(const Curve&); // rational quadratic and on one circle
 Curve extend_begin(const Curve&,P q); // extended along its first cell to the point closest to q
 double closest(const Curve&,P q); // parameter of the closest point
+// Curves from sampled points (blend/rolling_ball_curves.cpp). What the samples are: a point, a line or a circular arc (kind 0, 1,
+// 2; otherwise -1), and that line or arc from a to b, turning by way of mid.
+struct Shape { int kind=-1; P c,n; double R=0; };
+Shape recognize(const std::vector<P>&,double tol);
+Curve make(const Shape&,P a,P b,P mid);
+// The curve f over [0, 1] from p0 to p1 as an exact line, arc or conic, if it is planar: false when it is not. res: the distance of
+// a point from the surfaces it has to lie on; every sample must stay within ok, error is the largest distance measured.
+bool planar_slice(const std::function<P(double)>& f,P p0,P p1,const std::function<double(P)>& res,double tol,double ok,
+                  Curve& out,double& error);
+// The curve f over [0, 1] as a B-spline within tol, or a refusal. breaks (with 0 and 1): where f is continuous only.
+Curve fit_curve(const std::function<P(double)>& f,double tol,P begin,P end,double& error,const std::vector<double>& breaks={});
 
 // Spline interpolation of a vector function over [0,1] of degree p (odd) in the Greville points: few spans,
 // smooth up to derivative p-1, spans doubled until the measured error between the knots is within tol (or nmax).

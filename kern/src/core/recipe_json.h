@@ -1,9 +1,9 @@
 // Parameterized recipes (brep-bench SPEC, "A parameterized case"): the recipe of a case may have a block "parameters"
-// (the public values) and "eisen" (requirements), and numbers as expressions ("=length/2"). The runner substitutes them
+// (the public values) and "requirements" (requirements), and numbers as expressions ("=length/2"). The runner substitutes them
 // from BREP_BENCH_PARAMS (a flat JSON object of numbers) and hands the kernel a plain recipe, which it builds and
-// measures as always. ["als", "=condition", step] drops the step when the condition is 0.
+// measures as always. ["if", "=condition", step] drops the step when the condition is 0.
 //
-// Input goes onto its grid once (substitute), per kind as the recipe declares it in "soorten" (default: a length): a
+// Input goes onto its grid once (substitute), per kind as the recipe declares it in "kinds" (default: a length): a
 // count must be an integer; a length, an angle (degrees) and a ratio are exactly the decimal text given (the shortest
 // text of a double, no further rounding). A coarser grid changes the shape measurably: a length on 1e-6 mm or an angle
 // on 1e-9 degree silently gave sizes wrong at 1e-6. After that the substitution computes exactly (rationally) as long
@@ -40,7 +40,7 @@ struct W {
 // The operations ("ops") of the case with this name, if its first operation belongs to this route.
 inline const W* route_ops(const W& list, const std::string& name, std::string_view route) {
     for (const auto& g : list.a) {
-        const auto* id = g.field("naam");
+        const auto* id = g.field("name");
         const auto* ops = g.field("ops");
         if (!id || id->s != name || !ops || ops->a.empty()) continue;
         const auto& op = ops->a.front().a;
@@ -125,9 +125,10 @@ inline std::string number_text(double x) {
     return std::string(b,r.ptr);
 }
 
-// expressions: + - * / ** ( ) , comparisons, and/or/not, functions, names
-struct Calculator {
-    const std::map<std::string,double>& names;
+// expressions: + - * / ** ( ) , comparisons, and/or/not, functions, names. Meaning says what they stand for: doubles (Plain),
+// exact numbers for a substitution (Exact), the steps of a formula for a curve (exact/formula.h).
+template <class Meaning> struct Expression : Meaning {
+    using V = typename Meaning::V;
     std::string t; std::size_t i = 0;
     void blank() { while (i < t.size() && t[i] == ' ') ++i; }
     bool take(const char* s) {
@@ -140,110 +141,116 @@ struct Calculator {
         }
         return false;
     }
-    double or_() { double x = en(); while (take("or")) { const double y = en(); x = (x != 0 || y != 0); } return x; }
-    double en() { double x = negated(); while (take("and")) { const double y = negated(); x = (x != 0 && y != 0); } return x; }
-    double negated() { if (take("not")) return negated() == 0; return compare(); }
-    double compare() {
-        double x = sum();
+    V or_() { V x = en(); while (take("or")) { const V y = en(); x = this->bool_number(this->truthy(x) || this->truthy(y)); } return x; }
+    V en() { V x = negated(); while (take("and")) { const V y = negated(); x = this->bool_number(this->truthy(x) && this->truthy(y)); } return x; }
+    V negated() { if (take("not")) return this->bool_number(!this->truthy(negated())); return compare(); }
+    V compare() {
+        V x = sum();
         for (;;) {
-            if (take("<=")) x = x <= sum(); else if (take(">=")) x = x >= sum();
-            else if (take("==")) x = x == sum(); else if (take("!=")) x = x != sum();
-            else if (take("<")) x = x < sum(); else if (take(">")) x = x > sum();
+            if (take("<=")) x = this->bool_number(this->compare_g(x,sum()) <= 0); else if (take(">=")) x = this->bool_number(this->compare_g(x,sum()) >= 0);
+            else if (take("==")) x = this->bool_number(this->compare_g(x,sum()) == 0); else if (take("!=")) x = this->bool_number(this->compare_g(x,sum()) != 0);
+            else if (take("<")) x = this->bool_number(this->compare_g(x,sum()) < 0); else if (take(">")) x = this->bool_number(this->compare_g(x,sum()) > 0);
             else return x;
         }
     }
-    double sum() {
-        double x = prod();
-        for (;;) { if (take("+")) x += prod(); else if (take("-")) x -= prod(); else return x; }
+    V sum() {
+        V x = prod();
+        for (;;) { if (take("+")) x = this->plus(x,prod()); else if (take("-")) x = this->min_(x,prod()); else return x; }
     }
-    double prod() {
-        double x = one();
+    V prod() {
+        V x = one();
         for (;;) {
             blank();
             if (t.compare(i,2,"**") == 0) return x;           // power binds tighter, see one()
-            if (take("*")) x *= one(); else if (take("/")) x /= one(); else return x;
+            if (take("*")) x = this->mul(x,one()); else if (take("/")) x = this->part(x,one()); else return x;
         }
     }
-    double one() {
-        if (take("-")) return -one();
+    V one() {
+        if (take("-")) return this->negative(one());
         if (take("+")) return one();
-        double x = atom();
-        if (take("**")) x = dmath::pow(x,one());
+        V x = atom();
+        if (take("**")) x = this->power(x,one());
         return x;
     }
-    double atom() {
+    V atom() {
         blank();
         if (i >= t.size()) throw std::runtime_error("parameters: expression ends too early");
-        if (t[i] == '(') { ++i; const double x = or_(); if (!take(")")) throw std::runtime_error("parameters: missing )"); return x; }
+        if (t[i] == '(') { ++i; const V x = or_(); if (!take(")")) throw std::runtime_error("parameters: missing )"); return x; }
         if (std::isdigit((unsigned char)t[i]) || t[i] == '.') {
             const auto b = i;
             while (i < t.size() && (std::isdigit((unsigned char)t[i]) || t[i] == '.' || t[i] == 'e' || t[i] == 'E' ||
                                    ((t[i] == '-' || t[i] == '+') && (t[i-1] == 'e' || t[i-1] == 'E')))) ++i;
-            return std::stod(t.substr(b,i - b));
+            return this->literal(t.substr(b,i - b));
         }
         const auto b = i;
         while (i < t.size() && (std::isalnum((unsigned char)t[i]) || t[i] == '_')) ++i;
         const auto name = t.substr(b,i - b);
         if (name.empty()) throw std::runtime_error("parameters: unexpected character in expression");
         if (take("(")) {
-            std::vector<double> arg;
+            std::vector<V> arg;
             if (!take(")")) { do arg.push_back(or_()); while (take(",")); if (!take(")")) throw std::runtime_error("parameters: missing )"); }
-            auto one_arg = [&]() { if (arg.size() != 1) throw std::runtime_error("parameters: " + name + " takes one argument"); return arg[0]; };
-            const double gr = 3.14159265358979323846/180;
-            if (name == "sqrt") return std::sqrt(one_arg());
-            if (name == "sin") return dmath::sin(one_arg());
-            if (name == "cos") return dmath::cos(one_arg());
-            if (name == "tan") return dmath::tan(one_arg());
-            if (name == "asin") return dmath::asin(one_arg());
-            if (name == "acos") return dmath::acos(one_arg());
-            if (name == "atan") return dmath::atan(one_arg());
-            if (name == "sind") return dmath::sin(one_arg()*gr);
-            if (name == "cosd") return dmath::cos(one_arg()*gr);
-            if (name == "tand") return dmath::tan(one_arg()*gr);
-            if (name == "degrees") return one_arg()/gr;
-            if (name == "radians") return one_arg()*gr;
-            if (name == "abs") return std::abs(one_arg());
-            if (name == "atan2" && arg.size() == 2) return dmath::atan2(arg[0],arg[1]);
-            if ((name == "min" || name == "max") && !arg.empty()) {
-                double x = arg[0];
-                for (double y : arg) x = name == "min" ? std::min(x,y) : std::max(x,y);
-                return x;
-            }
-            throw std::runtime_error("parameters: unknown function " + name);
+            return this->call(name,arg);
         }
-        if (name == "pi") return 3.14159265358979323846;
-        auto it = names.find(name);
-        if (it == names.end()) throw std::runtime_error("parameters: unknown name " + name);
-        return it->second;
+        return this->named(name);
     }
-    double calc(const std::string& s) {
+    V calc(const std::string& s) {
         t = s; i = 0;
-        const double x = or_();
+        const V x = or_();
         blank();
         if (i != t.size()) throw std::runtime_error("parameters: rest after expression: " + t.substr(i));
         return x;
     }
 };
 
-inline void fill(W& w, Calculator& r) {
-    if (w.kind == '"' && !w.s.empty() && w.s[0] == '=') { w.kind = '#'; w.s = number_text(r.calc(w.s.substr(1))); return; }
-    if (w.kind == '{') { for (auto& [k,v] : w.o) fill(v,r); return; }
-    if (w.kind != '[') return;
-    std::vector<W> created;
-    for (auto& x : w.a) {
-        if (x.kind == '[' && x.a.size() == 3 && x.a[0].kind == '"' && x.a[0].s == "als") {
-            fill(x.a[1],r);
-            if (x.a[1].kind != '#' || std::stod(x.a[1].s) == 0) continue;
-            W step = x.a[2];
-            fill(step,r);
-            created.push_back(std::move(step));
-            continue;
-        }
-        fill(x,r);
-        created.push_back(std::move(x));
+// Doubles.
+struct Plain {
+    const std::map<std::string,double>& names;
+    using V = double;
+    static bool truthy(double x) { return x != 0; }
+    static double bool_number(bool b) { return b; }
+    static int compare_g(double a, double b) {
+        if (std::isnan(a) || std::isnan(b)) throw std::runtime_error("parameters: comparison without a value");
+        return a < b ? -1 : a > b;
     }
-    w.a = std::move(created);
-}
+    static double plus(double a, double b) { return a + b; }
+    static double min_(double a, double b) { return a - b; }
+    static double mul(double a, double b) { return a * b; }
+    static double part(double a, double b) { return a / b; }
+    static double negative(double a) { return -a; }
+    static double power(double a, double b) { return dmath::pow(a,b); }
+    static double literal(const std::string& t) { return std::stod(t); }
+    static double call(const std::string& name, const std::vector<double>& arg) {
+        auto one_arg = [&]() { if (arg.size() != 1) throw std::runtime_error("parameters: " + name + " takes one argument"); return arg[0]; };
+        const double gr = 3.14159265358979323846/180;
+        if (name == "sqrt") return std::sqrt(one_arg());
+        if (name == "sin") return dmath::sin(one_arg());
+        if (name == "cos") return dmath::cos(one_arg());
+        if (name == "tan") return dmath::tan(one_arg());
+        if (name == "asin") return dmath::asin(one_arg());
+        if (name == "acos") return dmath::acos(one_arg());
+        if (name == "atan") return dmath::atan(one_arg());
+        if (name == "sind") return dmath::sin(one_arg()*gr);
+        if (name == "cosd") return dmath::cos(one_arg()*gr);
+        if (name == "tand") return dmath::tan(one_arg()*gr);
+        if (name == "degrees") return one_arg()/gr;
+        if (name == "radians") return one_arg()*gr;
+        if (name == "abs") return std::abs(one_arg());
+        if (name == "atan2" && arg.size() == 2) return dmath::atan2(arg[0],arg[1]);
+        if ((name == "min" || name == "max") && !arg.empty()) {
+            double x = arg[0];
+            for (double y : arg) x = name == "min" ? std::min(x,y) : std::max(x,y);
+            return x;
+        }
+        throw std::runtime_error("parameters: unknown function " + name);
+    }
+    double named(const std::string& name) const {
+        if (name == "pi") return 3.14159265358979323846;
+        auto it = names.find(name);
+        if (it == names.end()) throw std::runtime_error("parameters: unknown name " + name);
+        return it->second;
+    }
+};
+using Calculator = Expression<Plain>;
 
 // ---------------------------------------------------------------- exact substitution (substitute)
 // A number from an expression: exact (a fraction) or only a double.
@@ -268,9 +275,10 @@ inline std::size_t significant_digits(std::string_view t) {
 // itself is the value. A text with more digits is a double written out (IEEE 754: every decimal of 15 digits survives
 // the trip through a double, 17 digits identify every double), so its value is that double, exactly (a dyadic
 // fraction). Relations that hold between the doubles, such as 2 r = w, then hold exactly; between their shortest
-// texts they are off by an ulp. No grid and no tolerance.
-inline algebra::Fraction fraction_from_text(std::string_view t) {
-    if (significant_digits(t) > 15) {
+// texts they are off by an ulp. No grid and no tolerance. from_double: the text is known to be such a written-out double,
+// whatever its number of digits (see substitute).
+inline algebra::Fraction fraction_from_text(std::string_view t, bool from_double = false) {
+    if (from_double || significant_digits(t) > 15) {
         double x = 0;
         const auto begin = t.data() + (t.front() == '+');
         const auto r = std::from_chars(begin,t.data() + t.size(),x);
@@ -338,38 +346,16 @@ inline std::string number_text(const Number& g) {
     return number_text(g.d);
 }
 
-// The same expressions as Calculator, exact where possible.
-struct ExactCalculator {
+// Expressions of numbers, exact where possible.
+struct Exact {
     const std::map<std::string,Number>& names;
-    std::string t; std::size_t i = 0;
+    using V = Number;
     using B = algebra::Fraction;
-    void blank() { while (i < t.size() && t[i] == ' ') ++i; }
-    bool take(const char* s) {
-        blank();
-        const std::size_t n = std::char_traits<char>::length(s);
-        if (t.compare(i,n,s) == 0) {
-            if (std::isalpha((unsigned char)s[0]) && i + n < t.size() && (std::isalnum((unsigned char)t[i+n]) || t[i+n] == '_')) return false;
-            i += n; return true;
-        }
-        return false;
-    }
     static bool truthy(const Number& g) { return g.exact ? g.q.sign() != 0 : g.d != 0; }
     static Number bool_number(bool b) { return exact_number(B(b ? 1 : 0)); }
     static int compare_g(const Number& a, const Number& b) {
         if (a.exact && b.exact) return algebra::compare(a.q,b.q);
         return a.d < b.d ? -1 : a.d > b.d ? 1 : 0;
-    }
-    Number or_() { Number x = en(); while (take("or")) { const Number y = en(); x = bool_number(truthy(x) || truthy(y)); } return x; }
-    Number en() { Number x = negated(); while (take("and")) { const Number y = negated(); x = bool_number(truthy(x) && truthy(y)); } return x; }
-    Number negated() { if (take("not")) return bool_number(!truthy(negated())); return compare(); }
-    Number compare() {
-        Number x = sum();
-        for (;;) {
-            if (take("<=")) x = bool_number(compare_g(x,sum()) <= 0); else if (take(">=")) x = bool_number(compare_g(x,sum()) >= 0);
-            else if (take("==")) x = bool_number(compare_g(x,sum()) == 0); else if (take("!=")) x = bool_number(compare_g(x,sum()) != 0);
-            else if (take("<")) x = bool_number(compare_g(x,sum()) < 0); else if (take(">")) x = bool_number(compare_g(x,sum()) > 0);
-            else return x;
-        }
     }
     static Number plus(const Number& a, const Number& b) { return a.exact && b.exact ? exact_number(a.q + b.q) : raw_number(a.d + b.d); }
     static Number min_(const Number& a, const Number& b) { return a.exact && b.exact ? exact_number(a.q - b.q) : raw_number(a.d - b.d); }
@@ -381,18 +367,7 @@ struct ExactCalculator {
         }
         return raw_number(a.d / b.d);
     }
-    Number sum() {
-        Number x = prod();
-        for (;;) { if (take("+")) x = plus(x,prod()); else if (take("-")) x = min_(x,prod()); else return x; }
-    }
-    Number prod() {
-        Number x = one();
-        for (;;) {
-            blank();
-            if (t.compare(i,2,"**") == 0) return x;
-            if (take("*")) x = mul(x,one()); else if (take("/")) x = part(x,one()); else return x;
-        }
-    }
+    static Number negative(const Number& x) { return x.exact ? exact_number(-x.q) : raw_number(-x.d); }
     static Number power(const Number& x, const Number& y) {
         if (x.exact && y.exact && algebra::compare(y.q.n,algebra::BigInt(1)) == 0 && y.q.t.bits() <= 7) {
             const long long e = static_cast<long long>(y.q.t.approximation());
@@ -402,13 +377,6 @@ struct ExactCalculator {
             return exact_number(e < 0 ? B(1) / r : r);
         }
         return raw_number(dmath::pow(x.d,y.d));
-    }
-    Number one() {
-        if (take("-")) { const Number x = one(); return x.exact ? exact_number(-x.q) : raw_number(-x.d); }
-        if (take("+")) return one();
-        Number x = atom();
-        if (take("**")) x = power(x,one());
-        return x;
     }
     // sind and cosd (degrees) with a rational value: multiples of 30 degrees (sin), 60 degrees (cos) and 90.
     static std::optional<B> sind_exact(const Number& x) {
@@ -426,93 +394,74 @@ struct ExactCalculator {
         if (!x.exact) return std::nullopt;
         return sind_exact(exact_number(B(90) - x.q));
     }
-    Number atom() {
-        blank();
-        if (i >= t.size()) throw std::runtime_error("parameters: expression ends too early");
-        if (t[i] == '(') { ++i; const Number x = or_(); if (!take(")")) throw std::runtime_error("parameters: missing )"); return x; }
-        if (std::isdigit((unsigned char)t[i]) || t[i] == '.') {
-            const auto b = i;
-            while (i < t.size() && (std::isdigit((unsigned char)t[i]) || t[i] == '.' || t[i] == 'e' || t[i] == 'E' ||
-                                   ((t[i] == '-' || t[i] == '+') && (t[i-1] == 'e' || t[i-1] == 'E')))) ++i;
-            return exact_number(fraction_from_text(t.substr(b,i - b)));
+    static Number literal(const std::string& t) { return exact_number(fraction_from_text(t)); }
+    static Number call(const std::string& name, const std::vector<Number>& arg) {
+        auto one_arg = [&]() -> const Number& { if (arg.size() != 1) throw std::runtime_error("parameters: " + name + " takes one argument"); return arg[0]; };
+        const double gr = 3.14159265358979323846/180;
+        if (name == "sind") { if (auto q = sind_exact(one_arg())) return exact_number(*q); return raw_number(dmath::sin(one_arg().d*gr)); }
+        if (name == "cosd") { if (auto q = cosd_exact(one_arg())) return exact_number(*q); return raw_number(dmath::cos(one_arg().d*gr)); }
+        if (name == "tand") {
+            const Number& x = one_arg();
+            if (x.exact) {
+                // multiples of 45 degrees: 0, 1, (90: no value), -1
+                const B k = x.q / B(45);
+                if (algebra::compare(k.n,algebra::BigInt(1)) == 0) {
+                    long long j = static_cast<long long>((k.t % algebra::BigInt(4)).approximation());
+                    if (j < 0) j += 4;
+                    if (j != 2) return exact_number(B(j == 0 ? 0 : j == 1 ? 1 : -1));
+                }
+            }
+            return raw_number(dmath::tan(x.d*gr));
         }
-        const auto b = i;
-        while (i < t.size() && (std::isalnum((unsigned char)t[i]) || t[i] == '_')) ++i;
-        const auto name = t.substr(b,i - b);
-        if (name.empty()) throw std::runtime_error("parameters: unexpected character in expression");
-        if (take("(")) {
-            std::vector<Number> arg;
-            if (!take(")")) { do arg.push_back(or_()); while (take(",")); if (!take(")")) throw std::runtime_error("parameters: missing )"); }
-            auto one_arg = [&]() -> const Number& { if (arg.size() != 1) throw std::runtime_error("parameters: " + name + " takes one argument"); return arg[0]; };
-            const double gr = 3.14159265358979323846/180;
-            if (name == "sind") { if (auto q = sind_exact(one_arg())) return exact_number(*q); return raw_number(dmath::sin(one_arg().d*gr)); }
-            if (name == "cosd") { if (auto q = cosd_exact(one_arg())) return exact_number(*q); return raw_number(dmath::cos(one_arg().d*gr)); }
-            if (name == "tand") {
-                const Number& x = one_arg();
-                if (x.exact) {
-                    // multiples of 45 degrees: 0, 1, (90: no value), -1
-                    const B k = x.q / B(45);
-                    if (algebra::compare(k.n,algebra::BigInt(1)) == 0) {
-                        long long j = static_cast<long long>((k.t % algebra::BigInt(4)).approximation());
-                        if (j < 0) j += 4;
-                        if (j != 2) return exact_number(B(j == 0 ? 0 : j == 1 ? 1 : -1));
-                    }
-                }
-                return raw_number(dmath::tan(x.d*gr));
+        if (name == "sqrt") {
+            const Number& x = one_arg();
+            if (x.exact && x.q.sign() >= 0) {
+                const algebra::BigInt a = x.q.t.root_floor(), c = x.q.n.root_floor();
+                if (algebra::compare(a*a,x.q.t) == 0 && algebra::compare(c*c,x.q.n) == 0) return exact_number(B(a,c));
             }
-            if (name == "sqrt") {
-                const Number& x = one_arg();
-                if (x.exact && x.q.sign() >= 0) {
-                    const algebra::BigInt a = x.q.t.root_floor(), c = x.q.n.root_floor();
-                    if (algebra::compare(a*a,x.q.t) == 0 && algebra::compare(c*c,x.q.n) == 0) return exact_number(B(a,c));
-                }
-                return raw_number(std::sqrt(x.d));
-            }
-            if (name == "abs") { const Number& x = one_arg(); return x.exact ? exact_number(x.q.sign() < 0 ? -x.q : x.q) : raw_number(std::abs(x.d)); }
-            if ((name == "min" || name == "max") && !arg.empty()) {
-                Number x = arg[0];
-                for (const Number& y : arg) {
-                    const int v = compare_g(y,x);
-                    if (name == "min" ? v < 0 : v > 0) x = y;
-                }
-                bool all = true;
-                for (const Number& y : arg) all = all && y.exact;
-                return all ? x : raw_number(x.d);
-            }
-            if (name == "sin") return raw_number(dmath::sin(one_arg().d));
-            if (name == "cos") return raw_number(dmath::cos(one_arg().d));
-            if (name == "tan") return raw_number(dmath::tan(one_arg().d));
-            if (name == "asin") return raw_number(dmath::asin(one_arg().d));
-            if (name == "acos") return raw_number(dmath::acos(one_arg().d));
-            if (name == "atan") return raw_number(dmath::atan(one_arg().d));
-            if (name == "degrees") return raw_number(one_arg().d/gr);
-            if (name == "radians") return raw_number(one_arg().d*gr);
-            if (name == "atan2" && arg.size() == 2) return raw_number(dmath::atan2(arg[0].d,arg[1].d));
-            throw std::runtime_error("parameters: unknown function " + name);
+            return raw_number(std::sqrt(x.d));
         }
+        if (name == "abs") { const Number& x = one_arg(); return x.exact ? exact_number(x.q.sign() < 0 ? -x.q : x.q) : raw_number(std::abs(x.d)); }
+        if ((name == "min" || name == "max") && !arg.empty()) {
+            Number x = arg[0];
+            for (const Number& y : arg) {
+                const int v = compare_g(y,x);
+                if (name == "min" ? v < 0 : v > 0) x = y;
+            }
+            bool all = true;
+            for (const Number& y : arg) all = all && y.exact;
+            return all ? x : raw_number(x.d);
+        }
+        if (name == "sin") return raw_number(dmath::sin(one_arg().d));
+        if (name == "cos") return raw_number(dmath::cos(one_arg().d));
+        if (name == "tan") return raw_number(dmath::tan(one_arg().d));
+        if (name == "asin") return raw_number(dmath::asin(one_arg().d));
+        if (name == "acos") return raw_number(dmath::acos(one_arg().d));
+        if (name == "atan") return raw_number(dmath::atan(one_arg().d));
+        if (name == "degrees") return raw_number(one_arg().d/gr);
+        if (name == "radians") return raw_number(one_arg().d*gr);
+        if (name == "atan2" && arg.size() == 2) return raw_number(dmath::atan2(arg[0].d,arg[1].d));
+        throw std::runtime_error("parameters: unknown function " + name);
+    }
+    Number named(const std::string& name) const {
         if (name == "pi") return raw_number(3.14159265358979323846);
         auto it = names.find(name);
         if (it == names.end()) throw std::runtime_error("parameters: unknown name " + name);
         return it->second;
     }
-    Number calc(const std::string& s) {
-        t = s; i = 0;
-        const Number x = or_();
-        blank();
-        if (i != t.size()) throw std::runtime_error("parameters: rest after expression: " + t.substr(i));
-        return x;
-    }
 };
+using ExactCalculator = Expression<Exact>;
 
-inline void fill(W& w, ExactCalculator& r) {
+// Every "=expression" in w becomes its number; ["if", condition, step] becomes the step, or nothing.
+template <class Meaning> void fill(W& w, Expression<Meaning>& r) {
     if (w.kind == '"' && !w.s.empty() && w.s[0] == '=') { w.kind = '#'; w.s = number_text(r.calc(w.s.substr(1))); return; }
     if (w.kind == '{') { for (auto& [k,v] : w.o) fill(v,r); return; }
     if (w.kind != '[') return;
     std::vector<W> created;
     for (auto& x : w.a) {
-        if (x.kind == '[' && x.a.size() == 3 && x.a[0].kind == '"' && x.a[0].s == "als") {
+        if (x.kind == '[' && x.a.size() == 3 && x.a[0].kind == '"' && x.a[0].s == "if") {
             const W& c = x.a[1];
-            const bool take = c.kind == '"' && !c.s.empty() && c.s[0] == '=' ? ExactCalculator::truthy(r.calc(c.s.substr(1)))
+            const bool take = c.kind == '"' && !c.s.empty() && c.s[0] == '=' ? r.truthy(r.calc(c.s.substr(1)))
                             : c.kind == '#' ? std::stod(c.s) != 0 : true;
             if (!take) continue;
             W step = x.a[2];
@@ -527,13 +476,13 @@ inline void fill(W& w, ExactCalculator& r) {
 }
 
 // A parameter on the grid of its kind (see above).
-inline Number on_grid_of(const std::string& name, const std::string& kind, const std::string& text) {
-    const algebra::Fraction x = fraction_from_text(text);
-    if (kind == "aantal") {
+inline Number on_grid_of(const std::string& name, const std::string& kind, const std::string& text, bool from_double) {
+    const algebra::Fraction x = fraction_from_text(text,from_double);
+    if (kind == "count") {
         if (algebra::compare(x.n,algebra::BigInt(1)) != 0) throw std::runtime_error("parameters: " + name + " is not an integer count");
         return exact_number(x);
     }
-    if (kind == "lengte" || kind == "hoek" || kind == "verhouding") return exact_number(x);
+    if (kind == "length" || kind == "angle" || kind == "ratio") return exact_number(x);
     throw std::runtime_error("parameters: unknown kind " + kind + " for " + name);
 }
 
@@ -544,12 +493,12 @@ std::string substitute(const std::string& bank, const std::string& name, const s
     Reader lz{bank};
     W b = lz.value();
     for (auto& g : b.a) {
-        const W* n = g.field("naam");
+        const W* n = g.field("name");
         if (!n || n->s != name) continue;
         const W* p = g.field("parameters");
         if (!p) return {};
         std::map<std::string,std::string> kinds;
-        if (const W* s = g.field("soorten")) for (auto& [k,v] : s->o) kinds[k] = v.s;
+        if (const W* s = g.field("kinds")) for (auto& [k,v] : s->o) kinds[k] = v.s;
         std::map<std::string,std::string> texts;
         for (auto& [k,v] : p->o) texts[k] = v.s;
         for (auto& [k,v] : kinds) if (!texts.count(k)) throw std::runtime_error("parameters: kind of an unknown parameter " + k);
@@ -563,13 +512,16 @@ std::string substitute(const std::string& bank, const std::string& name, const s
                 texts[k] = v.s;
             }
         }
+        // One source gives all the numbers. If one of them has more than 15 digits, that source writes out doubles, so the
+        // shorter ones are doubles too (half of a 16-digit width can have 15 digits).
+        const bool from_double = std::any_of(texts.begin(),texts.end(),[](auto& t) { return significant_digits(t.second) > 15; });
         std::map<std::string,Number> names;
         for (auto& [k,t] : texts) {
             const auto s = kinds.find(k);
-            names[k] = on_grid_of(k,s == kinds.end() ? "lengte" : s->second,t);
+            names[k] = on_grid_of(k,s == kinds.end() ? "length" : s->second,t,from_double);
         }
-        ExactCalculator r{names};
-        if (const W* requirements = g.field("eisen"))
+        ExactCalculator r{{names}};
+        if (const W* requirements = g.field("requirements"))
             for (auto& e : requirements->a) if (!ExactCalculator::truthy(r.calc(e.a.at(0).s.substr(1)))) error(e.a.at(1).s);
         W copy = g;
         for (auto& [k,v] : copy.o) if (k == "ops") fill(v,r);

@@ -489,7 +489,7 @@ struct Partition {
 
     std::vector<T> close() {
         for (Id d=0;d<k.face.size();++d) divide(d);
-        if (!loose.empty()) throw std::logic_error("open veelvlak");
+        if (!loose.empty()) throw std::logic_error("open polyhedron");
         auto& h=b.half_edges;
         std::vector<bool> visited(h.size());
         std::vector<T> list;

@@ -11,6 +11,7 @@
 #include <memory>
 #include <cstdint>
 #include "core/libm.h"
+#include "core/instr.h"
 
 namespace wkern::body_sweep {
 namespace {
@@ -30,7 +31,7 @@ const Gauss& gauss(int n) {
             double dp=n*(x*p1-p0)/(x*x-1);
             double dx=p1/dp;
             x-=dx;
-            if(std::abs(dx)<1e-16) {
+            if(instr::abs(dx)<1e-16) {
                 p0=1;p1=x;
                 for(int k=2;k<=n;++k) {double p2=((2*k-1)*x*p1-(k-1)*p0)/k;p0=p1;p1=p2;}
                 dp=n*(x*p1-p0)/(x*x-1);
@@ -277,7 +278,7 @@ void uv_mesh(const Face& v,const std::vector<std::vector<Id>>& r,Gauze& g) {
                 (void)m;
                 if(p2<0) refuse("mesh: loop of poles only");
                 int id=v.loops[l][p2];
-                auto& ids=r.at(std::abs(id)-1);
+                auto& ids=r.at(instr::abs(id)-1);
                 Id pole=id>0?ids.front():ids.back();
                 row.push_back({v.uv[l][k](0),Id(kn.size())});
                 kn.push_back({v.uv[l][k](0),pole});
@@ -285,14 +286,14 @@ void uv_mesh(const Face& v,const std::vector<std::vector<Id>>& r,Gauze& g) {
                 continue;
             }
             int id=v.loops[l][place];
-            auto ids=r.at(std::abs(id)-1);
+            auto ids=r.at(instr::abs(id)-1);
             if(id<0) std::reverse(ids.begin(),ids.end());
             int n=int(ids.size())-1;
             for(int j=0;j<n;++j) {
                 V2 q=v.uv[l][k](double(j)/n);
                 row.push_back({q,Id(kn.size())});
                 kn.push_back({q,ids[j]});
-                on_edge.push_back({std::abs(id),-1});
+                on_edge.push_back({instr::abs(id),-1});
                 edge=std::max(edge,norm(g.p[ids[j+1]]-g.p[ids[j]]));
             }
         }
@@ -337,7 +338,7 @@ void uv_mesh(const Face& v,const std::vector<std::vector<Id>>& r,Gauze& g) {
     // halving puts nodes on the edge itself, and those coincide with the boundary samples in the STL ("coincident
     // edges").
     if(v.skew_mesh) {
-        auto fixed=[](double& x) {if(std::abs(x)<1e-12) x=0; else if(std::abs(x-1)<1e-12) x=1;};
+        auto fixed=[](double& x) {if(instr::abs(x)<1e-12) x=0; else if(instr::abs(x-1)<1e-12) x=1;};
         for(auto& k:kn) {fixed(k.q[0]);fixed(k.q[1]);}
         for(auto& l:loops) for(auto& [q,id]:l) {fixed(q[0]);fixed(q[1]);}
     }
@@ -364,8 +365,8 @@ void uv_mesh(const Face& v,const std::vector<std::vector<Id>>& r,Gauze& g) {
             const V3 A0=(1/det)*(M11*R0-M01*R1),A1=(1/det)*(M00*R1-M01*R0);
             const double G00=dot(A0,A0),G01=dot(A0,A1),G11=dot(A1,A1);
             if(G00>0) {
-                const double a=std::sqrt(G00),b=G01/a,c2=G11-b*b;
-                if(c2>0) {La=a;Lb=b;Lc=std::sqrt(c2);}
+                const double a=instr::sqrt(G00),b=G01/a,c2=G11-b*b;
+                if(c2>0) {La=a;Lb=b;Lc=instr::sqrt(c2);}
             }
         }
     }
@@ -412,7 +413,7 @@ void uv_mesh(const Face& v,const std::vector<std::vector<Id>>& r,Gauze& g) {
             for(int i=0;i<3;++i) {const V2 q=kn[i==0?a:i==1?b:c].q;X[i]={La*q[0]+Lb*q[1],Lc*q[1]};}
             for(int i=0;i<3;++i) {
                 const V2 x{X[(i+1)%3][0]-X[i][0],X[(i+1)%3][1]-X[i][1]},y{X[(i+2)%3][0]-X[i][0],X[(i+2)%3][1]-X[i][1]};
-                m=std::min(m,dmath::atan2(std::abs(x[0]*y[1]-x[1]*y[0]),x[0]*y[0]+x[1]*y[1]));
+                m=std::min(m,dmath::atan2(instr::abs(x[0]*y[1]-x[1]*y[0]),x[0]*y[0]+x[1]*y[1]));
             }
         } else {
             V3 X[3]={P(a),P(b),P(c)};
@@ -506,7 +507,7 @@ void uv_mesh(const Face& v,const std::vector<std::vector<Id>>& r,Gauze& g) {
             if(!(h3>PI*150/180)) return false;
             V2 pc=kn[c].q,pa=kn[a].q,pb=kn[b].q;
             V2 xa{pa[0]-pc[0],pa[1]-pc[1]},xb{pb[0]-pc[0],pb[1]-pc[1]};
-            double h2=dmath::atan2(std::abs(xa[0]*xb[1]-xa[1]*xb[0]),xa[0]*xb[0]+xa[1]*xb[1]);
+            double h2=dmath::atan2(instr::abs(xa[0]*xb[1]-xa[1]*xb[0]),xa[0]*xb[0]+xa[1]*xb[1]);
             return h2<.75*h3;
         };
         for(auto& [e,i]:forward) {

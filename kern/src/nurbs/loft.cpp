@@ -66,6 +66,7 @@ void mirror_guide(Solid& b,const Row& xyz) {
 // On every part of the spiral approximate the rotation exp(i*x) around the middle. For |x| <= pi/6 the
 // remainder after degree 11 is bounded by (pi/6)^12/12! < 1e-12. Horner in Bernstein form, followed by the
 // product with the linear change of radius and height.
+} // namespace
 Curve spiral(P a,P z,double angle) {
     using C=std::complex<double>;
     // Unit rotation exp(i*x) with dmath (std::polar uses the platform's cos and sin).
@@ -104,6 +105,7 @@ Curve spiral(P a,P z,double angle) {
     return k;
 }
 
+namespace {
 void rotate_loft(Solid& b,const Row& dims,const Row& axis) {
     require(dims.size()==4 && *std::min_element(dims.begin(),dims.end())>0 && axis.size()==2 &&
         axis[0]>0,"invalid rectangles or height for twisted loft");
@@ -315,21 +317,21 @@ void normal_sweep(Solid& b,const Row& xyz,const Row& size,bool round) {
 
 void guides(Solid& b,const spline11::Command& o) {
     const auto& r=o.sizes;
-    if (o.kind=="normaal") {
-        const bool round=r.count("straal")!=0;
-        require(r.size()==2 && r.count("bezier_xyz") && (round || r.count("vierkant")),
+    if (o.kind=="normal") {
+        const bool round=r.count("radius")!=0;
+        require(r.size()==2 && r.count("bezier_xyz") && (round || r.count("square")),
             "unknown profile or path of normal sweep");
-        normal_sweep(b,r.at("bezier_xyz"),r.at(round?"straal":"vierkant"),round);
+        normal_sweep(b,r.at("bezier_xyz"),r.at(round?"radius":"square"),round);
         return;
     }
     require(o.kind=="loft","unknown operation with guides");
-    if (r.size()==1 && r.count("rechthoek_spiegel_bezier"))
-        mirror_guide(b,r.at("rechthoek_spiegel_bezier"));
-    else if (r.size()==2 && r.count("rechthoek_lineair") && r.count("hoogte_draai"))
-        rotate_loft(b,r.at("rechthoek_lineair"),r.at("hoogte_draai"));
-    else if (r.size()==2 && r.count("omhulsel_vierkant") && (r.count("cirkel") || r.count("achthoek"))) {
-        const bool round=r.count("cirkel")!=0;
-        transition(b,r.at("omhulsel_vierkant"),r.at(round?"cirkel":"achthoek"),round);
+    if (r.size()==1 && r.count("rectangle_mirror_bezier"))
+        mirror_guide(b,r.at("rectangle_mirror_bezier"));
+    else if (r.size()==2 && r.count("rectangle_linear") && r.count("height_twist"))
+        rotate_loft(b,r.at("rectangle_linear"),r.at("height_twist"));
+    else if (r.size()==2 && r.count("hull_square") && (r.count("circle") || r.count("octagon"))) {
+        const bool round=r.count("circle")!=0;
+        transition(b,r.at("hull_square"),r.at(round?"circle":"octagon"),round);
     } else throw Unsupported("unknown combination of loft profiles");
 }
 } // namespace wkern::nurbs

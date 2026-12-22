@@ -63,7 +63,7 @@ bool rectangle(Operation& b,Coord& inner) {
 }
 
 // One common layout of all plane and circle surfaces. Each outer term gets the joint conditions of its leaves.
-// A later snij C limits all previous positive terms to C. For negative terms this follows from (A \ B) ∩ C = (A
+// A later intersect C limits all previous positive terms to C. For negative terms this follows from (A \ B) ∩ C = (A
 // ∩ C) \ B.
 std::optional<BRep> cut_mold(std::vector<Operation>& ops) {
     mold::Model m;

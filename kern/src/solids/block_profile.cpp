@@ -45,7 +45,7 @@ void orders(std::vector<Coord>& row) {
 
 std::vector<Tray> trays(const std::vector<Operation>& ops) {
     if (ops.empty() || ops.front().kind != OpKind::base)
-        throw std::invalid_argument("recipe without basis");
+        throw std::invalid_argument("recipe without base");
     std::vector<Tray> list;
     for (const auto& op : ops) {
         if (op.kind == OpKind::base) list.clear();

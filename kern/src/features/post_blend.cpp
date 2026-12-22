@@ -42,12 +42,12 @@ void paal(const Roll& g,Model& m,Loop& foot){
             return Vec{cx-r*vx,cy-r*vy,o[2]+dz};
         };
         LoopEdge low(a.a),high(a.b),back(b.b);
-        low.kind=high.kind=back.kind="raak";
+        low.kind=high.kind=back.kind="touch";
         low.track=[track](double t){return track(t,1);};
         high.track=[track](double t){return track(t,2);};
         back.track=[track](double t){return track(1-t,2);};
         foot.push_back(low);
-        m.pieces.push_back({"rolrand",{},{},g.r,0,{{low,arc(b.a,b.c),back,arc(a.b,a.c)}},
+        m.pieces.push_back({"roll_edge",{},{},g.r,0,{{low,arc(b.a,b.c),back,arc(a.b,a.c)}},
                              m.part,[track](double t){return track(t,0);}});
         if(straight){
             top.push_back(a.top);
@@ -99,11 +99,11 @@ void substructure(const Roll& g,Model& m,Loop hole){
         end.push_back(arc(b+x,b));
         Loop l{arc(a+x,a),a+y,arc(b+y,b),b+x};
         if(!g.sphere && j==0)
-            m.pieces.push_back({"dakcilinder",a,n,r,0,{l,hole},m.part});
+            m.pieces.push_back({"roof_cylinder",a,n,r,0,{l,hole},m.part});
         else m.cylinder(l,a,n,r);
     }
     m.face(times(begin));
-    if(g.sphere) m.pieces.push_back({"dakbol",g.c,axis(0),g.radius,0,{end,hole},m.part});
+    if(g.sphere) m.pieces.push_back({"roof_sphere",g.c,axis(0),g.radius,0,{end,hole},m.part});
     else m.face(end);
 }
 }

@@ -89,7 +89,7 @@ class View {
 
     void frame(const std::vector<Operation>& ops) {
         if (ops.empty() || ops[0].kind != OpKind::base)
-            throw std::invalid_argument("recipe without basis");
+            throw std::invalid_argument("recipe without base");
         std::vector<Coord> xs,zs;
         Coord xmin = (std::numeric_limits<Coord>::max)(), zmin = xmin;
         Coord xmax = (std::numeric_limits<Coord>::min)(), zmax = xmax;

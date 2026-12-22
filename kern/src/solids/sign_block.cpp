@@ -17,7 +17,7 @@ bool has_avx2() {
 #ifndef _MSC_VER
     // libgcc also checks whether the operating system saves the YMM state.
     __builtin_cpu_init();
-    return __builtin_cpu_supports("avx2") && !std::getenv("WKERN_SCALAIR");
+    return __builtin_cpu_supports("avx2") && !std::getenv("WKERN_SCALAR");
 #else
     int reg[4];
     __cpuid(reg,1);
@@ -26,7 +26,7 @@ bool has_avx2() {
     if (!(reg[1]&(1<<5))) return false;
     char value[8]{};
     std::size_t length=0;
-    return getenv_s(&length,value,sizeof value,"WKERN_SCALAIR")==0 && !length;
+    return getenv_s(&length,value,sizeof value,"WKERN_SCALAR")==0 && !length;
 #endif
 }
 WK_AVX2 unsigned sign_block(const SignBlock& b,const double x[3],double face_bound,double quadric_bound) {

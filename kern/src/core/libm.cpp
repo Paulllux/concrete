@@ -368,6 +368,24 @@ double cos(double x) {
     }
 }
 
+SinCos sincos(double x) {
+    const i32 ix = high(x) & 0x7fffffff;
+    if (ix <= 0x3fe921fb) {
+        if (ix < 0x3e400000) return {x, 1.0};
+        return {k_sin(x, 0.0, 0), k_cos(x, 0.0)};
+    }
+    if (ix >= 0x7ff00000) return {x - x, x - x};
+    double y0, y1;
+    const int n = rest_pio2(x, y0, y1);
+    const double s = k_sin(y0, y1, 1), c = k_cos(y0, y1);
+    switch (n & 3) {
+    case 0: return {s, c};
+    case 1: return {c, -s};
+    case 2: return {-s, -c};
+    default: return {-c, s};
+    }
+}
+
 double tan(double x) {
     const i32 ix = high(x) & 0x7fffffff;
     if (ix <= 0x3fe921fb) return k_tan(x, 0.0, 1);

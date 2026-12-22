@@ -17,13 +17,14 @@
 #include <iostream>
 #include <memory>
 #include "core/libm.h"
+#include "core/instr.h"
 
 namespace wkern::body_sweep {
 namespace {
-bool trace() {static bool s=std::getenv("WKERN_TRIMSPOOR")!=nullptr; return s;}
+bool trace() {static bool s=std::getenv("WKERN_TRIM_TRACE")!=nullptr; return s;}
 
 Curve directed(const Shell& s,int id) {
-    Curve f=s.edges[std::abs(id)-1].f;
+    Curve f=s.edges[instr::abs(id)-1].f;
     if(id>0) return f;
     return [f](double t){return f(1-t);};
 }
@@ -109,7 +110,7 @@ std::function<V2(double)> part(std::function<V2(double)> f,double a,double b) {
 // parts; in a free face the parameter curve is split where its image is closest to Q.
 bool split(Shell& s,int r,double tr,int q) {
     // first check: every use in a face with loops must be a free face
-    for(auto& v:s.faces) for(auto& l:v.loops) for(int k:l) if(std::abs(k)==r+1 && v.uv.empty() && v.f) return false;
+    for(auto& v:s.faces) for(auto& l:v.loops) for(int k:l) if(instr::abs(k)==r+1 && v.uv.empty() && v.f) return false;
     Curve f=s.edges[r].f;
     const int b=s.edges[r].b;
     s.edges[r].f=[f,tr](double t){return f(t*tr);};
@@ -119,7 +120,7 @@ bool split(Shell& s,int r,double tr,int q) {
     const V3 Q=s.points[q];
     for(auto& v:s.faces) for(size_t l=0;l<v.loops.size();++l) {
         bool touch=false;
-        for(int k:v.loops[l]) touch|=std::abs(k)==r+1;
+        for(int k:v.loops[l]) touch|=instr::abs(k)==r+1;
         if(!touch) continue;
         if(v.uv.empty()) {
             std::vector<int> n;
@@ -134,7 +135,7 @@ bool split(Shell& s,int r,double tr,int q) {
         auto row=edges(v,l);
         std::vector<LocalEdge> n;
         for(auto& x:row) {
-            if(std::abs(x.id)!=r+1) {n.push_back(x);continue;}
+            if(instr::abs(x.id)!=r+1) {n.push_back(x);continue;}
             auto uv=x.uv;
             const Field g=v.f;
             Curve image=[g,uv](double t){V2 p=uv(t);return g(p[0],p[1]);};
@@ -152,7 +153,7 @@ bool split(Shell& s,int r,double tr,int q) {
 // the two is short and runs from V back along the other (the long one) to S; Q is the point of the long edge closest
 // to S.
 bool apex(Shell& s,size_t fi,size_t l,size_t k,double scale) {
-    const bool zeg=std::getenv("WKERN_SPITSSPOOR")!=nullptr;
+    const bool zeg=std::getenv("WKERN_TIP_TRACE")!=nullptr;
     auto row=edges(s.faces[fi],l);
     const size_t n=row.size();
     const LocalEdge ra=row[k],rb=row[(k+1)%n];
@@ -295,14 +296,14 @@ bool apex(Shell& s,size_t fi,size_t l,size_t k,double scale) {
     // split: the long edge at Q; the cut Q->S
     s.points.push_back(Q);
     const int iq=int(s.points.size())-1;
-    const int il=std::abs(rl.id)-1;
+    const int il=instr::abs(rl.id)-1;
     const double hl=shortB?1-hq:hq;                     // Q on the long edge in the running direction
     const double tr=rl.id>0?hl:1-hl;
     if(!split(s,il,tr,iq)) {s.points.pop_back();return false;}
     const int created=int(s.edges.size());
     int is;
     {
-        const auto& ek=s.edges[std::abs(rk.id)-1];
+        const auto& ek=s.edges[instr::abs(rk.id)-1];
         is=shortB?(rk.id>0?ek.b:ek.a):(rk.id>0?ek.a:ek.b);
     }
     s.edges.push_back({iq,is,C});

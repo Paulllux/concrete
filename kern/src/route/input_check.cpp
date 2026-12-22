@@ -157,7 +157,7 @@ void check_slits(const BRep& b,const std::vector<Operation>& ops) {
 
 void check_input(const std::vector<Operation>& ops) {
     if (ops.empty() || ops.front().kind != OpKind::base)
-        throw Unsupported("basis ontbreekt");
+        throw Unsupported("base missing");
     for (const auto& b : ops) {
         if (&b != &ops.front() && b.kind == OpKind::base)
             throw Unsupported("second base in the recipe");

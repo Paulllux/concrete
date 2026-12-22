@@ -422,6 +422,20 @@ struct Draft : Expr {
     void height_list(std::vector<double>& out) const override {
         for (auto& l:L.layers) { out.push_back(l.z0); out.push_back(l.z1); }
     }
+    std::vector<rolling_ball::Touch> touch(const Hull& r) const {
+        std::vector<rolling_ball::Touch> out;
+        auto of=[&](int f) { return rolling_ball::analytic(r.faces[std::size_t(f)].d,r.faces[std::size_t(f)].sense); };
+        for (std::size_t j=0;j<fast.size();++j) for (std::size_t m=0;m<fast[j].size();++m) {
+            const auto& face_of=L.layers[j].face[m];
+            for (std::size_t i=0,n=fast[j][m].size();i<n;++i) {
+                const std::size_t v=(i+1)%n;
+                if (fast[j][m][i]!=fast[j][m][v] || face_of[i]<0 || face_of[v]<0 || face_of[i]==face_of[v]) continue;
+                if (rolling_ball::tangent(r,of(face_of[i]),of(face_of[v])))
+                    out.push_back({surface(sheet*SHEET+index[j][m][i]*4),surface(sheet*SHEET+index[j][m][v]*4)});
+            }
+        }
+        return out;
+    }
 };
 }
 
@@ -448,6 +462,9 @@ std::unique_ptr<Expr> half_sheet(std::unique_ptr<Expr> a,double z0,bool below,do
 }
 std::unique_ptr<Expr> draft_sheet(const Layers& L,const std::vector<char>& chosen,double k,double z0,int sheet) {
     return std::make_unique<Draft>(L,chosen,k,z0,sheet);
+}
+std::vector<rolling_ball::Touch> draft_touch(const Hull& r,const Layers& L,const std::vector<char>& chosen,double k,double z0) {
+    return Draft(L,chosen,k,z0,0).touch(r);
 }
 
 namespace {

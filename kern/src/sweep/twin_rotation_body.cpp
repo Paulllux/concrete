@@ -13,6 +13,7 @@
 // shared carrying curve the side gets an extra vertex there, so that shared sides fit exactly. sweep/trim.cpp bounds
 // the cells with the depth min_t distance(M(t)^-1 x) as choice.
 #include "sweep/trim.h"
+#include "sweep/twin_rotation.h"
 #include <algorithm>
 #include <array>
 #include <cstdlib>
@@ -21,32 +22,13 @@
 #include <memory>
 #include <tuple>
 #include "core/libm.h"
+#include "core/instr.h"
 
 namespace wkern::body_sweep {
 namespace {
 using Q = std::array<double,3>;
 
-bool curve_trace() {static bool s=std::getenv("WKERN_KROMSPOOR")!=nullptr; return s;}
-
-V3 roll(V3 x,V3 axis,double h) {
-    double c=dmath::cos(h);
-    return c*x+dmath::sin(h)*cross(axis,x)+((1-c)*dot(x,axis))*axis;
-}
-
-// x = R_B(l t) (A + R_A(k t)(p - A) - B) + B
-struct Two {
-    V3 A,a,B,b;
-    double k=0,l=0;
-    V3 place(V3 p,double t) const {return roll(A+roll(p-A,a,k*t)-B,b,l*t)+B;}
-    V3 back(V3 x,double t) const {return roll(roll(x-B,b,-l*t)+B-A,a,-k*t)+A;}
-    V3 direction(V3 n,double t) const {return roll(roll(n,a,k*t),b,l*t);}
-};
-// Velocity in the frame of the solid at fixed t: k a x (p-A) + l c x (p - A + w).
-struct Speed {
-    V3 A,a,c,w;
-    double k,l;
-    V3 operator()(V3 p) const {return k*cross(a,p-A)+l*cross(c,p-A+w);}
-};
+bool curve_trace() {static bool s=std::getenv("WKERN_CURVE_TRACE")!=nullptr; return s;}
 
 // A solid as the image of a box.
 struct Solid6 {
@@ -67,7 +49,7 @@ struct Thread : Solid6 {
     void touch(const Q& q,V3& x,V3 d[3]) const override {
         const double s=q[0],rho=q[1],sig=q[2];
         const double r=R0+k*s+rho,w=PI/2-rho*T,th=s-sig*w;
-        const double c=dmath::cos(th),sn=dmath::sin(th);
+        const auto [sn,c]=dmath::sincos(th);
         const V3 er=c*e0+sn*e1,et=c*e1-sn*e0;
         x=P+L*(s*X+r*er);
         d[0]=L*(X+k*er+r*et);
@@ -82,10 +64,10 @@ struct Thread : Solid6 {
         double xi=s-th;
         xi-=2*PI*std::floor((xi+PI)/(2*PI));
         const double cs=std::max(lo[0]-s,s-hi[0]);
-        const double cr=(std::abs(rho)-H)/std::sqrt(1+k*k);
+        const double cr=(instr::abs(rho)-H)/instr::sqrt(1+k*k);
         const double sx=xi<0?-1.:1.;
-        const double gn=std::sqrt((sx-T*k)*(sx-T*k)+1/(r*r)+T*T);
-        const double cf=(std::abs(xi)-(PI/2-rho*T))/gn;
+        const double gn=instr::sqrt((sx-T*k)*(sx-T*k)+1/(r*r)+T*T);
+        const double cf=(instr::abs(xi)-(PI/2-rho*T))/gn;
         return L*std::max({cs,cr,cf});
     }
 };
@@ -97,7 +79,7 @@ std::shared_ptr<Thread> read_thread(const Json& t) {
     if(!(norm(t[1][1].v3())>0)) refuse("worm: invalid axis");
     d->X=unit(t[1][1].v3());
     V3 Z{0,0,1};
-    if(std::abs(dot(Z,d->X))>.9) Z={0,1,0};
+    if(instr::abs(dot(Z,d->X))>.9) Z={0,1,0};
     Z=unit(Z-dot(Z,d->X)*d->X);
     d->e0=cross(Z,d->X);
     d->e1=cross(d->X,d->e0);
@@ -110,7 +92,7 @@ std::shared_ptr<Thread> read_thread(const Json& t) {
     d->T=dmath::tan(PI*t[6].num()/180);
     d->lo={t[2][0].num()/L,-d->H,-1};
     d->hi={t[2][1].num()/L,d->H,1};
-    if(!(d->hi[0]>d->lo[0] && d->H>0 && d->T>=0 && PI/2-d->H*d->T>0 && std::abs(t[4].num())<45))
+    if(!(d->hi[0]>d->lo[0] && d->H>0 && d->T>=0 && PI/2-d->H*d->T>0 && instr::abs(t[4].num())<45))
         refuse("worm: invalid sizes");
     // The solid may not touch the axis nor fold over itself.
     for(double s:{d->lo[0],d->hi[0]}) if(!(d->R0+d->k*s-d->H>0)) refuse("worm: thread touches the axis");
@@ -124,15 +106,15 @@ template<class F> double loose1(const F& f,double x,double h,double window,const
     for(int it=0;it<40;++it) {
         if(it%3==0) {
             d=(f(x+h)-f(x-h))/(2*h);
-            if(!(std::abs(d)>0)) refuse(std::string("curved sweep: ")+what+": derivative zero");
+            if(!(instr::abs(d)>0)) refuse(std::string("curved sweep: ")+what+": derivative zero");
         }
         dx=fx/d;
         x-=dx;
-        if(!(std::abs(x-x0)<=window)) refuse(std::string("curved sweep: ")+what+" not found");
+        if(!(instr::abs(x-x0)<=window)) refuse(std::string("curved sweep: ")+what+" not found");
         fx=f(x);
-        if(std::abs(dx)<=1e-15*(1+std::abs(x))) return x;
+        if(instr::abs(dx)<=1e-15*(1+instr::abs(x))) return x;
     }
-    if(std::abs(dx)<=1e-11*(1+std::abs(x))) return x;
+    if(instr::abs(dx)<=1e-11*(1+instr::abs(x))) return x;
     refuse(std::string("curved sweep: ")+what+" does not converge");
 }
 
@@ -189,9 +171,7 @@ struct Curved {
     std::vector<Sheet> bl;
     std::vector<std::vector<Piece>> pieces;   // per sheet
 
-    Speed field(double t) const {
-        return {m.A,m.a,roll(m.b,m.a,-m.k*t),roll(m.A-m.B,m.a,-m.k*t),m.k,m.l};
-    }
+    Speed field(double t) const {return m.speed(t);}
     double a0(int f) const {return L->lo[vl[f].a];}
     double a1(int f) const {return L->hi[vl[f].a];}
     double b0(int f) const {return L->lo[vl[f].b];}
@@ -247,7 +227,7 @@ struct Curved {
         if(!found) {
             // just outside [t0,t1]: extrapolate linearly from the closest end
             const double ga=guess(B,b,t0)-ac,gb=guess(B,b,t1)-ac,sn=(gb-ga)/(t1-t0);
-            if(std::abs(sn)>0) best=std::abs(ga)<std::abs(gb)?t0-ga/sn:t1-gb/sn;
+            if(instr::abs(sn)>0) best=instr::abs(ga)<instr::abs(gb)?t0-ga/sn:t1-gb/sn;
         }
         return loose1([&](double t){return g(B.f,ac,b,field(t));},best,1e-7*(t1-t0),.1*(t1-t0),"passage");
     }
@@ -272,9 +252,9 @@ struct Curved {
                         const double ga=(g(f,az+ha(f),b,V)-g(f,az-ha(f),b,V))/(2*ha(f));
                         const double gt=(g(f,az,b,Vp)-g(f,az,b,Vm))/(2*ht);
                         const double gb=(g(f,az,b+hb(f),V)-g(f,az,b-hb(f),V))/(2*hb(f));
-                        if(!(std::abs(ga)>0)) refuse("curved sweep: characteristic tangent to an isoline");
-                        vt=std::max(vt,std::abs(gt/ga));
-                        vb=std::max(vb,std::abs(gb/ga));
+                        if(!(instr::abs(ga)>0)) refuse("curved sweep: characteristic tangent to an isoline");
+                        vt=std::max(vt,instr::abs(gt/ga));
+                        vb=std::max(vb,instr::abs(gb/ga));
                         ++zeros;
                     }
                     prior=t_now;
@@ -338,7 +318,7 @@ struct Curved {
         }
         // Different sheets stay separate.
         for(size_t i=first;i+1<bl.size();++i) for(size_t k=0;k<bl[i].x.size();++k)
-            if(!(std::abs(bl[i].x[k]-bl[i+1].x[k])>1e-6*(A1-A0))) refuse("curved sweep: two characteristics coincide");
+            if(!(instr::abs(bl[i].x[k]-bl[i+1].x[k])>1e-6*(A1-A0))) refuse("curved sweep: two characteristics coincide");
     }
 
     // Subintervals in b of a sheet, with the kind of lower and upper bound in t.
@@ -396,11 +376,12 @@ struct Depth {
     void make() {
         for(int i=0;i<=N;++i) {
             const double t=t0+(t1-t0)*i/N;
-            const V3 o=m.back({0,0,0},t);
+            const auto back=m.back(t);
+            const V3 o=back({0,0,0});
             std::array<double,12> r{};
             for(int c=0;c<3;++c) {
                 V3 e{0,0,0};e[c]=1;
-                const V3 k=m.back(e,t)-o;
+                const V3 k=back(e)-o;
                 for(int j=0;j<3;++j) r[size_t(3*j+c)]=k[j];
             }
             for(int j=0;j<3;++j) r[size_t(9+j)]=o[j];
@@ -412,19 +393,24 @@ struct Depth {
         V3 y{r[0]*x[0]+r[1]*x[1]+r[2]*x[2]+r[9],r[3]*x[0]+r[4]*x[1]+r[5]*x[2]+r[10],r[6]*x[0]+r[7]*x[1]+r[8]*x[2]+r[11]};
         return L->distance(y);
     }
-    double operator()(V3 x) const {
-        std::vector<double> d(N+1);
-        for(int i=0;i<=N;++i) d[size_t(i)]=op(x,i);
-        double best=*std::min_element(d.begin(),d.end());
+    // Smallest distance over the motion, or a value below `enough` if the depth lies below it. All samples: the
+    // distance of a thread jumps where its phase passes zero, so the bound of sweep/motion_depth.h does not hold.
+    double operator()(V3 x,double enough) const {
+        std::array<double,N+1> d;
+        double best=1e300;
+        for(int i=0;i<=N;++i) {
+            best=std::min(best,d[size_t(i)]=op(x,i));
+            if(best<enough) return best;
+        }
         for(int i=0;i<=N;++i) {
             if(!((i==0 || d[size_t(i)]<=d[size_t(i)-1]) && (i==N || d[size_t(i)]<=d[size_t(i)+1]))) continue;
             if(d[size_t(i)]>best+.05*S()) continue;
             double lo=t0+(t1-t0)*std::max(0,i-1)/N,hi=t0+(t1-t0)*std::min(N,i+1)/N;
             for(int k=0;k<50;++k) {
                 double p=(2*lo+hi)/3,q=(lo+2*hi)/3;
-                if(L->distance(m.back(x,p))<L->distance(m.back(x,q))) hi=q; else lo=p;
+                if(L->distance(m.back(p)(x))<L->distance(m.back(q)(x))) hi=q; else lo=p;
             }
-            best=std::min(best,L->distance(m.back(x,(lo+hi)/2)));
+            best=std::min(best,L->distance(m.back((lo+hi)/2)(x)));
         }
         return best;
     }
@@ -471,7 +457,7 @@ void curved_tumble(Shell& shell,const Json& tool,const Json& bw) {
         for(int it=0;it<=64;++it) for(int i=0;i<=4;++i) for(int j=0;j<=4;++j) for(int c=0;c<=4;++c) {
             if(i%4 && j%4 && c%4) continue;
             Q q{L.lo[0]+(L.hi[0]-L.lo[0])*i/4,L.lo[1]+(L.hi[1]-L.lo[1])*j/4,L.lo[2]+(L.hi[2]-L.lo[2])*c/4};
-            V3 x=W.m.place(L.point(q),t0+(t1-t0)*it/64);
+            V3 x=W.m.at(t0+(t1-t0)*it/64).place(L.point(q));
             for(int a=0;a<3;++a){lo[a]=std::min(lo[a],x[a]);hi[a]=std::max(hi[a],x[a]);}
         }
         W.S=norm(hi-lo);
@@ -513,7 +499,7 @@ void curved_tumble(Shell& shell,const Json& tool,const Json& bw) {
     // ------------------------------------------------------------ cells
     std::vector<GridCell> cells;
     const double tt=t1-t0;
-    auto place=[K](const Q& q,double t){return K->m.place(K->L->point(q),t);};
+    auto place=[K](const Q& q,double t){return K->m.at(t).place(K->L->point(q));};
 
     // Sheets: one cell per piece, b = l + u (r - l), t = lower + v (upper - lower).
     for(size_t ib=0;ib<W.bl.size();++ib) {
@@ -533,7 +519,7 @@ void curved_tumble(Shell& shell,const Json& tool,const Json& bw) {
                 double b;
                 const double t=time(u,v,b);
                 const Sheet& B=K->bl[bi];
-                return K->m.place(K->L->point(K->qv(B.f,K->X(B,b,t),b)),t);
+                return K->m.at(t).place(K->L->point(K->qv(B.f,K->X(B,b,t),b)));
             };
             c.n=[K,bi,time](double u,double v) {
                 double b;
@@ -541,7 +527,7 @@ void curved_tumble(Shell& shell,const Json& tool,const Json& bw) {
                 const Sheet& B=K->bl[bi];
                 V3 x,n;
                 K->normal(B.f,K->qv(B.f,K->X(B,b,t),b),x,n);
-                return K->m.direction(n,t);
+                return K->m.at(t).direction(n);
             };
             const int ib_=int(ib);
             // lower and upper bound: characteristic in the start or end position, or the trace on the end side of the
@@ -549,7 +535,7 @@ void curved_tumble(Shell& shell,const Json& tool,const Json& bw) {
             c.z[0]={s.lo==T0?Key{2,f,ib_,0}:Key{0,f,ib_,W.bl[ib].sense},[st](double w){return st.l+w*(st.r-st.l);},{}};
             c.z[2]={s.hi==T1?Key{2,f,ib_,1}:Key{0,f,ib_,W.bl[ib].z_out},[st](double w){return st.r+w*(st.l-st.r);},{}};
             auto pinch=[&](double b) {
-                return std::abs(W.upper_bound(W.bl[ib],s.hi,b)-W.lower_bound(W.bl[ib],s.lo,b))<1e-9*tt;
+                return instr::abs(W.upper_bound(W.bl[ib],s.hi,b)-W.lower_bound(W.bl[ib],s.lo,b))<1e-9*tt;
             };
             if(s.r==B1) c.z[1]={{0,f,ib_,2},[time](double w){double b;return time(1,w,b);},{}};
             else if(pinch(s.r)) c.z[1].s={-2,0,0,0};
@@ -689,7 +675,7 @@ void curved_tumble(Shell& shell,const Json& tool,const Json& bw) {
                 return a+r*(hi(x)-a);
             };
             auto pt=[xy,overt](double u,double v,double& t) {double x;const double y=xy(u,v,x);t=overt?x:y;return overt?y:x;};
-            c.f=[K,pt,qp](double u,double v){double t;const double p=pt(u,v,t);return K->m.place(K->L->point(qp(p)),t);};
+            c.f=[K,pt,qp](double u,double v){double t;const double p=pt(u,v,t);return K->m.at(t).place(K->L->point(qp(p)));};
             c.n=[K,pt,qp,f1,f2](double u,double v) {
                 double t;
                 const double p=pt(u,v,t);
@@ -699,7 +685,7 @@ void curved_tumble(Shell& shell,const Json& tool,const Json& bw) {
                 K->normal(f1,q,x,n1);
                 K->normal(f2,q,x,n2);
                 const double g1=dot(n1,V(x)),g2=dot(n2,V(x));
-                return K->m.direction(std::abs(g2)*n1+std::abs(g1)*n2,t);
+                return K->m.at(t).direction(instr::abs(g2)*n1+instr::abs(g1)*n2);
             };
             const int er=int(e);
             // key of a bound in y and of a bound in x
@@ -709,7 +695,7 @@ void curved_tumble(Shell& shell,const Json& tool,const Json& bw) {
                 return {3,er,id==-1?0:1,0};
             };
             auto xbound=[&](double x)->Key {
-                if(std::abs(hi(x)-lo(x))<=1e-9*(Y1-Y0)) return {-2,0,0,0};
+                if(instr::abs(hi(x)-lo(x))<=1e-9*(Y1-Y0)) return {-2,0,0,0};
                 if(x==X0) return overt?Key{3,er,0,0}:Key{1,h0,0,0};
                 if(x==X1) return overt?Key{3,er,1,0}:Key{1,h1,0,0};
                 return NO;
@@ -793,8 +779,8 @@ void curved_tumble(Shell& shell,const Json& tool,const Json& bw) {
                 auto lo=bound(o.lo),hi=bound(o.hi);
                 const double bl_=o.l,br_=o.r;
                 auto ab=[lo,hi,bl_,br_](double u,double v,double& b){b=bl_+u*(br_-bl_);const double a=lo(b);return a+v*(hi(b)-a);};
-                c.f=[K,ab,f,tc](double u,double v){double b;const double a=ab(u,v,b);return K->m.place(K->L->point(K->qv(f,a,b)),tc);};
-                c.n=[K,ab,f,tc](double u,double v){double b;const double a=ab(u,v,b);V3 x,n;K->normal(f,K->qv(f,a,b),x,n);return K->m.direction(n,tc);};
+                c.f=[K,ab,f,tc](double u,double v){double b;const double a=ab(u,v,b);return K->m.at(tc).place(K->L->point(K->qv(f,a,b)));};
+                c.n=[K,ab,f,tc](double u,double v){double b;const double a=ab(u,v,b);V3 x,n;K->normal(f,K->qv(f,a,b),x,n);return K->m.at(tc).direction(n);};
                 auto key=[&](int id)->Key {
                     if(id==-1) return {3,side_edge(f,3),cst,0};
                     if(id==-2) return {3,side_edge(f,1),cst,0};
@@ -802,7 +788,7 @@ void curved_tumble(Shell& shell,const Json& tool,const Json& bw) {
                 };
                 c.z[0]={key(o.lo),[bl_,br_](double w){return bl_+w*(br_-bl_);},{}};
                 c.z[2]={key(o.hi),[bl_,br_](double w){return br_+w*(bl_-br_);},{}};
-                auto wide=[&](double b){return std::abs(hi(b)-lo(b))>1e-9*(A1-A0);};
+                auto wide=[&](double b){return instr::abs(hi(b)-lo(b))>1e-9*(A1-A0);};
                 if(o.r==B1) c.z[1]={{3,side_edge(f,2),cst,0},[ab](double w){double b;return ab(1,w,b);},{}};
                 else if(!wide(o.r)) c.z[1].s={-2,0,0,0};
                 if(o.l==B0) c.z[3]={{3,side_edge(f,0),cst,0},[ab](double w){double b;return ab(0,1-w,b);},{}};
@@ -812,7 +798,7 @@ void curved_tumble(Shell& shell,const Json& tool,const Json& bw) {
                     const V3 m0=c.f(.5,.5),n0=unit(c.n(.5,.5));
                     bool vl=true;
                     for(int i=0;i<=4 && vl;++i) for(int j=0;j<=4 && vl;++j)
-                        if(std::abs(dot(c.f(i/4.,j/4.)-m0,n0))>1e-12*S) vl=false;
+                        if(instr::abs(dot(c.f(i/4.,j/4.)-m0,n0))>1e-12*S) vl=false;
                     c.face=vl;
                 }
                 c.name=std::string(cst?"end":"begin")+" face "+std::to_string(f)+" b "+std::to_string(o.l)+".."+std::to_string(o.r);
@@ -866,11 +852,11 @@ void curved_tumble(Shell& shell,const Json& tool,const Json& bw) {
             if(!(plus && min)) {created.push_back(c);continue;}
             // By default the cell leaves the fold in the patch, with the outward normal (Candidate::outer): the
             // bounding closes (end of the edge of regression exact, almost tangent curves seeded). Trial route
-            // WKERN_KROMVOUW=deel: the cell divided along the edge of regression, as in
+            // WKERN_CURVE_FOLD=part: the cell divided along the edge of regression, as in
             // sweep/twin_rotation_polyhedron.cpp; here that leaves an open loop at the end of the edge of regression.
-            const char* vchoice=std::getenv("WKERN_KROMVOUW");
-            const std::string route=vchoice?vchoice:"heel";
-            if(route!="deel") {GridCell e=c;e.fold=true;created.push_back(e);continue;}
+            const char* vchoice=std::getenv("WKERN_CURVE_FOLD");
+            const std::string route=vchoice?vchoice:"whole";
+            if(route!="part") {GridCell e=c;e.fold=true;created.push_back(e);continue;}
             std::vector<double> vk,uk;
             bool trans=false;
             GridCell d=c;
@@ -922,7 +908,7 @@ void curved_tumble(Shell& shell,const Json& tool,const Json& bw) {
         constexpr double h=1e-5;
         V3 n=cross(c.f(.5+h,.5)-c.f(.5-h,.5),c.f(.5,.5+h)-c.f(.5,.5-h));
         const double z=dot(n,c.n(.5,.5));
-        if(!(std::abs(z)>0)) refuse("curved sweep: degenerate cell "+c.name);
+        if(!(instr::abs(z)>0)) refuse("curved sweep: degenerate cell "+c.name);
         if(c.fold) continue;
         if(z<0) {
             auto f=c.f,nn=c.n;
@@ -946,10 +932,10 @@ void curved_tumble(Shell& shell,const Json& tool,const Json& bw) {
     for(auto& [s,l]:angles) std::stable_sort(l.begin(),l.end());
     for(auto& c:cells) for(auto& z:c.z) if(z.s[0]>=0) {
         const double p0=z.par(0),p1=z.par(1);
-        const double scale=std::max(1e-300,std::abs(p1-p0));
+        const double scale=std::max(1e-300,instr::abs(p1-p0));
         for(double p:angles[z.s]) {
             if(!((p-p0)*(p1-p)>0)) continue;
-            if(std::abs(p-p0)<1e-9*scale || std::abs(p-p1)<1e-9*scale) continue;
+            if(instr::abs(p-p0)<1e-9*scale || instr::abs(p-p1)<1e-9*scale) continue;
             z.extra.push_back(halve([&](double x){return (z.par(x)-p)*(p1>p0?1:-1);},0,1));
         }
         std::stable_sort(z.extra.begin(),z.extra.end());
@@ -1002,7 +988,7 @@ void curved_tumble(Shell& shell,const Json& tool,const Json& bw) {
     D->L=W.L;D->m=W.m;D->t0=t0;D->t1=t1;D->scale=S;
     D->make();
     b.choose=[D,S](V3 x,int) {
-        const double d=(*D)(x);
+        const double d=(*D)(x,-1e-6*S);
         if(d>-1e-9*S) return 1;
         if(d<-1e-6*S) return -1;
         return 0;

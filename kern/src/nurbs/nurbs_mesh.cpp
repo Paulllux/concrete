@@ -209,7 +209,7 @@ Mesh triangulate(const Solid& g) {
             try { detail::chart_mesh(chart,flanks); }
             catch (const std::runtime_error& e) {
                 // Trace: which face has an edge that intersects itself or runs the wrong way.
-                if (environment_set("WKERN_ROND_SPOOR")) {
+                if (environment_set("WKERN_ROUND_TRACE")) {
                     Sample lo=mesh.samples[edge.front()],hi=lo;
                     for (Id j:edge) for (int c=0;c<3;++c) { lo[c]=std::min(lo[c],mesh.samples[j][c]); hi[c]=std::max(hi[c],mesh.samples[j][c]); }
                     std::fprintf(stderr,"mesh: %s on a face with %zu loops, %zu edge samples, box (%g,%g,%g)-(%g,%g,%g)\n",e.what(),

@@ -1,4 +1,4 @@
-// Offset of a convex solid (route "rond"): the solid grown by d > 0, the set of all points within d of it (Minkowski
+// Offset of a convex solid (route "round"): the solid grown by d > 0, the set of all points within d of it (Minkowski
 // sum with a ball), as a B-rep with exact surfaces.
 //
 // A solid is convex here if every edge is convex (the two faces make an angle below 180 degrees to the outside) or
@@ -19,7 +19,7 @@
 //
 // A concave edge (offset with cutting and trimming), a partly tangent edge or a B-spline face: refused with the
 // reason.
-#include "offset/offset.h"
+#include "offset/parallel_faces.h"
 #include "core/types.h"
 #include <algorithm>
 #include <cmath>
@@ -38,142 +38,46 @@ using free11::cross;
 using P=free11::P;
 
 P one(P a) { double l=norm(a); require(l>0,"offset: zero direction"); return a/l; }
-using RollingBall_Face=rolling_ball::Face;
 
-struct Sphere {
-    const Hull& r;
-    const double d;
-    double size=1;
-    std::vector<std::array<int,2>> faces_of; // per edge: face that follows it (+), face against it (-)
+bool circle(const Curve& k,P& c,P& n) {
+    if (k.g!=2) return false;
+    P a=k(0),m=k(.5),b=k(1);
+    P u=m-a,w=b-a;
+    if (norm(w)<1e-12*(1+norm(a))) { w=k(.25)-a; u=k(.75)-a; }
+    double uu=dot(u,u),ww=dot(w,w),uw=dot(u,w),det=uu*ww-uw*uw;
+    if (!(std::abs(det)>1e-24*uu*ww)) return false;
+    double al=(ww*uu-uw*ww)/(2*det),be=(uu*ww-uw*uu)/(2*det);
+    c=a+u*al+w*be;
+    double R=norm(a-c);
+    for (int i=1;i<16;++i) if (std::abs(norm(k(i/16.)-c)-R)>1e-9*(1+R)) return false;
+    P x=cross(a-c,m-c);
+    if (!(norm(x)>1e-12*R*R)) x=cross(a-c,k(.25)-c);
+    n=one(x);
+    return true;
+}
+// Circle through three points.
+bool circle3(P a,P b,P q,P& c,P& n,double& R) {
+    P u=b-a,w=q-a;
+    double uu=dot(u,u),ww=dot(w,w),uw=dot(u,w),det=uu*ww-uw*uw;
+    if (!(std::abs(det)>1e-24*uu*ww)) return false;
+    double al=(ww*uu-uw*ww)/(2*det),be=(uu*ww-uw*uu)/(2*det);
+    c=a+u*al+w*be;
+    R=norm(a-c);
+    n=one(cross(u,w));
+    return true;
+}
+struct Sphere : ParallelFaces {
+    using ParallelFaces::ParallelFaces;
     std::vector<char> kind;                    // per edge: 'r' tangent, 'b' convex
     std::vector<std::array<Curve,2>> shifted;
-    double deviation=0;
-
-    Sphere(const Hull& hull,double distance):r(hull),d(distance) {
-        for (auto& p:r.points) size=std::max({size,std::abs(p.x),std::abs(p.y),std::abs(p.z)});
-    }
-
-    // Outward normal of face f in q; the hint chooses the direction on an axis (the apex of a face).
-    P normal(int f,P q,P hint) const {
-        const auto& v=r.faces[f];
-        P n;
-        v.d.foot(q,n,hint);
-        return v.sense?n:n*-1.;
-    }
-    P translate(int f,P q,P hint) const { return q+normal(f,q,hint)*d; }
-
-    static bool circle(const Curve& k,P& c,P& n) {
-        if (k.g!=2) return false;
-        P a=k(0),m=k(.5),b=k(1);
-        P u=m-a,w=b-a;
-        if (norm(w)<1e-12*(1+norm(a))) { w=k(.25)-a; u=k(.75)-a; }
-        double uu=dot(u,u),ww=dot(w,w),uw=dot(u,w),det=uu*ww-uw*uw;
-        if (!(std::abs(det)>1e-24*uu*ww)) return false;
-        double al=(ww*uu-uw*ww)/(2*det),be=(uu*ww-uw*uu)/(2*det);
-        c=a+u*al+w*be;
-        double R=norm(a-c);
-        for (int i=1;i<16;++i) if (std::abs(norm(k(i/16.)-c)-R)>1e-9*(1+R)) return false;
-        P x=cross(a-c,m-c);
-        if (!(norm(x)>1e-12*R*R)) x=cross(a-c,k(.25)-c);
-        n=one(x);
-        return true;
-    }
-    // Circle through three points.
-    static bool circle3(P a,P b,P q,P& c,P& n,double& R) {
-        P u=b-a,w=q-a;
-        double uu=dot(u,u),ww=dot(w,w),uw=dot(u,w),det=uu*ww-uw*uw;
-        if (!(std::abs(det)>1e-24*uu*ww)) return false;
-        double al=(ww*uu-uw*ww)/(2*det),be=(uu*ww-uw*uu)/(2*det);
-        c=a+u*al+w*be;
-        R=norm(a-c);
-        n=one(cross(u,w));
-        return true;
-    }
-
-    // The curve k on face f, shifted: exactly a circle or line if the image is one, otherwise fitted.
-    Curve translate_curve(int f,const Curve& k) {
-        const double eps=1e-6;
-        auto image=[&](double t) {
-            P hint=t<=0?k(eps):t>=1?k(1-eps):k(t);
-            return translate(f,k(t),hint);
-        };
-        const P A=image(0),B=image(1);
-        const double tol=1e-11*size;
-        P c,n;
-        if (circle(k,c,n)) {
-            const bool is_closed=norm(k(0)-k(1))<1e-12*size;
-            P q1=image(is_closed?.25:.5),q2=image(is_closed?.5:.75);
-            P cc,nn; double R;
-            if (circle3(A,q1,q2,cc,nn,R)) {
-                bool good=true;
-                for (int i=1;i<32 && good;++i) {
-                    P q=image(i/32.);
-                    good=std::abs(norm(q-cc)-R)<=tol && std::abs(dot(q-cc,nn))<=tol;
-                }
-                if (good) {
-                    // Counter-clockwise from A to B through the middle image.
-                    P mid=image(.5);
-                    P z=cross(A-cc,mid-cc);
-                    if (is_closed || norm(z)<1e-9*R*R) z=cross(A-cc,image(.25)-cc);
-                    return rolling_ball::arc(cc,one(z),A,is_closed?A:B);
-                }
-            }
-        }
-        if (k.g==1 && k.p.size()==2) {
-            bool good=true;
-            for (int i=1;i<16 && good;++i) {
-                P q=image(i/16.),e=B-A;
-                good=norm(cross(q-A,e))<=tol*norm(e);
-            }
-            if (good) return nurbs::line(A,B);
-        }
-        const double bound=1e-10*size;
-        auto pv=rolling_ball::fit_degree([&](double t) { P p=image(t); return std::vector<double>{p.x,p.y,p.z}; },
-                                  [](const std::vector<double>& a,const std::vector<double>& b) {
-                                      return norm(P{a[0]-b[0],a[1]-b[1],a[2]-b[2]});
-                                  },bound,7,2,512);
-        if (!(pv.error<=bound)) throw Unsupported("offset: shifted edge not approximated within the bound");
-        deviation=std::max(deviation,pv.error);
-        Curve out;
-        out.g=pv.g; out.k=pv.knots;
-        for (auto& v:pv.poles) out.p.push_back({v[0],v[1],v[2]});
-        out.w.assign(out.p.size(),1.);
-        out.p.front()=A; out.p.back()=B;
-        return out;
-    }
-
-    Surface parallel(const RollingBall_Face& v) const;
-
     Hull make();
 };
-
-Surface Sphere::parallel(const RollingBall_Face& v) const {
-    Surface x=v.d;
-    const double s=v.sense?d:-d;
-    switch (x.kind) {
-    case Surface::plane: x.o=x.o+one(x.z)*s; break;
-    case Surface::sphere: case Surface::cylinder: case Surface::torus:
-        x.r+=s;
-        require(x.r>0,"offset: a concave round face vanishes (radius smaller than the distance)");
-        break;
-    case Surface::cone: x.r+=s/dmath::cos(x.angle); break;
-    case Surface::spline: throw Unsupported("offset of a convex solid: B-spline face not supported yet");
-    }
-    return x;
-}
 
 // A corner: face f in loop l at position i, between edge in (ends in the vertex) and edge out.
 struct Angle { int face,loop,place,in,out,point; };
 
 Hull Sphere::make() {
     const int nr=int(r.edges.size());
-    faces_of.assign(nr,{-1,-1});
-    for (int f=0;f<int(r.faces.size());++f) for (auto& l:r.faces[f].loops) for (int id:l) {
-        auto& z=faces_of.at(std::abs(id)-1)[id>0?0:1];
-        require(z<0,"offset: edge used twice in the same direction");
-        z=f;
-    }
-    for (auto& z:faces_of) require(z[0]>=0 && z[1]>=0,"offset: open shell");
     // Kind of every edge from the normals along its interior.
     kind.assign(nr,'r');
     for (int i=0;i<nr;++i) {
@@ -394,6 +298,90 @@ Hull Sphere::make() {
     hull.deviation=std::max(r.deviation,deviation);
     return hull;
 }
+}
+
+ParallelFaces::ParallelFaces(const Hull& hull,double distance):r(hull),d(distance) {
+    for (auto& p:r.points) size=std::max({size,std::abs(p.x),std::abs(p.y),std::abs(p.z)});
+    faces_of.assign(r.edges.size(),{-1,-1});
+    for (int f=0;f<int(r.faces.size());++f) for (auto& l:r.faces[f].loops) for (int id:l) {
+        auto& z=faces_of.at(std::abs(id)-1)[id>0?0:1];
+        require(z<0,"offset: edge used twice in the same direction");
+        z=f;
+    }
+    for (auto& z:faces_of) require(z[0]>=0 && z[1]>=0,"offset: open shell");
+}
+
+P ParallelFaces::normal(int f,P q,P hint) const {
+    const auto& v=r.faces[f];
+    P n;
+    v.d.foot(q,n,hint);
+    return v.sense?n:n*-1.;
+}
+
+ParallelFaces::Curve ParallelFaces::translate_curve(int f,const Curve& k) {
+    const double eps=1e-6;
+    auto image=[&](double t) {
+        P hint=t<=0?k(eps):t>=1?k(1-eps):k(t);
+        return translate(f,k(t),hint);
+    };
+    const P A=image(0),B=image(1);
+    const double tol=1e-11*size;
+    P c,n;
+    if (circle(k,c,n)) {
+        const bool is_closed=norm(k(0)-k(1))<1e-12*size;
+        P q1=image(is_closed?.25:.5),q2=image(is_closed?.5:.75);
+        P cc,nn; double R;
+        if (circle3(A,q1,q2,cc,nn,R)) {
+            bool good=true;
+            for (int i=1;i<32 && good;++i) {
+                P q=image(i/32.);
+                good=std::abs(norm(q-cc)-R)<=tol && std::abs(dot(q-cc,nn))<=tol;
+            }
+            if (good) {
+                // Counter-clockwise from A to B through the middle image.
+                P mid=image(.5);
+                P z=cross(A-cc,mid-cc);
+                if (is_closed || norm(z)<1e-9*R*R) z=cross(A-cc,image(.25)-cc);
+                return rolling_ball::arc(cc,one(z),A,is_closed?A:B);
+            }
+        }
+    }
+    if (k.g==1 && k.p.size()==2) {
+        bool good=true;
+        for (int i=1;i<16 && good;++i) {
+            P q=image(i/16.),e=B-A;
+            good=norm(cross(q-A,e))<=tol*norm(e);
+        }
+        if (good) return nurbs::line(A,B);
+    }
+    const double bound=1e-10*size;
+    auto pv=rolling_ball::fit_degree([&](double t) { P p=image(t); return std::vector<double>{p.x,p.y,p.z}; },
+                              [](const std::vector<double>& a,const std::vector<double>& b) {
+                                  return norm(P{a[0]-b[0],a[1]-b[1],a[2]-b[2]});
+                              },bound,7,2,512);
+    if (!(pv.error<=bound)) throw Unsupported("offset: shifted edge not approximated within the bound");
+    deviation=std::max(deviation,pv.error);
+    Curve out;
+    out.g=pv.g; out.k=pv.knots;
+    for (auto& v:pv.poles) out.p.push_back({v[0],v[1],v[2]});
+    out.w.assign(out.p.size(),1.);
+    out.p.front()=A; out.p.back()=B;
+    return out;
+}
+
+Surface ParallelFaces::parallel(const rolling_ball::Face& v) const {
+    Surface x=v.d;
+    const double s=v.sense?d:-d;
+    switch (x.kind) {
+    case Surface::plane: x.o=x.o+one(x.z)*s; break;
+    case Surface::sphere: case Surface::cylinder: case Surface::torus:
+        x.r+=s;
+        require(x.r>0,"offset: a concave round face vanishes (radius smaller than the distance)");
+        break;
+    case Surface::cone: x.r+=s/dmath::cos(x.angle); break;
+    case Surface::spline: throw Unsupported("offset of a convex solid: B-spline face not supported yet");
+    }
+    return x;
 }
 
 Hull convex_offset(const Hull& r,double d) {

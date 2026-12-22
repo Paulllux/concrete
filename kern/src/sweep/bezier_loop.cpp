@@ -2,9 +2,11 @@
 // at every height. Limit every normal first to the first place where another path position comes equally close. That
 // also trims the folds of the inner parallel curve on the fillet.
 #include "sweep/sweep_body.h"
+#include "core/memo.h"
 #include <algorithm>
 #include <cmath>
 #include "core/libm.h"
+#include "core/instr.h"
 
 namespace wkern::body_sweep {
 namespace {
@@ -35,7 +37,7 @@ struct LoopArc {
         double d=norm(off(t));
         return (1-r*2*H*(A+3*B*t*t)/(d*d*d))*off(t);
     }
-    double crossing() const {return std::sqrt(A/B);}
+    double crossing() const {return instr::sqrt(A/B);}
     double as_contact(double t) const {return (A-B*t*t)*norm(off(t))/(2*H);}
 
     // The signed distance along N(t) to the center of a circle through C(t) and C(v), tangent at t. Divide numerator
@@ -51,7 +53,7 @@ struct LoopArc {
             +B*(H*H-A*B)*t*v+A*(H*H-2*A*B);
     }
     // For AB < H² < 2AB there is exactly one non-negative solution up to the triple junction is_double(t,0)=0.
-    double bound() const {return std::sqrt((2*A*B-H*H)/(2*B*B));}
+    double bound() const {return instr::sqrt((2*A*B-H*H)/(2*B*B));}
     double other(double t) const {
         return root(0,1,[&](double v){return is_double(t,v);});
     }
@@ -59,15 +61,15 @@ struct LoopArc {
     // be closer.
     void validation(double t,double r) const {
         auto check=[&](double v){
-            if (norm(op(t,r)-path(v))<std::abs(r)-1e-9) refuse("extra contact on the loop path");
+            if (norm(op(t,r)-path(v))<instr::abs(r)-1e-9) refuse("extra contact on the loop path");
         };
         check(-t);
         std::vector<double> k{-1,1};
         double a=9*B*B*B*t,b=6*B*B*B*t*t+4*A*B*B,c=B*t*(3*B*B*t*t+H*H-A*B);
         double d=b*b-4*a*c;
         if (d>=0 && a!=0) for (double z:{-1.,1.}) {
-            double q=(-b+z*std::sqrt(d))/(2*a);
-            if (std::abs(q)<1) k.push_back(q);
+            double q=(-b+z*instr::sqrt(d))/(2*a);
+            if (instr::abs(q)<1) k.push_back(q);
         }
         std::stable_sort(k.begin(),k.end());
         auto f=[&](double v){return is_double(t,v);};
@@ -84,7 +86,7 @@ struct LoopArc {
         for (int i=0;i<24;++i) {
             V3 error=op(v,-r)-op(u,r),p=touch(u,r),q=touch(v,-r);
             double det=cross(p,q)[2];
-            if (std::abs(det)<1e-10) refuse("tangent branches of the outer contour");
+            if (instr::abs(det)<1e-10) refuse("tangent branches of the outer contour");
             u+=cross(error,q)[2]/det;
             v+=cross(error,p)[2]/det;
             if (norm(error)<1e-12) break;
@@ -101,8 +103,8 @@ LoopArc read_loop(const Json& j) {
     V3 p=j[0].v3(),q=j[1].v3(),r=j[2].v3(),s=j[3].v3();
     V3 o=.5*(p+s),x=unit(s-p),y=cross(Z,x);
     double b=dot(s-p+3*(q-r),x)/8,a=b-.5*norm(s-p),h=.75*dot(q-o,y);
-    if (!(norm(.5*(q+r)-o-(4*h/3)*y)<1e-10 && std::abs(dot(q-r,y))<1e-10 &&
-        std::abs(q[2]-r[2])<1e-10 && std::abs(x[2])<1e-12 && a>0 && b>a && h>0 &&
+    if (!(norm(.5*(q+r)-o-(4*h/3)*y)<1e-10 && instr::abs(dot(q-r,y))<1e-10 &&
+        instr::abs(q[2]-r[2])<1e-10 && instr::abs(x[2])<1e-12 && a>0 && b>a && h>0 &&
         h*h>a*b && h*h<2*a*b))
         refuse("loop path requires a mirror-symmetric cubic with two separate curvature maxima");
     return {o,x,y,a,b,h};
@@ -163,11 +165,11 @@ struct MillLoop {
 } // namespace
 
 void loop_path(Shell& s,const Json& o) {
-    auto w=o.field("werkstuk");
-    auto& j=*o.field("gereedschap");
-    auto& m=*o.field("beweging");
-    if (!w || !is_kind(*w,"doos") || w->size()!=3 || !is_kind(j,"cilinder_met_voetronding")
-        || !is_kind(m,"bezier_raaklijn")) refuse("self-crossing requires a rounded cylinder and a box");
+    auto w=o.field("workpiece");
+    auto& j=*o.field("tool");
+    auto& m=*o.field("motion");
+    if (!w || !is_kind(*w,"cuboid") || w->size()!=3 || !is_kind(j,"cylinder_with_root_fillet")
+        || !is_kind(m,"bezier_tangent")) refuse("self-crossing requires a rounded cylinder and a box");
     auto b=read_box(*w);
     auto l=read_loop(m[1]);
     V3 p=j[1].v3(),q=j[2].v3();
@@ -192,15 +194,13 @@ void loop_path(Shell& s,const Json& o) {
         }
     }
     auto island=MillLoop{l,R,r,z}.island(s);
-    auto cache=std::make_shared<std::map<double,V3>>();
+    auto ends=std::make_shared<Memo<double,V3>>();
     Loop top,floor;
     for (double sense:{1.,-1.}) {
         Loop cap,face;
         for (int k=0;k<4;++k) {
             auto edge=[=](double u,double d) {
-                auto i=cache->try_emplace(d,V3{});
-                if (i.second) i.first->second=l.swap_ends(d);
-                auto c=i.first->second;
+                const V3 c=(*ends)(d,[&]{return l.swap_ends(d);});
                 if (k==0) return l.op(sense*(c[0]+u*(1-c[0])),-d);
                 if (k==1) return l.path(sense)+d*(sense*dmath::sin(PI*u)*unit(l.off(sense))-dmath::cos(PI*u)*l.normal(sense));
                 if (k==2) return l.op(sense*(1-u*(1-c[1])),d);

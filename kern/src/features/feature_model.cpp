@@ -109,15 +109,15 @@ void Model::cylinder(Loop l,P c,P n,R r){pieces.push_back({"cylinder",c,n,r,0,{s
 void Model::cone(Loop l,P c,P n,R r,R angle){pieces.push_back({"cone",c,n,r,angle,{std::move(l)},part});}
 void Model::torus(Loop l,P c,P n,R large,R small){pieces.push_back({"torus",c,n,large,small,{std::move(l)},part});}
 void Model::sphere(Loop l,P c,R r){pieces.push_back({"sphere",c,{},r,0,{std::move(l)},part});}
-void Model::roll(Loop l,P c,P n,R r,R d){pieces.push_back({"rol",c,n,r,d,{std::move(l)},part});}
+void Model::roll(Loop l,P c,P n,R r,R d){pieces.push_back({"roll",c,n,r,d,{std::move(l)},part});}
 
 std::optional<Model> build_operation(const Ops& ops){
     if(ops.empty()) return {};
     const auto& shape=ops.front().shape;
-    for(auto& o:ops) if(o.kind=="verwijder" || o.kind=="verplaats" || o.kind=="verschuif"){
+    for(auto& o:ops) if(o.kind=="delete_faces" || o.kind=="move_faces" || o.kind=="offset_faces"){
         if(&o!=&ops.back() || ops.size()<2 || o.points.empty())
             throw Unsupported("one closing face operation with a face choice expected");
-        for(auto& g:ops) if(g.rotate || g.kind=="doorsnede")
+        for(auto& g:ops) if(g.rotate || g.kind=="intersection")
             throw Unsupported("face operation on a rotated or composite operand");
         for(auto building_block:{edit_profile9,edit_box9,edit_bore9,edit_axis9}){
             Model m;
@@ -127,9 +127,9 @@ std::optional<Model> build_operation(const Ops& ops){
     }
     // A revolution this model does not handle goes to another route.
     if(shape!="box" && shape.compare(0,6,"prism_")!=0 &&
-       !(shape=="cyl" && ops.size()>1 && (ops[1].shape=="box" || ops.back().kind=="afrond")) &&
+       !(shape=="cyl" && ops.size()>1 && (ops[1].shape=="box" || ops.back().kind=="fillet")) &&
        !(shape=="torus" && ops.front().end-ops.front().begin==180)) return {};
-    for(auto& o:ops) if(o.kind=="doorsnede")
+    for(auto& o:ops) if(o.kind=="intersection")
         throw Unsupported("composite min or plus operand in operation");
     for(auto building_block:{box9,course9,prism9,angle9,bore9,slant9,half9,roll9}){
         Model m;

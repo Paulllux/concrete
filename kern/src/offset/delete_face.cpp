@@ -11,12 +11,13 @@
 //   - the solid is connected and nothing but the neighbor itself lies in the mouth (no vertex in the mouth, no edge
 //     that crosses the face of the mouth inside the mouth);
 //   - after the removal the hull closes: every edge exactly twice, in opposite senses.
-// If that fails, the 2.5D operation (noffset::remove_faces: extend the neighbors and cut again).
+// If that fails, the 2.5D operation (noffset::remove_faces: extend the neighbors and cut again), and then closing the
+// opening on the one surface that lies around it, over the seams between its faces (offset/openings.h).
 #include "offset/offset.h"
+#include "offset/openings.h"
 #include "core/types.h"
 #include <algorithm>
 #include <cmath>
-#include <map>
 #include <string>
 #include "core/libm.h"
 
@@ -96,6 +97,34 @@ bool inner_loop(const std::vector<P>& loop,P n,P q) {
 }
 }
 
+Hull close_openings(const Hull& r,const std::vector<char>& chosen,const std::vector<rolling_ball::Face>& closing) {
+    std::vector<rolling_ball::Face> faces;
+    for (std::size_t f=0;f<r.faces.size();++f) if (!chosen[f]) faces.push_back(r.faces[f]);
+    std::vector<char> added(faces.size(),0);
+    faces.insert(faces.end(),closing.begin(),closing.end());
+    added.resize(faces.size(),1);
+    const Hull closed=hull_of(r,std::move(faces),"the hull does not close");
+    require(rolling_ball::parts(closed).size()==1,"the solid falls apart without the chosen faces");
+    // Nothing left but one torus: the kernel writes that as one face with two seams.
+    const auto& d=closing.front().d;
+    const double tol=1e-9*std::max(1.,r.size());
+    if (d.kind==Surface::torus && std::all_of(closed.faces.begin(),closed.faces.end(),[&](auto& v) { return same_carrier(v.d,d,tol); })) {
+        Hull u;
+        u.deviation=r.deviation;
+        const P p=d.o+d.x*(d.R+d.r);
+        u.points={p};
+        u.edges={{0,0,rolling_ball::arc(d.o,d.z,p,p)},{0,0,rolling_ball::arc(d.o+d.x*d.R,cross(d.x,d.z),p,p)}};
+        const bool out=closing.front().sense;
+        u.faces={{d,out,{out?std::vector<int>{1,2,-1,-2}:std::vector<int>{2,1,-2,-1}}}};
+        return u;
+    }
+    std::vector<int> number;
+    const Hull one=joined(closed,Join::all,number,added);
+    Hull u=hull_of(one,one.faces,"join faces: the hull does not close");
+    try { rolling_ball::solid(u).check(); return u; }
+    catch (const Unsupported&) { return closed; }
+}
+
 Hull remove_general(const Hull& r,const std::vector<P>& points) {
     const auto chosen=choose_faces(r,points,"delete faces");
     const std::size_t n=r.faces.size();
@@ -138,10 +167,18 @@ Hull remove_general(const Hull& r,const std::vector<P>& points) {
     }
     if (reason.empty() && mouths.empty()) reason="delete faces: the chosen faces touch no free face";
     if (reason.empty() && rolling_ball::parts(r).size()!=1) reason="delete faces: the solid consists of separate parts";
-    // Nothing else in a mouth: no vertex of a free face inside it, and no free edge that crosses the plane of
-    // the mouth inside the mouth (only a planar mouth; a curved mouth is already refused above except on
-    // cylinder and cone, where the same test on the chords does not hold and we refuse if a free edge comes
-    // near the mouth).
+    // Nothing else in a mouth. A planar mouth: no vertex of a free face inside it, and no free edge that crosses its plane
+    // inside it. A mouth in a cylinder or cone: the part of the surface that closes it stays clear of every free face.
+    if (reason.empty()) {
+        std::vector<rolling_ball::Face> curved;
+        for (auto& m:mouths) if (r.faces[m.face].d.kind!=Surface::plane) {
+            std::vector<int> back(m.loop.rbegin(),m.loop.rend());
+            for (int& id:back) id=-id;
+            curved.push_back({r.faces[m.face].d,r.faces[m.face].sense,{back}});
+        }
+        try { require_clear(r,chosen,curved); }
+        catch (const Unsupported& e) { reason=e.what(); }
+    }
     if (reason.empty()) {
         const double size=std::max(1.,r.size()),tol=1e-9*size;
         std::vector<char> in_mouth(r.edges.size(),0),freeform(r.edges.size(),0);
@@ -189,48 +226,16 @@ Hull remove_general(const Hull& r,const std::vector<P>& points) {
             }
         }
     }
-    if (!reason.empty()) {
-        // Extend the neighbors and cut again: the 2.5D operation, otherwise the first reason.
-        try { return remove_faces(r,points); }
-        catch (const Unsupported& e) { throw Unsupported(reason+"; 2,5D: "+e.what()); }
+    if (reason.empty()) return hull_of(r,std::move(over),"delete faces: the hull does not close after leaving out the mouths");
+    // Otherwise extend the neighbors and cut again (the 2.5D operation), or close the opening on the surface around it.
+    try { return remove_faces(r,points); }
+    catch (const Unsupported& e) { reason+=std::string("; 2,5D: ")+e.what(); }
+    try {
+        require(rolling_ball::parts(r).size()==1,"the solid consists of separate parts");
+        const auto closing=closing_faces(r,chosen);
+        require_clear(r,chosen,closing);
+        return close_openings(r,chosen,closing);
     }
-    // The new hull: only the edges and points of the remaining loops, renumbered.
-    Hull u;
-    u.deviation=r.deviation;
-    u.parts=r.parts;
-    std::map<int,int> edge_new,point_new;
-    auto point=[&](int i) {
-        auto it=point_new.find(i);
-        if (it!=point_new.end()) return it->second;
-        const int j=int(u.points.size());
-        u.points.push_back(r.points[std::size_t(i)]);
-        point_new[i]=j;
-        return j;
-    };
-    std::vector<int> use;
-    for (auto& w:over) {
-        for (auto& l:w.loops) for (int& id:l) {
-            const int e=std::abs(id);
-            auto it=edge_new.find(e);
-            int ne;
-            if (it!=edge_new.end()) ne=it->second;
-            else {
-                const auto& rd=r.edges[std::size_t(e-1)];
-                u.edges.push_back({point(rd.a),point(rd.b),rd.k});
-                ne=int(u.edges.size());
-                edge_new[e]=ne;
-                use.push_back(0);
-            }
-            use[std::size_t(ne-1)]+=id>0?1:-1;
-            id=id>0?ne:-ne;
-        }
-        u.faces.push_back(std::move(w));
-    }
-    // Every edge once in each sense.
-    std::vector<int> times(u.edges.size(),0);
-    for (auto& w:u.faces) for (auto& l:w.loops) for (int id:l) ++times[std::size_t(std::abs(id)-1)];
-    for (std::size_t e=0;e<u.edges.size();++e)
-        require(times[e]==2 && use[e]==0,"delete faces: the hull does not close after leaving out the mouths");
-    return u;
+    catch (const Unsupported& e) { throw Unsupported(reason+"; "+e.what()); }
 }
 }

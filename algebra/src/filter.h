@@ -24,6 +24,7 @@ inline double down(double a) { return -op(-a); }
 
 struct Interval {
     double l,h;
+    Interval() : l(0), h(0) {}
     Interval(double a,double b) : l(a), h(b) {}
     explicit Interval(std::int64_t a) : l(double(a)), h(l) {
         if (std::abs(l) >= 0x1p53) { l = down(l); h = op(h); }

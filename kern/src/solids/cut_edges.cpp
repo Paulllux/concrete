@@ -111,15 +111,15 @@ Model make(const std::vector<Operation>& ops,bool local) {
                 m.d.push_back({Shape::box,j,name+"box+"+"xyz"[k],p+n*(sizes[k]*size),n});
             }
         } else if (b.shape==Shape::sphere) {
-            m.d.push_back({b.shape,j,name+"bol",p,{},r*size});
+            m.d.push_back({b.shape,j,name+"sphere",p,{},r*size});
         } else {
             w=one(w);
             r=r*size; e=b.shape==Shape::cyl?r:e*size; h=h*size;
             if (!r.sign()) { p=p+w*h; w=w*(-1); std::swap(r,e); }
-            name+=b.shape==Shape::cyl ? "cyl:":"kegel:";
-            m.d.push_back({b.shape,j,name+"mantel",p,w,r,h,(e-r)/h});
-            m.d.push_back({Shape::box,j,name+"onder",p,w*(-1)});
-            m.d.push_back({Shape::box,j,name+"boven",p+w*h,w});
+            name+=b.shape==Shape::cyl ? "cyl:":"cone:";
+            m.d.push_back({b.shape,j,name+"lateral",p,w,r,h,(e-r)/h});
+            m.d.push_back({Shape::box,j,name+"bottom",p,w*(-1)});
+            m.d.push_back({Shape::box,j,name+"top",p+w*h,w});
         }
         // All leaves in an intersection together give one list of inequalities. The individual surfaces keep
         // their source leaf.
@@ -359,7 +359,7 @@ bool same(const D& a,const D& b) {
 Pairs& pairing(const D& a,const D& b) {
     struct Cell { D a,b; Pairs p; };
     thread_local std::map<std::pair<std::string,std::string>,Cell> cache;
-    static const bool reuse=!environment_set("WKERN_GEEN_CACHE");
+    static const bool reuse=!environment_set("WKERN_NO_CACHE");
     if (!reuse || cache.size()>1024) cache.clear();
     auto& v=cache[{a.name,b.name}];
     if (!same(a,v.a) || !same(b,v.b)) v={a,b,slices(a,b)};

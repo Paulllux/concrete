@@ -234,15 +234,15 @@ std::vector<Conic> profile(const W& ops,std::size_t begin) {
     W steps;
     steps.kind='[';
     steps.a.assign(ops.a.begin()+begin,ops.a.end());
-    steps.a.front().a.front().s="basis";
+    steps.a.front().a.front().s="base";
     // Horizontal half-planes clip the height intervals of the resulting meridian. Only end cuts commute here.
     double low=-INFINITY,high=INFINITY;
     while (steps.a.size()>1) {
         const auto& op=steps.a.back().a;
-        if (op.size()!=2 || op[0].s!="snij" || op[1].a.size()!=2) break;
+        if (op.size()!=2 || op[0].s!="intersect" || op[1].a.size()!=2) break;
         const auto& face=op[1].a;
-        if (face[0].s=="onder") high=std::min(high,number(face[1]));
-        else if (face[0].s=="boven") low=std::max(low,number(face[1]));
+        if (face[0].s=="bottom") high=std::min(high,number(face[1]));
+        else if (face[0].s=="top") low=std::max(low,number(face[1]));
         else break;
         steps.a.pop_back();
     }
@@ -260,7 +260,7 @@ std::vector<Conic> profile(const W& ops,std::size_t begin) {
 }
 
 bool quadric(Solid& l,const W& ops) {
-    if (ops.a.size()<2 || ops.a[1].a.size()!=2 || ops.a[1].a[0].s!="basis") return false;
+    if (ops.a.size()<2 || ops.a[1].a.size()!=2 || ops.a[1].a[0].s!="base") return false;
     const auto& b=ops.a[1].a[1].a;
     if (b.empty()) return false;
     const auto& kind=b[0].s;
@@ -269,28 +269,28 @@ bool quadric(Solid& l,const W& ops) {
         return ops.a.size()==3 && ops.a[2].a.size()==2 && ops.a[2].a[0].s==operation &&
                !ops.a[2].a[1].a.empty() && ops.a[2].a[1].a[0].s==shape;
     };
-    if (kind=="kwadriek") {
+    if (kind=="quadric") {
         revolution(l,profile(ops,1));
-    } else if (kind=="regelvlak" && single && b.size()==5) {
+    } else if (kind=="ruled_surface" && single && b.size()==5) {
         const double r=number(b[1]),u=number(b[2]),v=number(b[3]);
         close(l,ruled_lateral(l,{0,0,u},r,r,v-u,number(b[4])*pi/180));
-    } else if (kind=="ellipsoide" && b.size()==3 && (single || second("snij","boven"))) {
+    } else if (kind=="ellipsoid" && b.size()==3 && (single || second("intersect","top"))) {
         const P c=vector3(b[1]),axis=vector3(b[2]);
         ellipsoid(l,c,axis,single?c.z-axis.z:number(ops.a[2].a[1].a.at(1)));
-    } else if (kind=="cilinder" && single && b.size()==6) {
+    } else if (kind=="cylinder" && single && b.size()==6) {
         double r=number(b[3]),z=number(b[4]);
         close(l,ruled_lateral(l,{number(b[1]),number(b[2]),z},r,r,number(b[5])-z,0));
-    } else if (kind=="ellipsprisma" && single && b.size()==4 && b[2].a.size()==2) {
+    } else if (kind=="ellipse_prism" && single && b.size()==4 && b[2].a.size()==2) {
         close(l,ruled_lateral(l,vector3(b[1]),number(b[2].a[0]),number(b[2].a[1]),number(b[3]),0));
     } else if (kind=="box" && b.size()==3) {
         const P p=vector3(b[1]),h=vector3(b[2]);
         require(h.x>0 && h.y>0 && h.z>0,"block with non-positive size");
         const Block block{p,p+h};
-        if (second("min","ellipsprisma")) {
+        if (second("subtract","ellipse_prism")) {
             const auto& e=ops.a[2].a[1].a;
             require(e.size()==4 && e[2].a.size()==2,"ellipse prism expects position, semi-axes and height");
             block.pierce(l,vector3(e[1]),number(e[2].a[0]),number(e[2].a[1]),number(e[3]));
-        } else if (second("plus","ellipsprisma")) {
+        } else if (second("add","ellipse_prism")) {
             const auto& e=ops.a[2].a[1].a;
             require(e.size()==4 && e[2].a.size()==2,"ellipse prism expects position, semi-axes and height");
             auto c=vector3(e[1]),q=p+h;
@@ -300,7 +300,7 @@ bool quadric(Solid& l,const W& ops) {
             auto r=ruled_lateral(l,{c.x,c.y,q.z},a,above,c.z+number(e[3])-q.z,0);
             block.walls(l,{},{times(r.lower)});
             l.face(r.upper);
-        } else if (second("plus","kwadriek")) {
+        } else if (second("add","quadric")) {
             const auto s=profile(ops,2);
             require(s.size()==1,"block with more than one quadric segment");
             block.unite(l,s.front());
@@ -310,7 +310,7 @@ bool quadric(Solid& l,const W& ops) {
         const double R=number(b[2]),r=number(b[3]);
         require(b.size()==4 || (b.size()==6 && number(b[5])-number(b[4])==360),"not a full torus");
         if (single) ring(l,c,R,r);
-        else if (second("snij","halfruimte")) {
+        else if (second("intersect","half_space")) {
             const auto& e=ops.a[2].a[1].a;
             require(e.size()==3,"half-space expects normal and level");
             bitangent(l,c,R,r,vector3(e[1]),number(e[2]));

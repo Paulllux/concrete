@@ -54,7 +54,8 @@ void curve_stomp(std::vector<Curve>& K, V3 P0, V3 P1, double r0, double r1, doub
                 coefs(t, A, B, C, dA, dB);
                 const double n = instr::sqrt(A*A + B*B);
                 const double al = dmath::atan2(B, A) + sg*dmath::acos(std::clamp(-C/n, -1.0, 1.0));
-                const double ca = dmath::cos(al), sa = dmath::sin(al), rr = r0 + rp*t;
+                const auto [sa, ca] = dmath::sincos(al);
+                const double rr = r0 + rp*t;
                 const V3 u = ca*e1 + sa*e2, ul = (-sa)*e1 + ca*e2;
                 const double Fa = -A*sa + B*ca, Ft = dA*ca + dB*sa;
                 const double valley = Fa != 0 ? -Ft/Fa : 0;
@@ -67,7 +68,7 @@ void curve_stomp(std::vector<Curve>& K, V3 P0, V3 P1, double r0, double r1, doub
         if (!(re > 1e-12*T)) continue;
         const V3 q = P0 + te*d;
         K.push_back({[=](double b, V3& p, V3& dp) {
-            const double cb = dmath::cos(b), sb = dmath::sin(b);
+            const auto [sb, cb] = dmath::sincos(b);
             p = q + re*(cb*e1 + sb*e2);
             dp = re*((-sb)*e1 + cb*e2);
         }, 0, 2*PI});
@@ -101,10 +102,11 @@ void curve_torus(std::vector<Curve>& K, V3 C, V3 A, double Rt, double r, double 
         }
     std::stable_sort(degenerate.begin(), degenerate.end());
     for (double b : degenerate) {
-        const V3 u = dmath::cos(b)*e1 + dmath::sin(b)*e2;
+        const V3 u = on_circle(b, e1, e2);
         K.push_back({[=](double t, V3& p, V3& dp) {
-            p = C + (Rt + r*dmath::cos(t))*u + (r*dmath::sin(t))*A;
-            dp = (-r*dmath::sin(t))*u + (r*dmath::cos(t))*A;
+            const auto w = dmath::sincos(t);
+            p = C + (Rt + r*w.c)*u + (r*w.s)*A;
+            dp = (-r*w.s)*u + (r*w.c)*A;
         }, 0, 2*PI});
     }
     std::vector<std::pair<double, double>> range;
@@ -115,12 +117,12 @@ void curve_torus(std::vector<Curve>& K, V3 C, V3 A, double Rt, double r, double 
     for (auto [ba, bb] : range)
     for (int branch = 0; branch < 2; ++branch)
         K.push_back({[=](double b, V3& p, V3& dp) {
-            const double cb = dmath::cos(b), sb = dmath::sin(b);
+            const auto [sb, cb] = dmath::sincos(b);
             const V3 u = cb*e1 + sb*e2, ul = (-sb)*e1 + cb*e2;
             const double al = dot(Z, cross(C, u)) + h*u[2], B = the - Rt*dot(Z, cross(A, u));
             const double valley = dot(Z, cross(C, ul)) + h*ul[2], dB = -Rt*dot(Z, cross(A, ul));
             const double t = branch == 0 ? dmath::atan2(-al, B) : dmath::atan2(al, -B);
-            const double ct = dmath::cos(t), st = dmath::sin(t);
+            const auto [st, ct] = dmath::sincos(t);
             const double Ft = -al*st + B*ct, dt = Ft != 0 ? -(valley*ct + dB*st)/Ft : 0;
             p = C + (Rt + r*ct)*u + (r*st)*A;
             dp = (Rt + r*ct)*ul + (-r*st*dt)*u + (r*ct*dt)*A;
@@ -131,7 +133,7 @@ void curve_sphere(std::vector<Curve>& K, V3 C, double r, double h) {
     const V3 m = unit(V3{-C[1], C[0], h});
     const V3 e1 = perpendicular(m), e2 = cross(m, e1);
     K.push_back({[=](double b, V3& p, V3& dp) {
-        const double cb = dmath::cos(b), sb = dmath::sin(b);
+        const auto [sb, cb] = dmath::sincos(b);
         p = C + r*(cb*e1 + sb*e2);
         dp = r*((-sb)*e1 + cb*e2);
     }, 0, 2*PI});
@@ -238,7 +240,7 @@ void curve_meridian(std::vector<Curve>& K, V3 P0, V3 d, Meridian mer, double t0,
                 mer(t, a, r, a1, r1, a2, r2);
                 const double n = instr::sqrt(A*A + B*B);
                 const double al = dmath::atan2(B, A) + sg*dmath::acos(std::clamp(-C/n, -1.0, 1.0));
-                const double ca = dmath::cos(al), sa = dmath::sin(al);
+                const auto [sa, ca] = dmath::sincos(al);
                 const V3 u = ca*e1 + sa*e2, ul = (-sa)*e1 + ca*e2;
                 const double Fa = -A*sa + B*ca, Ft = dA*ca + dB*sa + dC;
                 const double valley = Fa != 0 ? -Ft/Fa : 0;
@@ -251,7 +253,7 @@ void curve_meridian(std::vector<Curve>& K, V3 P0, V3 d, Meridian mer, double t0,
 void curve_edge(std::vector<Curve>& K, V3 q, V3 d, double re, double h, bool face) {
     const V3 e1 = perpendicular(d), e2 = cross(d, e1), Z{0, 0, 1};
     K.push_back({[=](double b, V3& p, V3& dp) {
-        const double cb = dmath::cos(b), sb = dmath::sin(b);
+        const auto [sb, cb] = dmath::sincos(b);
         p = q + re*(cb*e1 + sb*e2);
         dp = re*((-sb)*e1 + cb*e2);
     }, 0, 2*PI});
@@ -290,8 +292,8 @@ std::string symmetric_proof(V3 M, V3 d, double rmax, double R) {
 std::vector<Curve> read_curves(const Json& j, const System& S, double h, double R, std::string& why) {
     std::vector<Curve> K;
     why.clear();
-    if (is_kind(j, "cilinder") || is_kind(j, "kegel")) {
-        const bool cone = is_kind(j, "kegel");
+    if (is_kind(j, "cylinder") || is_kind(j, "cone")) {
+        const bool cone = is_kind(j, "cone");
         const V3 P0 = S.to(j[1].v3()), P1 = S.to(j[2].v3());
         const double r0 = j[3].num(), r1 = cone ? j[4].num() : r0;
         curve_stomp(K, P0, P1, r0, r1, h);
@@ -312,7 +314,7 @@ std::vector<Curve> read_curves(const Json& j, const System& S, double h, double 
         }
         return K;
     }
-    if (is_kind(j, "bol")) {
+    if (is_kind(j, "sphere")) {
         const V3 C = S.to(j[1].v3());
         const double r = j[2].num();
         if (!(dmath::hypot(C[0], C[1]) > r)) why = "sphere touches the axis";
@@ -328,7 +330,7 @@ std::vector<Curve> read_curves(const Json& j, const System& S, double h, double 
         // ρ in a connected set, and the balls that touch it (|ρ(γ(s)) - ρ| <= r) form one arc of γ if ρ(γ(s)) has one
         // minimum m on the circle and R - r <= m
         const V3 e1 = perpendicular(A), e2 = cross(A, e1);
-        auto rg = [&](double t) { const V3 q = C + Rt*(dmath::cos(t)*e1 + dmath::sin(t)*e2); return dmath::hypot(q[0], q[1]); };
+        auto rg = [&](double t) { const V3 q = C + Rt*on_circle(t, e1, e2); return dmath::hypot(q[0], q[1]); };
         const int N = 1440;
         int minima = 0;
         double m = 1e300;
@@ -341,7 +343,7 @@ std::vector<Curve> read_curves(const Json& j, const System& S, double h, double 
         else if (!(R - r <= m - 1e-9*R)) why = "torus tube too deep in the bar";
         return K;
     }
-    if (is_kind(j, "spline_staaf")) {
+    if (is_kind(j, "spline_bar")) {
         Spline sp;
         for (std::size_t i = 0; i < j[4].size(); ++i) sp.P.push_back({j[4][i][0].num(), j[4][i][1].num()});
         if (sp.P.size() < 4) refuse("spline: too few points");
@@ -388,16 +390,17 @@ std::vector<Curve> read_curves(const Json& j, const System& S, double h, double 
         }
         return K;
     }
-    if (is_kind(j, "staand") || is_kind(j, "spheroide")) {
-        // ["staand", point, axis, pieces(, bore)]: solid of revolution about an arbitrary axis with profile ρ(h) of
-        // lines and arcs, end faces where ρ > 0; with a bore (radius ri) it is a ring. ["spheroide", middle, axis, a,
+    if (is_kind(j, "revolved_profile") || is_kind(j, "spheroid")) {
+        // ["revolved_profile", point, axis, pieces(, bore)]: solid of revolution about an arbitrary axis with profile ρ(h) of
+        // lines and arcs, end faces where ρ > 0; with a bore (radius ri) it is a ring. ["spheroid", middle, axis, a,
         // c]: ellipse with semi-axis a across and c along the axis.
         const V3 C = S.to(j[1].v3()), d = unit(S.direction(j[2].v3()));
-        if (is_kind(j, "spheroide")) {
+        if (is_kind(j, "spheroid")) {
             const double ae = j[3].num(), ce = j[4].num();
             if (!(ae > 0 && ce > 0)) refuse("spheroid: sizes");
             curve_meridian(K, C, d, [=](double t, double& a, double& r, double& a1, double& r1, double& a2, double& r2) {
-                a = -ce*dmath::cos(t); r = ae*dmath::sin(t); a1 = ce*dmath::sin(t); r1 = ae*dmath::cos(t); a2 = -a; r2 = -r;
+                const auto w = dmath::sincos(t);
+                a = -ce*w.c; r = ae*w.s; a1 = ce*w.s; r1 = ae*w.c; a2 = -a; r2 = -r;
             }, 0, PI, h);
             why = symmetric_proof(C, d, ae, R);
             return K;
@@ -407,7 +410,7 @@ std::vector<Curve> read_curves(const Json& j, const System& S, double h, double 
         double sch = 0;
         for (auto& q : j[3].a) {
             St s{};
-            s.arc = q[0].s == "boog";
+            s.arc = q[0].s == "arc";
             s.h0 = q[1][0].num(); s.r0 = q[1][1].num(); s.h1 = q[2][0].num(); s.r1 = q[2][1].num();
             if (!(s.h1 > s.h0) || s.r0 < 0 || s.r1 < 0) refuse("upright: profile not increasing in h");
             if (s.arc) {
@@ -432,8 +435,9 @@ std::vector<Curve> read_curves(const Json& j, const System& S, double h, double 
                 }, 0, 1, h);
             else
                 curve_meridian(K, C, d, [=](double t, double& a, double& r, double& a1, double& r1, double& a2, double& r2) {
-                    a = s.hc + s.Rt*dmath::cos(t); r = s.rc + s.Rt*dmath::sin(t);
-                    a1 = -s.Rt*dmath::sin(t); r1 = s.Rt*dmath::cos(t); a2 = -s.Rt*dmath::cos(t); r2 = -s.Rt*dmath::sin(t);
+                    const auto w = dmath::sincos(t);
+                    a = s.hc + s.Rt*w.c; r = s.rc + s.Rt*w.s;
+                    a1 = -s.Rt*w.s; r1 = s.Rt*w.c; a2 = -s.Rt*w.c; r2 = -s.Rt*w.s;
                 }, std::min(s.b0, s.b1), std::max(s.b0, s.b1), h);
             rmax = std::max({rmax, s.r0, s.r1});
             rmin = std::min({rmin, s.r0, s.r1});
@@ -475,8 +479,8 @@ std::vector<Curve> read_curves(const Json& j, const System& S, double h, double 
         }
         return K;
     }
-    if (is_kind(j, "sleuf")) {
-        // ["sleuf", p0, p1, r0, r1, v]: frustum p0 -> p1 (radii r0, r1) ⊕ segment [0, v], v ⊥ axis (a slanted slot).
+    if (is_kind(j, "slot")) {
+        // ["slot", p0, p1, r0, r1, v]: frustum p0 -> p1 (radii r0, r1) ⊕ segment [0, v], v ⊥ axis (a slanted slot).
         // Boundary: the two frustums, the band between their generators with normal ⊥ v (planes), and the end faces
         // (disk ⊕ segment).
         const V3 P0 = S.to(j[1].v3()), P1 = S.to(j[2].v3()), v = S.direction(j[5].v3());
@@ -558,7 +562,7 @@ std::vector<Curve> read_curves(const Json& j, const System& S, double h, double 
         }
         return K;
     }
-    if (is_kind(j, "unie")) {
+    if (is_kind(j, "union")) {
         // the extremes of ζ over the union lie on the curves of the parts; R2 itself proves connectedness
         for (std::size_t i = 1; i < j.size(); ++i) {
             std::string w;

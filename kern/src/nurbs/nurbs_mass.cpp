@@ -132,7 +132,7 @@ P Chart::uv(P p) const {
             if (norm(surface_area(s.x,s.y).p-p)<1e-7) return s;
         }
     }
-    if (!(norm(v.patch(q.x,q.y).p-p)<tol) && environment_set("WKERN_KLOK"))
+    if (!(norm(v.patch(q.x,q.y).p-p)<tol) && environment_set("WKERN_CLOCK"))
         std::fprintf(stderr,"projection: p (%.17g,%.17g,%.17g) q (%.17g,%.17g) distance %g\n",p.x,p.y,p.z,q.x,q.y,norm(v.patch(q.x,q.y).p-p));
     require(norm(v.patch(q.x,q.y).p-p)<tol,"projection of trim on patch failed");
     return q;
@@ -226,7 +226,7 @@ M boundary_integral(double a,double b,const std::function<M(double)>& f,int dept
         fine.dv+=dv; fine.da+=da;
         return fine;
     }
-    if (depth>=14 && environment_set("WKERN_KWAD_SPOOR"))
+    if (depth>=14 && environment_set("WKERN_QUADRATURE_TRACE"))
         std::fprintf(stderr,"quadrature: [%.17g, %.17g] coarse (%.17g, %.17g) fine (%.17g, %.17g) noise %g\n",a,b,coarse.v,coarse.a,fine.v,fine.a,noise);
     require(depth<14,"trim quadrature does not converge sufficiently");
     M l,r;
@@ -594,7 +594,7 @@ M along_degenerate_sides(const Solid& g,const Field& v,const Chart& chart,P o,co
             qa.z=qb.z=0;
             const P r=qb-qa;
             if (!(norm(r)>1e-9)) break;
-            if (environment_set("WKERN_WAAIER_SPOOR"))
+            if (environment_set("WKERN_FAN_TRACE"))
                 std::fprintf(stderr,"fan: degenerate side %d=%g from (%.6f,%.6f) to (%.6f,%.6f)\n",z.axis,z.w,qa.x,qa.y,qb.x,qb.y);
             s+=boundary_integral(0,1,[&](double t) {
                 const P q=qa+r*t,u=q-o;
@@ -730,7 +730,7 @@ M bounded(const Solid& g,const Field& v) {
                 } else
                 try { m=boundary_integral(k.k[j-1],k.k[j],term); }
                 catch (const Unsupported&) { m=second(k.k[j-1],k.k[j]); }
-                if (environment_set("WKERN_WAAIER_SPOOR")) {
+                if (environment_set("WKERN_FAN_TRACE")) {
                     const P a=chart.uv(k(k.k[j-1])),b=chart.uv(k(k.k[j]));
                     std::fprintf(stderr,"fan: edge %d span %zu uv (%.6f,%.6f)->(%.6f,%.6f) v %.9g a %.9g\n",id,j,a.x,a.y,b.x,b.y,m.v,m.a);
                 }
@@ -743,12 +743,14 @@ M bounded(const Solid& g,const Field& v) {
 }
 namespace {
 const Curve& edges_curve(const Solid& g,int id) { return g.edges[std::abs(id)-1].curve; }
-// Does a trim edge of v cross an inner knot of its patch inside a span of the edge (a sign change of q - knot
-// between two samples of the same span)? A knot of the edge itself on the knot line does not count (there the
-// quadrature already breaks).
-bool edge_crosses_node(const Solid& g,const Field& v) {
+// Does face v lie on both sides of an inner knot line of its patch? Then rays of the fan cross that line, and the integrand
+// has a kink there (a patch is only finitely smooth over a knot line). Two Gauss rules can then agree while both are
+// wrong: the half turn of a ring of 190 degrees got an area 1.5e-6 off (relative), ten times the bound that was reported.
+bool spans_knot_line(const Solid& g,const Field& v) {
     const Row ku=inner_knots(v.patch.ku),kv=inner_knots(v.patch.kv);
     if (ku.empty() && kv.empty()) return false;
+    constexpr double far=1e300,beside=1e-9;
+    P lo{far,far,0},hi{-far,-far,0};
     Chart chart(v,edges_curve(g,v.loops.front().front())(.5));
     for (auto& loop:v.loops) for (int id:loop) {
         const auto& k=edges_curve(g,id);
@@ -756,19 +758,16 @@ bool edge_crosses_node(const Solid& g,const Field& v) {
             const double a=k.k[j-1],b=k.k[j];
             if (!(a<b)) continue;
             constexpr int n=16;
-            P prior{};
             for (int i=0;i<=n;++i) {
                 P q;
-                // the plain route decides
-                try { q=chart.uv(k(a+(b-a)*i/n)); } catch (const Unsupported&) { return false; }
-                if (i>0) {
-                    for (double x:ku) if ((prior.x-x)*(q.x-x)<0) return true;
-                    for (double y:kv) if ((prior.y-y)*(q.y-y)<0) return true;
-                }
-                prior=q;
+                try { q=chart.uv(k(a+(b-a)*i/n)); } catch (const Unsupported&) { return false; } // the plain fan decides
+                lo.x=std::min(lo.x,q.x); hi.x=std::max(hi.x,q.x);
+                lo.y=std::min(lo.y,q.y); hi.y=std::max(hi.y,q.y);
             }
         }
     }
+    for (double x:ku) if (lo.x<x-beside && hi.x>x+beside) return true;
+    for (double y:kv) if (lo.y<y-beside && hi.y>y+beside) return true;
     return false;
 }
 // Does the only loop of a patch follow exactly the boundary of the patch (through the four corners, every edge
@@ -801,10 +800,10 @@ bool loop_is_edge(const Solid& g,const Field& v) {
     return true;
 }
 }
-Build Solid::measure_and_triangulate(bool with_mesh) const {
+Build Solid::measure_and_triangulate(bool with_mesh,bool any_sense) const {
     check();
     Build b;
-    const bool time=environment_set("WKERN_KLOK");
+    const bool time=environment_set("WKERN_CLOCK");
     auto t0=std::chrono::steady_clock::now();
     auto since=[](auto t){ return std::chrono::duration<double>(std::chrono::steady_clock::now()-t).count(); };
     // The shuffle test measures the faces in another order; the sum stays in the order of the faces.
@@ -832,13 +831,10 @@ Build Solid::measure_and_triangulate(bool with_mesh) const {
                     if (time) std::fprintf(stderr,"measurement: face %zu strips: %s\n",std::size_t(&v-&fields[0]),x.what());
                 }
             }
-            // If a trim edge crosses an inner knot of the patch inside one of its own spans, the integrand
-            // along that edge has a kink there: the plain fan can then seem to converge (two Gauss rules that
-            // are equally wrong; a cut 5e-4 mm into a lateral: 4e-6 too much area). Then use the split fan at
-            // once.
-            if (!succeeded && edge_crosses_node(*this,v)) {
+            // A knot line through the face: the split fan at once (see spans_knot_line).
+            if (!succeeded && spans_knot_line(*this,v)) {
                 // If the split fan refuses (a projection of the edge), then the plain one.
-                try { m=bounded_knots(*this,v); succeeded=true; route[vi]="knopen"; }
+                try { m=bounded_knots(*this,v); succeeded=true; route[vi]="knots"; }
                 catch (const Unsupported&) {}
             }
             if (!succeeded) {
@@ -846,7 +842,7 @@ Build Solid::measure_and_triangulate(bool with_mesh) const {
                 try { m=bounded(*this,v); succeeded=true; }
                 catch (const Unsupported&) {}
             }
-            if (!succeeded) { m=bounded_knots(*this,v); route[vi]="knopen"; }
+            if (!succeeded) { m=bounded_knots(*this,v); route[vi]="knots"; }
         } else m=bounded(*this,v);
         } catch (const Unsupported&) {
             if (!loop_is_edge(*this,v)) throw;
@@ -855,7 +851,7 @@ Build Solid::measure_and_triangulate(bool with_mesh) const {
         } catch (const std::exception& x) {
             if (time) {
                 std::fprintf(stderr,"measurement: face %zu %s fails: %s; patch %dx%d poles %zux%zu knots %zu %zu\n",std::size_t(&v-&fields[0]),
-                             v.patch.gu?"patch":v.radius?"cilinder":"vlak",x.what(),v.patch.gu,v.patch.gv,v.patch.p.size(),
+                             v.patch.gu?"patch":v.radius?"cylinder":"plane",x.what(),v.patch.gu,v.patch.gv,v.patch.p.size(),
                              v.patch.p.empty()?0:v.patch.p[0].size(),v.patch.ku.size(),v.patch.kv.size());
                 for (auto& l:v.loops) for (int id:l) {
                     auto& k=edges_curve(*this,id);
@@ -865,8 +861,8 @@ Build Solid::measure_and_triangulate(bool with_mesh) const {
             }
             throw;
         }
-        if (environment_set("WKERN_WAAIER_SPOOR"))
-            std::fprintf(stderr,"measurement: face %zu %s route %s v %.9g a %.9g full %d\n",vi,v.patch.gu?"patch":v.radius?"cilinder":"vlak",
+        if (environment_set("WKERN_FAN_TRACE"))
+            std::fprintf(stderr,"measurement: face %zu %s route %s v %.9g a %.9g full %d\n",vi,v.patch.gu?"patch":v.radius?"cylinder":"plane",
                          route[vi],m.v,m.a,int(v.complete));
         require(m.a>0,"negative or empty bounded face");
         if (time && since(tv)>.02) {
@@ -877,8 +873,8 @@ Build Solid::measure_and_triangulate(bool with_mesh) const {
                 for (std::size_t j=1;j<k.k.size();++j) cells+=k.k[j]>k.k[j-1];
             }
             std::fprintf(stderr,"measurement: face %zu %s %.3f s area %.3f, %zu edges with %zu spans\n",std::size_t(&v-&fields[0]),
-                         v.patch.gu?"patch":v.radius?"cilinder":"vlak",since(tv),m.a,edges,cells);
-            if (environment_set("WKERN_KLOK_RIBBEN")) for (auto& l:v.loops) for (int id:l) {
+                         v.patch.gu?"patch":v.radius?"cylinder":"plane",since(tv),m.a,edges,cells);
+            if (environment_set("WKERN_CLOCK_EDGES")) for (auto& l:v.loops) for (int id:l) {
                 auto& k=edges_curve(*this,id);
                 std::size_t n=0;
                 for (std::size_t j=1;j<k.k.size();++j) n+=k.k[j]>k.k[j-1];
@@ -891,10 +887,10 @@ Build Solid::measure_and_triangulate(bool with_mesh) const {
         ++b.faces[v.analytic?analytic[v.analytic->kind]:v.patch.gu?"bspline":v.radius?"cylinder":"plane"];
     }
     for (auto& m:per_face) b.m+=m;
-    if (environment_set("WKERN_SCHUD_VLAKKEN"))
+    if (environment_set("WKERN_SHUFFLE_FACES"))
         for (std::size_t i=0;i<per_face.size();++i)
-            std::fprintf(stderr,"face %zu %s %s %a %a\n",i,fields[i].patch.gu?"patch":fields[i].radius?"cilinder":"vlak",route[i],per_face[i].v,per_face[i].a);
-    require(b.m.v>0 && std::isfinite(b.m.v+b.m.a),"shell without positive volume");
+            std::fprintf(stderr,"face %zu %s %s %a %a\n",i,fields[i].patch.gu?"patch":fields[i].radius?"cylinder":"plane",route[i],per_face[i].v,per_face[i].a);
+    require((any_sense || b.m.v>0) && std::isfinite(b.m.v+b.m.a),"shell without positive volume");
     if (time) std::fprintf(stderr,"measurement: quadrature %.3f s\n",since(t0));
     if (with_mesh) b.mesh=triangulate(*this);
     if (time) std::fprintf(stderr,"measurement: with mesh %.3f s\n",since(t0));
@@ -920,7 +916,7 @@ P Solid::moment() const {
                         try { m=bounded_strips(*this,v); succeeded=true; }
                         catch (const Unsupported&) {}
                     }
-                    if (!succeeded && edge_crosses_node(*this,v)) {
+                    if (!succeeded && spans_knot_line(*this,v)) {
                         try { m=bounded_knots(*this,v); succeeded=true; }
                         catch (const Unsupported&) {}
                     }
@@ -932,9 +928,9 @@ P Solid::moment() const {
                     if (!succeeded) m=bounded_knots(*this,v);
                 } else m=bounded(*this,v);
             } catch (const Unsupported& x) {
-                if (environment_set("WKERN_KLOK")) {
+                if (environment_set("WKERN_CLOCK")) {
                     std::fprintf(stderr,"moment %d: face %zu %s fails: %s\n",axis,std::size_t(&v-&fields[0]),
-                                 v.patch.gu?"patch":v.radius?"cilinder":"vlak",x.what());
+                                 v.patch.gu?"patch":v.radius?"cylinder":"plane",x.what());
                     for (auto& l:v.loops) for (int id:l) {
                         auto& k=edges_curve(*this,id);
                         std::size_t n=0;

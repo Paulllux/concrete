@@ -7,6 +7,7 @@
 #include <numeric>
 #include <limits>
 #include "core/libm.h"
+#include "core/instr.h"
 
 namespace wkern::body_sweep {
 Coord uv_size(const Face&,int,V3);
@@ -29,7 +30,7 @@ Coord integral(const Shell& s,const Face& v,int n,V3 origin) {
         if(v.d.type!="plane") refuse("measurement of a trimmed non-planar surface");
         double a=0;
         for(auto& l:v.loops) for(int id:l) {
-            auto& e=s.edges[std::abs(id)-1];
+            auto& e=s.edges[instr::abs(id)-1];
             a+=(id>0?.5:-.5)*gl([&](double t) {
                 return dot(cross(e.f(t)-v.d.c,derivative(e.f,t)),v.d.axis);
             },0,1,n);
@@ -74,7 +75,7 @@ void flat_mesh(const Face& v,const Rows& r,Gauze& g) {
     for(const auto& l:v.loops) {
         auto& row=loops.emplace_back();
         for(int k:l) {
-            auto ids=r[std::abs(k)-1];
+            auto ids=r[instr::abs(k)-1];
             if(k<0) std::reverse(ids.begin(),ids.end());
             V3 p=g.p[ids.front()],d=g.p[ids.back()]-p;
             bool segment=ids.size()>2 && std::all_of(ids.begin(),ids.end(),[&](Id i) {
@@ -144,7 +145,7 @@ Coord measure(const Shell& s) {
     // Length unit of the shell: the largest distance of a vertex to the origin.
     double L=0;
     for(auto p:s.points) L=std::max(L,norm(p-origin));
-    const bool clock=std::getenv("WKERN_MEETSPOOR")!=nullptr;
+    const bool clock=std::getenv("WKERN_MEASURE_TRACE")!=nullptr;
     uv_size_forget();
     for(auto& v:s.faces) {
         const auto t0=std::chrono::steady_clock::now();
@@ -160,14 +161,14 @@ Coord measure(const Shell& s) {
         for(int n:{24,48,96,192,384}) {
             auto b=integral(s,v,n,origin);
             if(!(b.area>0 && std::isfinite(b.area+b.volume))) refuse("invalid surface integral");
-            bool equal=std::abs(a.volume-b.volume)<1e-9*(1+std::abs(b.volume)) &&
-                        std::abs(a.area-b.area)<1e-9*(1+b.area);
+            bool equal=instr::abs(a.volume-b.volume)<1e-9*(1+instr::abs(b.volume)) &&
+                        instr::abs(a.area-b.area)<1e-9*(1+b.area);
             // At the last order: the same bound relative to the size of the shell, so that an enlarged solid gets the
             // same relative accuracy as the original.
             bool last=n==384 || (n==192 && !v.f);
             if(!equal && last)
-                equal=std::abs(a.volume-b.volume)<1e-9*(L*L*L+std::abs(b.volume)) &&
-                       std::abs(a.area-b.area)<1e-9*(L*L+b.area);
+                equal=instr::abs(a.volume-b.volume)<1e-9*(L*L*L+instr::abs(b.volume)) &&
+                       instr::abs(a.area-b.area)<1e-9*(L*L+b.area);
             a=b;
             end=n;
             if(equal) break;
@@ -175,14 +176,14 @@ Coord measure(const Shell& s) {
                 // Edges that are only C1 (piecewise computed intersection curves) converge slowly in four panels per
                 // edge: take more.
                 auto c=uv_size(v,384,origin,64),d=uv_size(v,384,origin,128);
-                if(std::abs(c.volume-d.volume)<1e-9*(L*L*L+std::abs(d.volume)) &&
-                   std::abs(c.area-d.area)<1e-9*(L*L+d.area) && d.area>0 && std::isfinite(d.area+d.volume)) {a=d;break;}
+                if(instr::abs(c.volume-d.volume)<1e-9*(L*L*L+instr::abs(d.volume)) &&
+                   instr::abs(c.area-d.area)<1e-9*(L*L+d.area) && d.area>0 && std::isfinite(d.area+d.volume)) {a=d;break;}
                 // A short piece at the end of an edge (the tail of an intersection curve to a degenerate end): panels
                 // refined towards the ends.
                 c=uv_size(v,384,origin,-8);
                 d=uv_size(v,384,origin,-16);
-                if(std::abs(c.volume-d.volume)<1e-9*(L*L*L+std::abs(d.volume)) &&
-                   std::abs(c.area-d.area)<1e-9*(L*L+d.area) && d.area>0 && std::isfinite(d.area+d.volume)) {a=d;break;}
+                if(instr::abs(c.volume-d.volume)<1e-9*(L*L*L+instr::abs(d.volume)) &&
+                   instr::abs(c.area-d.area)<1e-9*(L*L+d.area) && d.area>0 && std::isfinite(d.area+d.volume)) {a=d;break;}
             }
             if(last) refuse("surface integral does not converge");
         }
@@ -221,7 +222,7 @@ Mesh mesh(const Shell& s) {
         for(auto p:s.points) for(int k=0;k<3;++k) {lo[k]=std::min(lo[k],p[k]);hi[k]=std::max(hi[k],p[k]);}
         double h=norm(hi-lo)/40;
         for(auto& v:s.faces) if(v.f && !v.uv.empty()) for(auto& l:v.loops) for(int k:l) {
-            int i=std::abs(k)-1;
+            int i=instr::abs(k)-1;
             auto& f=s.edges[i].f;
             double length=0;
             for(int j=0;j<8;++j) length+=norm(f((j+1)/8.)-f(j/8.));
@@ -241,7 +242,7 @@ Mesh mesh(const Shell& s) {
     while(modify) {
         modify=false;
         for(auto& v:s.faces) if(v.f) for(int i:{0,1}) {
-            int a=std::abs(v.sides[i]),b=std::abs(v.sides[i+2]);
+            int a=instr::abs(v.sides[i]),b=instr::abs(v.sides[i+2]);
             if(a && b && limit[a]!=limit[b]) {
                 limit[a]=limit[b]=std::min(limit[a],limit[b]);
                 modify=true;
@@ -267,7 +268,7 @@ Mesh mesh(const Shell& s) {
         return dot(cross(y-x,z-x),cross(stl(y)-stl(x),stl(z)-stl(x)))>0;
     };
     auto three=[&](Id a,Id b,Id c){if(a!=b && b!=c && a!=c) g.three(a,b,c);};
-    const bool clock=std::getenv("WKERN_MEETSPOOR")!=nullptr;
+    const bool clock=std::getenv("WKERN_MEASURE_TRACE")!=nullptr;
     for(auto& v:s.faces) {
         if(v.f && !v.uv.empty()) {
             const auto t0=std::chrono::steady_clock::now();
@@ -288,15 +289,15 @@ Mesh mesh(const Shell& s) {
             continue;
         }
         auto& z=v.sides;
-        int t_now=std::max(n[std::abs(z[0])],n[std::abs(z[2])]);
-        int nv=std::max(n[std::abs(z[1])],n[std::abs(z[3])]);
+        int t_now=std::max(n[instr::abs(z[0])],n[instr::abs(z[2])]);
+        int nv=std::max(n[instr::abs(z[1])],n[instr::abs(z[3])]);
         if(!z[0] && !z[2]) t_now=24;
         if(!z[1] && !z[3]) nv=24;
         auto edge=[&](int i,int j)->Id {
             int id=z[i];
             if(!id) {id=z[(i+1)%4];j=0;}
             if(!id) refuse("two adjacent poles");
-            return r[std::abs(id)-1][id<0?n[-id]-j:j];
+            return r[instr::abs(id)-1][id<0?n[-id]-j:j];
         };
         Series a(t_now+1),b(t_now+1);
         for(int j=0;j<=nv;++j) {

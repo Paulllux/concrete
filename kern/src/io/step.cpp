@@ -1,5 +1,6 @@
 // STEP output (AP214) of a B-rep, a NURBS shell or a swept shell, with shared edges.
 #include "core/name.h"
+#include "core/threads.h"
 #include "io/step.h"
 #include "nurbs/nurbs.h"
 #include "sweep/sweep_body.h"
@@ -693,20 +694,61 @@ Text number(double x) {
 }
 Text yes(bool t) { return t?".T.":".F."; }
 
+// The entities of the file that may be used more than once, found by their text. The text is kept only once, in the file
+// itself: a slot holds the entity number and its hash, and the text is compared there.
+class SharedEntities {
+    struct Slot { std::uint32_t number=0,hash=0; std::size_t begin=0; }; // number 0: free
+    std::vector<Slot> slots=std::vector<Slot>(64);
+    std::size_t used=0;
+    Slot& place(std::uint32_t hash,const Text& s,const Text& data) {
+        const std::size_t mask=slots.size()-1;
+        std::size_t i=hash&mask;
+        // No entity text contains a semicolon, so the semicolon behind it ends the comparison.
+        while (slots[i].number && !(slots[i].hash==hash && data.compare(slots[i].begin,s.size(),s)==0
+                                    && data[slots[i].begin+s.size()]==';')) i=(i+1)&mask;
+        return slots[i];
+    }
+public:
+    // The number of the entity with text s. A new one gets its number and place from add().
+    template<class Add> std::uint32_t number(const Text& s,const Text& data,Add add) {
+        if (2*(used+1)>slots.size()) {
+            std::vector<Slot> old(2*slots.size());
+            old.swap(slots);
+            const std::size_t mask=slots.size()-1;
+            for (const Slot& v:old) if (v.number) {
+                std::size_t i=v.hash&mask;
+                while (slots[i].number) i=(i+1)&mask;
+                slots[i]=v;
+            }
+        }
+        const auto hash=std::uint32_t(std::hash<Text>{}(s));
+        Slot& v=place(hash,s,data);
+        if (!v.number) {
+            const auto [number,begin]=add();
+            v={number,hash,begin};
+            ++used;
+        }
+        return v.number;
+    }
+};
+
 struct File {
-    Text data;
+    Text data="ISO-10303-21;\nHEADER;\nFILE_DESCRIPTION(('B-rep'),'2;1');\n"
+              "FILE_NAME('" KERNEL_NAME "','',(''),(''),'" KERNEL_NAME "','" KERNEL_NAME "','');\n"
+              "FILE_SCHEMA(('AUTOMOTIVE_DESIGN'));\nENDSEC;\nDATA;\n";
     Text representation="ADVANCED_BREP_SHAPE_REPRESENTATION"; // open faces: a surface model
-    int ordinal=0;
-    std::unordered_map<Text,Text> shared;
+    std::uint32_t ordinal=0;
+    SharedEntities shared;
     Text set(const Text& s) {
         Text id="#"+std::to_string(++ordinal);
-        data+=id+"="+s+";\n";
+        data.append(id).append("=").append(s).append(";\n");
         return id;
     }
     Text part(const Text& s) {
-        auto [it,created]=shared.emplace(s,Text{});
-        if (created) it->second=set(s);
-        return it->second;
+        return "#"+std::to_string(shared.number(s,data,[&] {
+            set(s);
+            return std::pair{ordinal,data.size()-s.size()-2};
+        }));
     }
     Text vector(const char* type,V p,int dimension=3) {
         return part(Text(type)+"('',("+number(p[0])+","+number(p[1])+(dimension==3?","+number(p[2]):"")+"))");
@@ -863,7 +905,7 @@ struct File {
         auto& l=s.loops.front();
         auto a=spiral(v(l[0].p),v(l[1].p),v(s.c));
         auto b=spiral(v(l[3].p),v(l[2].p),v(s.c));
-        if(s.type=="schroefvlak"){
+        if(s.type=="helicoid"){
             V p[degree+1][2];
             double w[degree+1][2];
             for(int i=0;i<=degree;++i){
@@ -885,7 +927,7 @@ struct File {
     Text course(const feat::Piece& s){
         auto& l=s.loops.front();
         auto v=[](const feat::P& p)->V{return {ben(p[0]),ben(p[1]),ben(p[2])};};
-        if(s.type=="bilineair"){
+        if(s.type=="bilinear"){
             V p[2][2]={{v(l[0].p),v(l[3].p)},{v(l[1].p),v(l[2].p)}};
             double w[2][2]={{1,1},{1,1}};
             return bezier(p,w);
@@ -1070,6 +1112,10 @@ struct File {
                 o.k=a.k;
                 d=surface(o);
                 same=a.sense;
+            } else if (v.turned) {
+                const auto axis=set("AXIS1_PLACEMENT('',"+point(xyz(*v.turned))+","+direction(V{0,0,1})+")");
+                d=set("SURFACE_OF_REVOLUTION('',"+curve(nurbs::times(nurbs::edge(v.patch,3)))+","+axis+")");
+                same=!v.around;
             } else if (v.patch.gu && v.around) {
                 // Reverse the u axis too. The outer loop then always runs positively in the parameter chart of
                 // the spline.
@@ -1139,7 +1185,7 @@ struct File {
                 edges.push_back(edge(knots[e.a],knots[e.b],k));
                 continue;
             }
-            if(e.kind=="spiraal"){
+            if(e.kind=="spiral"){
                 List poles;
                 for(auto x:spiral(p,q,e.c)) poles.push_back(point(x));
                 auto k=set("B_SPLINE_CURVE_WITH_KNOTS('',13,"+list(poles)+
@@ -1151,10 +1197,10 @@ struct File {
             if(!e.kind.empty()){
                 V u=p-e.c,v=q-e.c;
                 b.p=e.c; b.n=one(cross(u,v));
-                b.type=e.kind=="ellips"?Arc::ellipse:Arc::circle;
+                b.type=e.kind=="ellipse"?Arc::ellipse:Arc::circle;
                 if(b.type==Arc::ellipse && norm(u)<norm(v)) std::swap(u,v);
                 b.x=one(u); b.a=norm(u); b.b=norm(v);
-                if(e.kind=="verstek"){
+                if(e.kind=="miter"){
                     b.type=Arc::ellipse;
                     if(u[2]!=0) std::swap(u,v);
                     b.x=one(u); b.a=norm(u); b.b=b.a/std::sqrt(2.);
@@ -1182,17 +1228,17 @@ struct File {
                 }
                 a.z=transverse(one(middle));
             }
-            if(s.type=="cylinder" || s.type=="dakcilinder") a.kind=S::cylinder;
-            if(s.type=="dakbol") a.kind=S::sphere;
+            if(s.type=="cylinder" || s.type=="roof_cylinder") a.kind=S::cylinder;
+            if(s.type=="roof_sphere") a.kind=S::sphere;
             if(s.type=="cone"){a.kind=S::cone; a.k=dmath::tan(ben(s.s));}
             if(s.type=="torus"){a.kind=S::torus; a.k=a.r; a.r=ben(s.s);}
             a.x=transverse(a.z);
-            if(s.type=="dakbol" || s.type=="dakcilinder") a.x=Z*(-1);
-            auto face=s.type=="rol"?roll(f):
-                s.type=="rolrand"?roll_edge(s):
+            if(s.type=="roof_sphere" || s.type=="roof_cylinder") a.x=Z*(-1);
+            auto face=s.type=="roll"?roll(f):
+                s.type=="roll_edge"?roll_edge(s):
                 s.type=="tube"?tube(s):
-                s.type=="spiraal" || s.type=="schroefvlak"?half_band(s):
-                s.type=="bilineair" || s.type=="verloop"?course(s):surface(a);
+                s.type=="spiral" || s.type=="helicoid"?half_band(s):
+                s.type=="bilinear" || s.type=="variation"?course(s):surface(a);
             parts[s.part].push_back(set("ADVANCED_FACE('',"+list(loops)+","+face+","+yes(f.positive)+")"));
         }
         for(auto& [part,faces]:parts){
@@ -1393,9 +1439,8 @@ struct File {
         shapes.insert(shapes.begin(),base({},Z,X));
         auto rep=set(representation+"('',"+list(shapes)+",#9)");
         set("SHAPE_DEFINITION_REPRESENTATION(#13,"+rep+")");
-        return "ISO-10303-21;\nHEADER;\nFILE_DESCRIPTION(('B-rep'),'2;1');\n"
-               "FILE_NAME('" KERNEL_NAME "','',(''),(''),'" KERNEL_NAME "','" KERNEL_NAME "','');\n"
-               "FILE_SCHEMA(('AUTOMOTIVE_DESIGN'));\nENDSEC;\nDATA;\n"+data+"ENDSEC;\nEND-ISO-10303-21;\n";
+        data+="ENDSEC;\nEND-ISO-10303-21;\n";
+        return std::move(data);
     }
 };
 }

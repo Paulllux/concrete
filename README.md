@@ -1,8 +1,8 @@
 # Concrete
 
 **An exact, deterministic B-rep solid modeling kernel in C++17.**
-On the [brep-bench leaderboard](https://brepbench.org) it builds 673 of the 675 cases (brep-bench 1.23, December 2026), with
-the same result bit for bit on Windows and Linux.
+It builds 694 of the 695 cases of [brep-bench](https://brepbench.org) (version 1.23, December 2026), with the same result bit for
+bit on Windows and Linux.
 
 Concrete is the 3D kernel of my own drafting software for precast concrete, and it is open (MIT), so that
 others can use it and improve it.
@@ -35,10 +35,10 @@ cmake -S kern -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j
 ```
 
-Any C++17 compiler works: MSVC, gcc or clang. With `-DKERN_PYTHON=<path to python.exe>` (Python 3.12 or
+Any C++17 compiler works: MSVC, gcc or clang. With `-DKERNEL_PYTHON=<path to python.exe>` (Python 3.12 or
 later), the build also makes the Python module `concrete`. It uses the stable C API and has no other
 dependencies. To get the brep-bench runner, add
-`-DKERN_NAAM=Concrete -DKERN_BINAIR=brep-bench-concrete`.
+`-DKERNEL_NAME=Concrete -DKERNEL_BINARY=brep-bench-concrete`.
 
 ## Using it
 
@@ -58,8 +58,10 @@ manhole.write_step("manhole.step");
 A body is an immutable value. Every operation returns a new body:
 - primitives, sketches extruded or revolved;
 - booleans, fillets and chamfers, shells and offsets;
-- sweeps and lofts;
-- cutting with a plane, imprinting;
+- chamfers with their own distances or angle per edge, draft of chosen faces;
+- profiles with holes along a path, extrusions up to a face;
+- offsetting and deleting chosen faces;
+- lofts, cutting with a plane, imprinting, filling and splitting closed volumes;
 - a face-by-face builder.
 
 From a body you get its mass properties, a triangle mesh with a fixed id per face and edge, and STEP or STL
@@ -75,12 +77,12 @@ def manhole(L=2000, B=1500, H=1800, wall=150, floor=150, r1=250, z1=900, slanted
     part = Box(L, B, H, align=(Align.MIN,) * 3, label="outside")
     part -= Pos(wall, wall, floor) * Box(L - 2*wall, B - 2*wall, H, align=(Align.MIN,) * 3, label="inside")
     part -= Pos(-10, B/2, z1) * Rot(0, 90, 0) * Cylinder(r1, wall + 20, align=(Align.CENTER, Align.CENTER, Align.MIN), label="opening")
-    return chamfer(part.edges("outside/boven|outside/*"), slanted)   # the top edges of the box
+    return chamfer(part.edges("outside/top|outside/*"), slanted)   # the top edges of the box
 ```
 
 - **build123d names:** the module follows build123d's names (`Box`, `Cylinder`, `Pos`, `Rot`, `fillet`,
   `chamfer`, selectors), so simple build123d scripts run on Concrete.
-- **Stable names:** every face and edge gets a name (`outside/boven` = top face of the body labelled `outside`).
+- **Stable names:** every face and edge gets a name (`outside/top` = top face of the body labelled `outside`).
   That name survives later changes, so a model built from parameters stays editable.
 - **Examples:** in `kern/api/examples`.
 
@@ -103,8 +105,8 @@ are in the brep-bench repository under `kernels/concrete/cases`.
 - `torus`: torus intersections.
 - `frans`: semi-static floating-point filters.
 
-The source, its comments and its messages are in English since version 12. The keywords of the recipes and some face names
-(`boven` = top, `onder` = bottom) are still Dutch; they follow in the next version.
+The source, its messages and, since version 13, the recipe keywords and the face names are in English. Version 13 also gave
+some functions of the C++ API clearer names (`section` became `intersection`, `num_faces` became `face_count`).
 
 ## Contributing
 

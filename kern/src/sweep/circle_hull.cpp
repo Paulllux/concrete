@@ -1,6 +1,6 @@
-// Convex hull of two circles in different planes (route "rond"):
+// Convex hull of two circles in different planes (route "round"):
 //
-//   ["rond", {"omhulsel": [{"middelpunt": c, "normaal": n, "straal": r}, {...}]}]
+//   ["round", {"convex_hull": [{"center": c, "normal": n, "radius": r}, {...}]}]
 //
 // The boundary of the hull consists of segments P1 P2 between a point of each circle where one plane touches both
 // circles and leaves both on the same side (a supporting plane): the plane contains the tangents of both circles at P1
@@ -26,6 +26,7 @@
 #include <cmath>
 #include <functional>
 #include "core/libm.h"
+#include "core/instr.h"
 
 namespace wkern::rolling_ball {
 namespace {
@@ -60,7 +61,7 @@ struct Helper {
             if (g0==0) out.push_back(x0);
             else if ((g0<0)!=(g1<0) && g1!=0) {
                 double lo=x0,hi=x1,glo=g0;
-                for (int k=0;k<200 && hi-lo>1e-16*(1+std::abs(hi));++k) {
+                for (int k=0;k<200 && hi-lo>1e-16*(1+instr::abs(hi));++k) {
                     double m=(lo+hi)/2,gm=g(m);
                     if ((gm<0)==(glo<0)) { lo=m; glo=gm; } else hi=m;
                 }
@@ -87,12 +88,12 @@ struct Helper {
             double f=F(t,s),h=g(t,s);
             double a11=Ft(t,s),a12=Fs(t,s),a21=gt(t,s),a22=gs(t,s);
             double det=a11*a22-a12*a21;
-            if (!(std::abs(det)>0)) return false;
+            if (!(instr::abs(det)>0)) return false;
             double dt=(f*a22-a12*h)/det,ds=(a11*h-a21*f)/det;
             t-=dt; s-=ds;
-            if (std::abs(dt)+std::abs(ds)<1e-15) return true;
+            if (instr::abs(dt)+instr::abs(ds)<1e-15) return true;
         }
-        return std::abs(F(t,s))<1e-12*size*size;
+        return instr::abs(F(t,s))<1e-12*size*size;
     }
 };
 
@@ -109,9 +110,9 @@ Circle read(const parameters::W& w) {
         return P{number(x->a[0]),number(x->a[1]),number(x->a[2])};
     };
     Circle c;
-    c.c=point(w.field("middelpunt"));
-    c.n=one(point(w.field("normaal")));
-    const auto* r=w.field("straal");
+    c.c=point(w.field("center"));
+    c.n=one(point(w.field("normal")));
+    const auto* r=w.field("radius");
     require(r,"envelope: radius is missing");
     c.r=number(*r);
     require(c.r>0,"envelope: radius must be positive");
@@ -137,7 +138,7 @@ Hull envelope(const parameters::W& w) {
     // Does each circle cut the plane of the other?
     auto cuts=[](const Circle& c,const Circle& v) {
         double h=dot(c.c-v.c,v.n),k=norm(cross(c.n,v.n))*c.r;
-        return std::abs(h)<k;
+        return instr::abs(h)<k;
     };
     require(cuts(H.a,H.b) && cuts(H.b,H.a),
         "envelope: a circle lies on one side of the plane of the other (its disk is then a face): not supported yet");
@@ -209,10 +210,10 @@ Hull envelope(const parameters::W& w) {
                 double f=H.F(t,s),g=(t-k.t0)/Dt+(s-k.s0)/Ds-2*l;
                 double a11=H.Ft(t,s),a12=H.Fs(t,s),a21=1/Dt,a22=1/Ds;
                 double det=a11*a22-a12*a21;
-                require(std::abs(det)>0,"envelope: degenerate step");
+                require(instr::abs(det)>0,"envelope: degenerate step");
                 double dt=(f*a22-a12*g)/det,ds=(a11*g-a21*f)/det;
                 t-=dt; s-=ds;
-                if (std::abs(dt)+std::abs(ds)<1e-15) break;
+                if (instr::abs(dt)+instr::abs(ds)<1e-15) break;
             }
         };
         for (int i=1;i<M;++i) {

@@ -147,7 +147,7 @@ Curve extend_begin(const Curve& k,P q) {
         a+=st;
         if (std::abs(st)<1e-14*cell) break;
     }
-    require(a<0 && a>-2*cell,"fillet: extension of an edge beyond its first cell");
+    require(a<0 && (g==1 || a>-2*cell),"fillet: extension of an edge beyond its first cell");
     Curve r=k;
     auto h=poles(a);
     for (int i=0;i<=g;++i) { r.p[std::size_t(i)]=h[std::size_t(i)].p/h[std::size_t(i)].w; r.w[std::size_t(i)]=h[std::size_t(i)].w; }
@@ -583,6 +583,9 @@ Hull sew(const std::vector<Piece>& s) {
                         if (k.id==names[i]) id=int(i+1);
                         else if (k.id==-names[i]) id=-int(i+1);
                     }
+                    // A closed curve runs through the same middle in both directions: a quarter of the way tells them apart.
+                    else if (a==b && e.a==a && e.b==a && norm(e.k(.5)-m)<=10*tol)
+                        id=norm(e.k(.25)-k(.75))<norm(e.k(.25)-k(.25))?-int(i+1):int(i+1);
                     else if (e.a==a && e.b==b && norm(e.k(.5)-m)<=10*tol) id=int(i+1);
                     else if (e.a==b && e.b==a && norm(e.k(.5)-m)<=10*tol) id=-int(i+1);
                 }
@@ -953,7 +956,11 @@ std::vector<Piece> part_band(const Piece& s,const Avoid* vm=nullptr) {
                             if ((fm<0)==(f0<0)) { t0=tm; f0=fm; } else t1=tm;
                         }
                         double t=(t0+t1)/2;
-                        if (t>1e-9 && t<1-1e-9) {
+                        // A cut in a vertex is no cut. Asked of the point too: a curve that comes to rest at its end is there
+                        // long before its parameter is (the vertex of a hyperbola gave a face of 4.5e-15 mm wide).
+                        const P at=k(t);
+                        const double same=nurbs::Solid::resolution;
+                        if (t>1e-9 && t<1-1e-9 && norm(at-k.p.front())>same && norm(at-k.p.back())>same) {
                             P c,n;
                             if (circle_around_axis(d,k) && circular_arc(k,c,n)) {
                                 // On a cylinder the intersection from the surface (on_meridian).
@@ -994,7 +1001,7 @@ std::vector<Piece> part_band(const Piece& s,const Avoid* vm=nullptr) {
             auto& l=loops[b];
             int n=int(l.size()),start=-1;
             for (int i=0;i<n;++i) if (half_of(l[i])==h && half_of(l[(i+n-1)%n])!=h) start=i;
-            if (start<0 && environment_set("WKERN_ROND_SPOOR")) {
+            if (start<0 && environment_set("WKERN_ROUND_TRACE")) {
                 std::fprintf(stderr,"band cannot be divided: kind %d o=(%g,%g,%g) N %d sector %d best %g pieces",int(d.kind),d.o.x,d.o.y,d.o.z,N,h,best);
                 for (auto& k:l) std::fprintf(stderr," [u %g..%g s%d]",param(d,k(0)).u,param(d,k(1)).u,half_of(k));
                 std::fprintf(stderr,"\n");
@@ -1211,7 +1218,7 @@ bool complete_patch(const Piece& s,const Region& gb) {
             }
         }
         if (!found) {
-            if (environment_set("WKERN_ROND_SPOOR")) {
+            if (environment_set("WKERN_ROUND_TRACE")) {
                 std::fprintf(stderr,"no patch side: kind %d u %.17g..%.17g v %g..%g curve g%d n%zu (%g,%g,%g)->(%g,%g,%g) m(%g,%g,%g)\n",int(s.d.kind),gb.u0,gb.u1,gb.v0,gb.v1,
                              k.g,k.p.size(),k(0).x,k(0).y,k(0).z,k(1).x,k(1).y,k(1).z,k(.5).x,k(.5).y,k(.5).z);
                 for (int i=0;i<4;++i) { Curve r=nurbs::edge(patch,i); std::fprintf(stderr,"   side %d g%d n%zu (%g,%g,%g)->(%g,%g,%g) m(%g,%g,%g)\n",i,r.g,r.p.size(),r(0).x,r(0).y,r(0).z,r(1).x,r(1).y,r(1).z,r(.5).x,r(.5).y,r(.5).z); }
@@ -1470,7 +1477,7 @@ void part_wide(std::vector<Piece> work,std::vector<Piece>& all,const Avoid* vm=n
         Piece t=work.back(); work.pop_back();
         auto gb=region(t);
         if (in_one_piece(t,gb) || complete_patch(t,gb)) { all.push_back(t); continue; }
-        if (environment_set("WKERN_ROND_SPOOR"))
+        if (environment_set("WKERN_ROUND_TRACE"))
             std::fprintf(stderr,"wide: kind %d u %g..%g v %g..%g loops %zu curves %zu o=(%g,%g,%g)\n",int(t.d.kind),
                          gb.u0,gb.u1,gb.v0,gb.v1,t.loops.size(),t.loops.front().size(),t.d.o.x,t.d.o.y,t.d.o.z);
         double mid=(gb.u0+gb.u1)/2,uc=mid;
@@ -1610,6 +1617,28 @@ bool part_top(const Piece& s,std::vector<Piece>& exit_index) {
     return true;
 }
 
+// The middle tube angle of a torus face between two loops that go round the axis, if v0 does not lie between them. With the
+// outward side up, the face lies to the left of a loop: on the side of rising v if the loop runs with rising u.
+std::optional<double> band_middle(const Piece& s) {
+    std::array<double,2> bound{};
+    std::array<bool,2> has{};
+    for (auto& l:s.loops) {
+        const double turn=circuit(s.d,l)*(s.sense?1:-1);
+        if (std::abs(turn)<=pi) continue;
+        const int k=turn>0?0:1;
+        if (has[k]) return std::nullopt;
+        has[k]=true;
+        double c=0,sn=0;
+        for (auto& e:l) for (int i=0;i<8;++i) { const double v=param(s.d,e(i/8.)).v; c+=dmath::cos(v); sn+=dmath::sin(v); }
+        bound[k]=dmath::atan2(sn,c);
+    }
+    if (!has[0] || !has[1]) return std::nullopt;
+    auto from=[&](double v) { const double x=std::fmod(v-bound[0],2*pi); return x<0?x+2*pi:x; };
+    const double width=from(bound[1]);
+    if (from(s.d.v0)<width) return std::nullopt;
+    return bound[0]+width/2;
+}
+
 }
 // Names for the points where a named edge was cut: one name per edge and place (its two faces may cut it in the same place).
 // A seam between two such points takes the names of its neighbors in the loop.
@@ -1683,6 +1712,18 @@ void clip_shared(std::vector<Piece>& all) {
     }
 }
 
+nurbs::Analytic analytic(const Surface& d,bool sense) {
+    nurbs::Analytic a;
+    a.kind=d.kind==Surface::plane?0:d.kind==Surface::cylinder?1:d.kind==Surface::cone?2:d.kind==Surface::sphere?3:4;
+    a.o=d.o; a.z=d.z; a.x=d.x; a.sense=sense;
+    if (a.kind) a.r=d.r;
+    a.k=a.kind==4?d.R:a.kind==2?dmath::tan(d.angle):0;
+    return a;
+}
+std::array<std::array<double,3>,3> three_points(const nurbs::Analytic& a) {
+    const P b=a.o+a.x,c=a.o+cross(a.z,a.x);
+    return {{{a.o.x,a.o.y,a.o.z},{b.x,b.y,b.z},{c.x,c.y,c.z}}};
+}
 bool same_surface(const nurbs::Analytic& a,const Surface& d) {
     const double ao[3]={a.o.x,a.o.y,a.o.z},az[3]={a.z.x,a.z.y,a.z.z},dz[3]={d.z.x,d.z.y,d.z.z},dor[3]={d.o.x,d.o.y,d.o.z};
     const bool same_o=a.o.x==d.o.x && a.o.y==d.o.y && a.o.z==d.o.z;
@@ -1692,8 +1733,26 @@ bool same_surface(const nurbs::Analytic& a,const Surface& d) {
         return a.kind==1 && a.r==d.r && exact::parallel(az,dz) && exact::sphere_touches_cylinder(dor,0,ao,az,0);
     case Surface::sphere: return a.kind==3 && a.r==d.r && same_o;
     case Surface::torus: return a.kind==4 && d.R>=0 && a.r==d.r && a.k==d.R && same_o && exact::parallel(az,dz);
+    case Surface::cone: return a.kind==2 && a.r==d.r && a.k==dmath::tan(d.angle) && same_o && a.z==d.z;
     default: return false;
     }
+}
+bool touch_exactly(const nurbs::Analytic& a,const nurbs::Analytic& b) {
+    const nurbs::Analytic *x=&a,*y=&b;
+    if (x->kind>y->kind) std::swap(x,y);
+    const double xo[3]={x->o.x,x->o.y,x->o.z},xz[3]={x->z.x,x->z.y,x->z.z},yo[3]={y->o.x,y->o.y,y->o.z},yz[3]={y->z.x,y->z.y,y->z.z};
+    // Two pieces of one plane with the same outward side (a union that left a wall and its extension side by side).
+    if (x->kind==0 && y->kind==0)
+        return (dot(x->z,y->z)>0)==(x->sense==y->sense) && exact::parallel(xz,yz) && exact::perpendicular(xz,xo,yo);
+    if (x->kind==0 && y->kind==1) {
+        const auto p=three_points(*x);
+        return exact::cylinder_touches_face(p[0].data(),p[1].data(),p[2].data(),yo,yz,y->r)!=0;
+    }
+    if (x->kind==1 && y->kind==3) return x->r==y->r && exact::sphere_touches_cylinder(yo,0,xo,xz,0);
+    // The same cylinder: equal radius, parallel axes, the point of one on the axis of the other.
+    if (x->kind==1 && y->kind==1) return x->r==y->r && exact::parallel(xz,yz) && exact::sphere_touches_cylinder(yo,0,xo,xz,0);
+    if (x->kind==3 && y->kind==3) return x->o==y->o && x->r==y->r;
+    return x->kind==y->kind && x->o==y->o && x->z==y->z && x->r==y->r && x->k==y->k; // two pieces of one cone or torus
 }
 bool touch_through_construction(const Hull& r,const nurbs::Analytic& a,const nurbs::Analytic& b) {
     for (auto& x:r.touch)
@@ -1727,6 +1786,9 @@ nurbs::Solid solid(const Hull& hull,const std::vector<std::pair<P,P>>& avoid) {
                 c+=dmath::cos(v); sn+=dmath::sin(v);
             }
             if (dmath::hypot(c,sn)>1e-9) s.d.v0=dmath::atan2(sn,c);
+            // A band between two loops about the axis: the middle has to lie between them, on the side of the face. The mean
+            // above cancels for two loops opposite each other on the tube, and lies on the far side for a band wider than that.
+            if (const auto m=band_middle(s)) s.d.v0=*m;
         }
         if (part_full_torus(s,all)) continue;
         if (revolution(s.d)) part_wide(part_band(s,vm),all,vm);
@@ -1770,9 +1832,7 @@ nurbs::Solid solid(const Hull& hull,const std::vector<std::pair<P,P>>& avoid) {
             g.face(s.loops[outer],holes);
             // The surface itself (point, normal and direction from STEP, exact) stays with the face: a decision about
             // position in that face is later made on the surface, not on the rounded points of its edges.
-            auto a=std::make_shared<nurbs::Analytic>();
-            a->kind=0; a->o=d.o; a->z=d.z; a->x=d.x; a->sense=s.sense;
-            g.fields.back().analytic=a;
+            g.fields.back().analytic=std::make_shared<nurbs::Analytic>(analytic(d,s.sense));
             continue;
         }
         Patch patch;
@@ -1806,7 +1866,7 @@ nurbs::Solid solid(const Hull& hull,const std::vector<std::pair<P,P>>& avoid) {
                 return cover(d,gb.u0-mu,gb.u1+mu,gb.v0,gb.v1,!full);
             };
             const Region gd=full?gb:cover_edges(s,gb);
-            if (environment_set("WKERN_ROND_SPOOR"))
+            if (environment_set("WKERN_ROUND_TRACE"))
                 std::fprintf(stderr,"region u [%.17g, %.17g] v [%.17g, %.17g], after the edges u [%.17g, %.17g] v [%.17g, %.17g]\n",
                              gb.u0,gb.u1,gb.v0,gb.v1,gd.u0,gd.u1,gd.v0,gd.v1);
             patch=make(gd);
@@ -1820,13 +1880,13 @@ nurbs::Solid solid(const Hull& hull,const std::vector<std::pair<P,P>>& avoid) {
         d.foot(j.p,nn,j.p);
         if (!s.sense) nn=nn*-1.;
         bool around=dot(ln,nn)<0;
-        if (environment_set("WKERN_ROND_SPOOR")) {
+        if (environment_set("WKERN_ROUND_TRACE")) {
             std::fprintf(stderr,"face %zu kind %d loops %zu full %d rev %d curves",g.fields.size(),int(d.kind),
                          s.loops.size(),int(full),int(around));
             for (auto& l:s.loops) std::fprintf(stderr," %zu",l.size());
             std::fprintf(stderr," o=(%g,%g,%g) z=(%g,%g,%g) r=%g\n",d.o.x,d.o.y,d.o.z,d.z.x,d.z.y,d.z.z,d.r);
         }
-        if (!full && environment_set("WKERN_ROND_SPOOR")) {
+        if (!full && environment_set("WKERN_ROUND_TRACE")) {
             nurbs::Field v; v.patch=patch;
             nurbs::Chart chart(v,s.loops.front().front()(.5));
             double jump=0,error=0;
@@ -1856,12 +1916,12 @@ nurbs::Solid solid(const Hull& hull,const std::vector<std::pair<P,P>>& avoid) {
                             w.x=std::clamp(w.x+du,0.,1.); w.y=std::clamp(w.y+dv,0.,1.);
                         }
                         double f=norm(patch(w.x,w.y).p-q);
-                        if (f>1e-8) std::fprintf(stderr,"      i %d q (%.9g,%.9g,%.9g) uv (%g,%g) afstand %g\n",i,q.x,q.y,q.z,w.x,w.y,f);
+                        if (f>1e-8) std::fprintf(stderr,"      i %d q (%.9g,%.9g,%.9g) uv (%g,%g) distance %g\n",i,q.x,q.y,q.z,w.x,w.y,f);
                     }
                 }
             }
             std::fprintf(stderr,"   jump %g error %g\n",jump,error);
-            if (environment_set("WKERN_ROND_KROMMEN")) for (auto& l:s.loops) for (auto& k:l) {
+            if (environment_set("WKERN_ROUND_CURVES")) for (auto& l:s.loops) for (auto& k:l) {
                 P a=chart.uv(k(0)),b=chart.uv(k(1));
                 std::fprintf(stderr,"      g%d n%zu (%.4f,%.4f)->(%.4f,%.4f) xyz (%.3f,%.3f,%.3f)->(%.3f,%.3f,%.3f)\n",k.g,k.p.size(),
                              a.x,a.y,b.x,b.y,k(0).x,k(0).y,k(0).z,k(1).x,k(1).y,k(1).z);
@@ -1890,17 +1950,10 @@ nurbs::Solid solid(const Hull& hull,const std::vector<std::pair<P,P>>& avoid) {
             g.trim(patch,s.loops[outer],holes,around);
         }
         // A lemon (torus with R < 0) has no torus surface in STEP: the exact rational patch.
-        if (d.kind!=Surface::spline && !(d.kind==Surface::torus && d.R<0)) {
-            auto a=std::make_shared<nurbs::Analytic>();
-            a->kind=d.kind==Surface::cylinder?1:d.kind==Surface::cone?2:d.kind==Surface::sphere?3:4;
-            a->o=d.o; a->z=d.z; a->x=d.x;
-            a->r=d.r;
-            a->k=d.kind==Surface::torus?d.R:d.kind==Surface::cone?dmath::tan(d.angle):0;
-            a->sense=s.sense;
-            g.fields.back().analytic=a;
-        }
+        if (d.kind!=Surface::spline && !(d.kind==Surface::torus && d.R<0))
+            g.fields.back().analytic=std::make_shared<nurbs::Analytic>(analytic(d,s.sense));
     }
-    if (environment_set("WKERN_ROND_SPOOR")) {
+    if (environment_set("WKERN_ROUND_TRACE")) {
         std::vector<int> forward(g.edges.size(),-1),back(g.edges.size(),-1);
         for (std::size_t j=0;j<g.fields.size();++j) for (auto& l:g.fields[j].loops) for (int id:l) {
             int& z=(id>0?forward:back)[std::abs(id)-1];

@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <sstream>
 #include "core/libm.h"
+#include "core/instr.h"
 
 
 namespace wkern::body_sweep {
@@ -133,7 +134,7 @@ void Shell::validation() const {
     if(faces.empty()) refuse("shell without faces");
     std::vector<int> forward(edges.size()),back(edges.size());
     for(const auto& v:faces) for(const auto& l:v.loops) for(int k:l)
-        ++(k>0?forward:back).at(std::abs(k)-1);
+        ++(k>0?forward:back).at(instr::abs(k)-1);
     for(size_t i=0;i<edges.size();++i) if(forward[i]!=1 || back[i]!=1) {
         auto& e=edges[i];
         refuse("edge "+place(points[e.a])+" to "+place(points[e.b])+" has "+
@@ -152,20 +153,20 @@ void polyhedron_operation(Shell&,const Json&);
 
 Shell sweep(const Json& o) {
     Recipe r;
-    r.tool=o.field("gereedschap");
-    r.workpiece=o.field("werkstuk");
-    auto bw=o.field("beweging"),op=o.field("bewerking");
+    r.tool=o.field("tool");
+    r.workpiece=o.field("workpiece");
+    auto bw=o.field("motion"),op=o.field("operation");
     if(!r.tool || !bw) refuse("tool and motion required");
     Shell s;
-    if(is_kind(*r.tool,"profiel")) {
+    if(is_kind(*r.tool,"profile")) {
         wire_sweep(s,o);
         s.validation();
         return s;
     }
-    if(r.workpiece && is_kind(*r.workpiece,"veeg")) {
+    if(r.workpiece && is_kind(*r.workpiece,"sweep")) {
         auto& w=*r.workpiece;
-        if(op && is_kind(*bw,"draaiingen") && is_kind(*r.tool,"torus") && w.size()==3 &&
-           is_kind(w[1],"torus") && is_kind(w[2],"draaiingen")) {
+        if(op && is_kind(*bw,"rotations") && is_kind(*r.tool,"torus") && w.size()==3 &&
+           is_kind(w[1],"torus") && is_kind(w[2],"rotations")) {
             ring_tumble_operation(s,o);
             s.validation();
             return s;
@@ -174,20 +175,20 @@ Shell sweep(const Json& o) {
             s.validation();
             return s;
         }
-        refuse("intersection curves of two independent envelopes at "+(op?op->s:"verschil"));
+        refuse("intersection curves of two independent envelopes at "+(op?op->s:"difference"));
     }
-    if(is_kind(*r.tool,"schijf") && r.workpiece && op && op->s=="unie") {
+    if(is_kind(*r.tool,"disk") && r.workpiece && op && op->s=="union") {
         unite(s,o);
         s.validation();
         return s;
     }
-    if(is_kind(*bw,"draaiingen")) {
-        if(is_kind(*r.tool,"worm") && r.workpiece && op && op->s=="verschil") {
+    if(is_kind(*bw,"rotations")) {
+        if(is_kind(*r.tool,"worm") && r.workpiece && op && op->s=="difference") {
             worm(s,o);
             s.validation();
             return s;
         }
-        if(is_kind(*r.tool,"draai") && r.workpiece && op && op->s=="verschil") {
+        if(is_kind(*r.tool,"rotate") && r.workpiece && op && op->s=="difference") {
             if(polyhedron_skew(o)) polyhedron_operation(s,o);
             else intersecting(s,o);
             s.validation();
@@ -199,7 +200,7 @@ Shell sweep(const Json& o) {
             return s;
         }
         if(is_kind(*r.tool,"worm")) refuse("worm: workpiece only with a difference");
-        if(is_kind(*r.tool,"doos") && !r.workpiece) {
+        if(is_kind(*r.tool,"cuboid") && !r.workpiece) {
             polyhedron_tumble(s,*r.tool,*bw);
             s.validation();
             return s;
@@ -214,14 +215,14 @@ Shell sweep(const Json& o) {
         s.validation();
         return s;
     }
-    if(op && op->s!="verschil") refuse("boolean operation on sweep: "+op->s);
-    if(is_kind(*bw,"vlakpad")) {
+    if(op && op->s!="difference") refuse("boolean operation on sweep: "+op->s);
+    if(is_kind(*bw,"planar_path")) {
         face_path(s,o);
         s.validation();
         return s;
     }
-    if(is_kind(*bw,"gelijktijdig") || is_kind(*bw,"pad") || is_kind(*bw,"bezier_raaklijn") ||
-       (is_kind(*bw,"draai") && is_kind(*r.tool,"bol") && r.workpiece && is_kind(*r.workpiece,"doos"))) {
+    if(is_kind(*bw,"simultaneous") || is_kind(*bw,"path") || is_kind(*bw,"bezier_tangent") ||
+       (is_kind(*bw,"rotate") && is_kind(*r.tool,"sphere") && r.workpiece && is_kind(*r.workpiece,"cuboid"))) {
         along_path(s,o);
         s.validation();
         return s;

@@ -1,4 +1,4 @@
-// Boolean of a box and a sphere (plus, min or snij): exact B-rep, volume and mesh.
+// Boolean of a box and a sphere (add, subtract or intersect): exact B-rep, volume and mesh.
 #include "solids/box_ball.h"
 #include "core/mesh_settings.h"
 #include "solids/free.h"

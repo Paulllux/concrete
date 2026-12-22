@@ -5,9 +5,11 @@
 // The section x=0 and the contact at a fixed angle are both needed. With decreasing curvature they bound each other
 // through double contact in two positions. The other bounds come from the start and end position and the block.
 #include "sweep/sweep_body.h"
+#include "core/memo.h"
 #include <algorithm>
 #include <cmath>
 #include "core/libm.h"
+#include "core/instr.h"
 
 namespace wkern::body_sweep {
 namespace {
@@ -36,26 +38,26 @@ struct Wheel {
     double L,M,R,r,h;
     V3 path(double t) const {return o+L*t*e+L*M*t*t*(.5-t/3)*n;}
     Position orientation(double t) const {
-        double m=M*t*(1-t),mp=M*(1-2*t),q=std::sqrt(1+m*m);
+        double m=M*t*(1-t),mp=M*(1-2*t),q=instr::sqrt(1+m*m);
         double k=mp/(L*q*q*q),dk=(-2*M*q*q-3*m*mp*mp)/(L*L*q*q*q*q*q*q);
-        double y=-r/std::sqrt(1+k*k*R*R),rho=R*(1-k*y);
+        double y=-r/instr::sqrt(1+k*k*R*R),rho=R*(1-k*y);
         // Where the derivative with respect to the track position itself has a zero again.
         return {m,mp,q,k,y,rho,dk*R*R*y/(1+k*k*R*R)};
     }
-    double wide(double rho) const {return std::sqrt(rho*rho-h*h);}
+    double wide(double rho) const {return instr::sqrt(rho*rho-h*h);}
     double angle(double t) const {auto s=orientation(t);return dmath::atan2(s.y,s.rho-R);}
     double edge(double a) const {return wide(R+r*dmath::cos(a));}
     V3 point(double t,double x,double a) const {
         auto s=orientation(t);
         double y=r*dmath::sin(a),rho=R+r*dmath::cos(a);
-        return path(t)+((x-s.m*y)/s.q)*e+((s.m*x+y)/s.q)*n+(h-std::sqrt(rho*rho-x*x))*Z;
+        return path(t)+((x-s.m*y)/s.q)*e+((s.m*x+y)/s.q)*n+(h-instr::sqrt(rho*rho-x*x))*Z;
     }
     // Given a characteristic point in position t, determine its place in position t+d. Write the implicit torus
     // equation there divided by d². Divide small differences algebraically beforehand, also when d goes to zero.
     // S=sin(turn angle)/d, C=(cos(turn angle)-1)/d², D=(X-x)/d.
     Slice compare(double t,double d,double x,bool middle=false,double a=0) const {
         auto [m,mp,q,k,y,rho,xc]=orientation(t);
-        double c=mp-M*d,b=mp/2-M*d/3,Q=std::sqrt(1+(m+d*c)*(m+d*c));
+        double c=mp-M*d,b=mp/2-M*d/3,Q=instr::sqrt(1+(m+d*c)*(m+d*c));
         double l=L*(q+d*b*m/q),B=L*b/q,S=c/(q*Q),cs=(1+m*(m+d*c))/(q*Q),C=-S*S/(1+cs);
         double W=-M/(q*Q)-mp*(2*m*c+d*c*c)/(q*q*Q*(q+Q))-k*L*m*b/q;
         bool freeform=a!=0;
@@ -66,7 +68,7 @@ struct Wheel {
         double X=x+d*D,Y=(y-d*d*B)*cs-(x-d*l)*d*S;
         double p2=rho*rho+d*D*(2*x+d*D);
         if (p2<=0) return {t,x,a,t+d,X,0,1e100};
-        double p=std::sqrt(p2),E=D*(2*x+d*D)/(rho+p);
+        double p=instr::sqrt(p2),E=D*(2*x+d*D)/(rho+p);
         double F;
         if (freeform) F=l*l-2*y*B+d*d*B*B-R/rho*D*D;
         else {
@@ -93,9 +95,9 @@ struct Wheel {
         auto f=[&](double l){return compare(t,d,l).f;};
         if (!(f(x)<0)) refuse("no single visible contact with a torus cap");
         double z=2.2*x;
-        while (std::abs(z-x)>std::abs(x)*.1 && f((x+z)/2)>0) z=(x+z)/2;
+        while (instr::abs(z-x)>instr::abs(x)*.1 && f((x+z)/2)>0) z=(x+z)/2;
         auto sn=compare(t,d,root(x,z,f));
-        if (std::abs(sn.f)>1e-8*L*L) refuse("uncertain intersection line on a torus cap");
+        if (instr::abs(sn.f)>1e-8*L*L) refuse("uncertain intersection line on a torus cap");
         return sn;
     }
     Slice begin(double t) const {
@@ -107,24 +109,20 @@ struct Wheel {
 
 using Bound=std::function<Slice(double)>;
 Bound remember(Bound g) {
-    auto cache=std::make_shared<std::map<double,Slice>>();
-    return [=](double t) {
-        auto [it,created]=cache->try_emplace(t,Slice{});
-        if (created) it->second=g(t);
-        return it->second;
-    };
+    auto known=std::make_shared<Memo<double,Slice>>();
+    return [=](double t) { return (*known)(t,[&]{return g(t);}); };
 }
 
 Wheel read_wheel(const Json& j,const Json& m,const Box& b) {
-    if (!is_kind(m,"bezier_raaklijn") || m[1].size()!=4) refuse("torus requires a cubic tangent path");
+    if (!is_kind(m,"bezier_tangent") || m[1].size()!=4) refuse("torus requires a cubic tangent path");
     auto tor=read_torus(j);
     V3 p=m[1][0].v3(),q=m[1][1].v3(),s=m[1][2].v3(),t=m[1][3].v3();
     V3 e=unit(q-p),n=cross(Z,e);
     double L=3*norm(q-p),M=6*dot(t-p,n)/L,h=tor.c[2]+p[2]-b.hi[2];
-    if (!(L>0 && M>0 && std::abs(e[2])<1e-12 && norm(t-s-(q-p))<1e-10 &&
+    if (!(L>0 && M>0 && instr::abs(e[2])<1e-12 && norm(t-s-(q-p))<1e-10 &&
         norm(t-p-L*e-(L*M/6)*n)<1e-10))
         refuse("torus requires a planar symmetric S-bend with uniform longitudinal spacing");
-    if (!(tor.c[0]==0 && tor.c[1]==0 && std::abs(tor.axis[1])==1 &&
+    if (!(tor.c[0]==0 && tor.c[1]==0 && instr::abs(tor.axis[1])==1 &&
           tor.R>tor.r && tor.r>0 && h>=tor.r && h<tor.R-tor.r && b.size(2)>tor.R+tor.r-h))
         refuse("torus axis must lie transverse to the path and above the block, the torus must stay clear of the bottom");
     if (!(L>8*tor.R && M/L*(tor.R+tor.r)<.5))
@@ -136,10 +134,10 @@ Wheel read_wheel(const Json& j,const Json& m,const Box& b) {
 } // namespace
 
 void wheel_path(Shell& s,const Json& o) {
-    auto work=o.field("werkstuk");
-    if (!work || !is_kind(*work,"doos") || work->size()!=3) refuse("torus on a path requires a horizontal block");
+    auto work=o.field("workpiece");
+    if (!work || !is_kind(*work,"cuboid") || work->size()!=3) refuse("torus on a path requires a horizontal block");
     auto b=read_box(*work);
-    auto w=read_wheel(*o.field("gereedschap"),*o.field("beweging"),b);
+    auto w=read_wheel(*o.field("tool"),*o.field("motion"),b);
     auto central=remember([=](double t){return w.middle(t);});
     auto begin=remember([=](double t){return w.begin(t);});
     auto min=remember([=](double t){return w.cap(t,false);});

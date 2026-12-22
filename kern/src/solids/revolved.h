@@ -16,7 +16,7 @@ namespace wkern::revolved {
 struct Command;
 struct Solid;
 
-// The operations of case 'name' from a recipe bank (JSON list of objects with "naam" and "ops"). Empty if the
+// The operations of case 'name' from a recipe bank (JSON list of objects with "name" and "ops"). Empty if the
 // case is not in it.
 std::shared_ptr<const Command> find(std::string_view bank, std::string_view name);
 // Empty if the recipe is not a solid of revolution about the z axis with at least one circular edge operation.
@@ -40,8 +40,8 @@ Measurement measure(const Solid& l);
 void write_stl(const Solid& l, const std::string& path, double volume);
 void write_step(const Solid& l, const std::string& path);
 // Solid of revolution whose r² is piecewise quadratic in z per height (paraboloid, ellipsoid and hyperboloids
-// of revolution, united or intersected with sphere, cone and cylinder). Empty if the recipe has no "kwadriek"
-// or "regelvlak"; throws Unsupported on a refusal.
+// of revolution, united or intersected with sphere, cone and cylinder). Empty if the recipe has no "quadric"
+// or "ruled_surface"; throws Unsupported on a refusal.
 struct Quadric;
 std::shared_ptr<const Quadric> quadric(const Command& command);
 // Active meridian after the booleans. On [u,v] r² = a z² + b z + c.
@@ -50,7 +50,7 @@ std::vector<Conic> profile_quadric(std::string_view operations);
 Measurement measure(const Quadric& k);
 void write_stl(const Quadric& k, const std::string& path, double volume);
 // Planar region (ellipses, rectangle, convex path) extruded per layer, each loop at height z shifted by w(z):
-// fillets, chamfers and offsets of elliptical edges. Empty without "kromprisma".
+// fillets, chamfers and offsets of elliptical edges. Empty without "curve_prism".
 struct CurvedPrism;
 std::shared_ptr<const CurvedPrism> curved_prism(const Command& command);
 Measurement measure(const CurvedPrism& k);

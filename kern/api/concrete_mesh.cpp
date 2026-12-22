@@ -7,6 +7,8 @@
 #include <algorithm>
 #include <cmath>
 #include <map>
+#include <set>
+#include <utility>
 
 namespace wkern::detail { void chart_mesh(Mesh&,const std::vector<std::array<Id,2>>&); }
 
@@ -51,6 +53,23 @@ FaceKind kind(const N::Field& v) {
     return v.radius?FaceKind::cylinder:FaceKind::plane;
 }
 NP unit(NP p) { const double l=norm(p); return l>0?p/l:NP{}; }
+// A side of a patch that is one point (the apex of a cone, the pole of a sphere): there the parameter along the side is
+// undetermined, and a loop through the point runs along the whole side in the chart.
+struct Pole { bool fixed_u; double w; NP point; };
+std::vector<Pole> poles(const N::Patch& l) {
+    std::vector<Pole> r;
+    if (l.p.empty()) return r;
+    const std::size_t n=l.p.size(),m=l.p.front().size();
+    double size=1;
+    for (auto& row:l.p) for (NP q:row) size=std::max(size,norm(q));
+    auto check=[&](bool fixed_u,std::size_t side,double w) {
+        auto pole=[&](std::size_t i) { return fixed_u?l.p[side][i]:l.p[i][side]; };
+        for (std::size_t i=1;i<(fixed_u?m:n);++i) if (norm(pole(i)-pole(0))>1e-12*size) return;
+        r.push_back({fixed_u,w,pole(0)});
+    };
+    check(true,0,0); check(true,n-1,1); check(false,0,0); check(false,m-1,1);
+    return r;
+}
 }
 
 std::vector<NP> sample_mesh(const N::Curve& k,double tol) {
@@ -69,6 +88,30 @@ std::vector<NP> sample_mesh(const N::Curve& k,double tol) {
     out.push_back(k.p.back());
     return out;
 }
+
+namespace {
+// The mesh of a face in its chart: a sample is (u su, sense v sv). The first `edge` samples lie on the edges of the face.
+struct Scaled { Mesh mesh; double su=1,sv=1; std::size_t edge=0; };
+// Points halfway the edges inside the chart that leave the surface by more than the chord: a triangle that is well shaped in the
+// chart can still span a wide angle of a face that is straight in one direction. flanks: the sides on the edges of the face, whose
+// chord is that of the edge. at: the point in space of a place in the chart, space: of the samples on the edges.
+template<class At> std::vector<wkern::freeform::Sample6> beyond_chord(const Scaled& c,const std::vector<std::array<Id,2>>& flanks,
+                                                                     const std::vector<NP>& space,double chord,At at) {
+    std::vector<wkern::freeform::Sample6> extra;
+    std::set<std::pair<Id,Id>> seen;
+    for (auto& f:flanks) seen.insert(std::minmax(f[0],f[1]));
+    auto place=[&](Id i) { return i<c.edge?space[i]:at(c.mesh.samples[i][0],c.mesh.samples[i][1]); };
+    for (auto& t:c.mesh.triangles) for (int i=0;i<3;++i) {
+        const Id a=t[std::size_t(i)],b=t[std::size_t((i+1)%3)];
+        if (!seen.insert(std::minmax(a,b)).second) continue;
+        const auto &p=c.mesh.samples[a],&q=c.mesh.samples[b],&r=c.mesh.samples[t[std::size_t((i+2)%3)]];
+        if (!(norm(at((p[0]+q[0])/2,(p[1]+q[1])/2)-(place(a)+place(b))/2)>chord)) continue;
+        // Just inside the triangle: refine_chart skips a point on an edge.
+        extra.push_back({.48*(p[0]+q[0])+.04*r[0],.48*(p[1]+q[1])+.04*r[1],0});
+    }
+    return extra;
+}
+} // namespace
 
 Display remesh(const N::Solid& g,double chord) {
     Display w;
@@ -132,17 +175,6 @@ Display remesh(const N::Solid& g,double chord) {
             const int first=std::abs(v.loops.front().front());
             N::Chart k(v,g.edges[first-1].curve(.5));
             const double sense=v.around?-1:1;
-            // Scale the chart to roughly mm in both directions, for well-shaped triangles.
-            double su=1,sv=1;
-            if (v.patch.gu) {
-                double lu=0,lv=0;
-                for (int i=0;i<=4;++i) for (int j=0;j<=4;++j) {
-                    const auto jet=v.patch(i/4.,j/4.);
-                    lu+=norm(jet.du); lv+=norm(jet.dv);
-                }
-                su=std::max(lu/25,1e-9); sv=std::max(lv/25,1e-9);
-            } else if (v.radius) su=v.radius;
-            Mesh chart;
             std::vector<std::array<Id,2>> flanks;
             std::map<Id,Id> local;
             std::vector<NP> uv;
@@ -155,40 +187,43 @@ Display remesh(const N::Solid& g,double chord) {
                     catch (const wkern::Unsupported&) { k.tol=1e-6; q=k.uv(p); k.tol=1e-7; }
                     uv.push_back(q);
                     space.push_back(p);
-                    chart.samples.push_back({q.x*su,sense*q.y*sv,0});
                 }
                 return it->second;
             };
-            for (auto& loop:v.loops) for (int e:loop) {
-                auto r=rows[std::abs(e)-1];
-                if (e<0) std::reverse(r.begin(),r.end());
-                for (std::size_t i=1;i<r.size();++i) flanks.push_back({place(r[i-1]),place(r[i])});
-            }
-            try { wkern::detail::chart_mesh(chart,flanks); }
-            catch (const std::runtime_error& e) {
-                if (wkern::environment_set("WKERN_NET_SPOOR")) {
-                    std::fprintf(stderr,"mesh: %s on face %zu (patch %d radius %g about %d), %zu loops\n",e.what(),f,
-                                 v.patch.gu,v.radius,int(v.around),v.loops.size());
-                    for (auto& loop:v.loops) for (int e2:loop) {
-                        auto r=rows[std::abs(e2)-1];
-                        if (e2<0) std::reverse(r.begin(),r.end());
-                        std::fprintf(stderr,"  edge %d g %d knots",e2,g.edges[std::abs(e2)-1].curve.g);
-                        for (double t:g.edges[std::abs(e2)-1].curve.k) std::fprintf(stderr," %.17g",t);
-                        std::fprintf(stderr,"\n  polen");
-                        for (auto& q:g.edges[std::abs(e2)-1].curve.p) std::fprintf(stderr," (%.17g,%.17g,%.17g)",q.x,q.y,q.z);
-                        std::fprintf(stderr,"\n");
-                        for (Id j:r) { const NP p=all[j]; const NP q=uv[local.at(j)];
-                            std::fprintf(stderr," (%.9g,%.9g,%.9g|%.12g,%.12g)",p.x,p.y,p.z,q.x,q.y); }
-                        std::fprintf(stderr,"\n");
+            // An edge arrives in a pole with the parameter of its nearest sample; between two edges the loop follows the pole.
+            const auto degenerate=poles(v.patch);
+            auto place_end=[&](Id j,Id nearest) {
+                for (auto& z:degenerate) if (norm(all[j]-z.point)<=1e-7) {
+                    const NP near_uv=uv[place(nearest)],q=z.fixed_u?NP{z.w,near_uv.y,0}:NP{near_uv.x,z.w,0};
+                    uv.push_back(q);
+                    space.push_back(all[j]);
+                    return Id(uv.size()-1);
+                }
+                return place(j);
+            };
+            for (auto& loop:v.loops) {
+                std::vector<Id> ring;
+                for (int e:loop) {
+                    auto r=rows[std::abs(e)-1];
+                    if (e<0) std::reverse(r.begin(),r.end());
+                    const std::size_t n=r.size();
+                    for (std::size_t i=0;i<n;++i) {
+                        const Id q=i==0?place_end(r[0],r[1]):i+1==n?place_end(r[i],r[i-1]):place(r[i]);
+                        if (ring.empty() || ring.back()!=q) ring.push_back(q);
                     }
                 }
-                throw;
+                if (ring.size()>1 && ring.front()==ring.back()) ring.pop_back();
+                for (std::size_t i=0;i<ring.size();++i) {
+                    const Id a=ring[i],b=ring[(i+1)%ring.size()];
+                    if (norm(uv[a]-uv[b])>0) flanks.push_back({a,b});
+                }
             }
-            const std::size_t edge=chart.samples.size();
-            if (v.patch.gu || v.radius) {
-                // Interior points where the face is curved: second differences on a coarse grid give per
-                // direction the number of cells for which the chord stays within the bound.
-                double u0=1e300,u1=-1e300,v0=1e300,v1=-1e300;
+            // The number of steps in both directions for which the chord stays within the bound, from second differences on a coarse
+            // grid.
+            double u0=1e300,u1=-1e300,v0=1e300,v1=-1e300;
+            int t_now=1,nv=1;
+            const bool curved=v.patch.gu || v.radius;
+            if (curved) {
                 for (auto& q:uv) { u0=std::min(u0,q.x); u1=std::max(u1,q.x); v0=std::min(v0,q.y); v1=std::max(v1,q.y); }
                 const int N=8;
                 double du=0,dv=0;
@@ -197,9 +232,34 @@ Display remesh(const N::Solid& g,double chord) {
                     if (i>0 && i<N) du=std::max(du,norm(pt(i-1,j)+pt(i+1,j)-pt(i,j)*2)/2);
                     if (j>0 && j<N) dv=std::max(dv,norm(pt(i,j-1)+pt(i,j+1)-pt(i,j)*2)/2);
                 }
-                const int t_now=std::clamp(int(std::ceil(N/2.*std::sqrt(du/chord))),1,300);
-                const int nv=std::clamp(int(std::ceil(N/2.*std::sqrt(dv/chord))),1,300);
-                if (t_now*nv>1) {
+                t_now=std::clamp(int(std::ceil(N/2.*std::sqrt(du/chord))),1,300);
+                nv=std::clamp(int(std::ceil(N/2.*std::sqrt(dv/chord))),1,300);
+            }
+            auto mesh_scaled=[&](double su,double sv) {
+                Scaled c{{},su,sv,uv.size()};
+                Mesh& chart=c.mesh;
+                for (auto& q:uv) chart.samples.push_back({q.x*su,sense*q.y*sv,0});
+                try { wkern::detail::chart_mesh(chart,flanks); }
+                catch (const std::runtime_error& e) {
+                    if (wkern::environment_set("WKERN_MESH_TRACE")) {
+                        std::fprintf(stderr,"mesh: %s on face %zu (patch %d radius %g about %d), %zu loops\n",e.what(),f,
+                                     v.patch.gu,v.radius,int(v.around),v.loops.size());
+                        for (auto& loop:v.loops) for (int e2:loop) {
+                            auto r=rows[std::abs(e2)-1];
+                            if (e2<0) std::reverse(r.begin(),r.end());
+                            std::fprintf(stderr,"  edge %d g %d knots",e2,g.edges[std::abs(e2)-1].curve.g);
+                            for (double t:g.edges[std::abs(e2)-1].curve.k) std::fprintf(stderr," %.17g",t);
+                            std::fprintf(stderr,"\n  poles");
+                            for (auto& q:g.edges[std::abs(e2)-1].curve.p) std::fprintf(stderr," (%.17g,%.17g,%.17g)",q.x,q.y,q.z);
+                            std::fprintf(stderr,"\n");
+                            for (Id j:r) { const NP p=all[j]; const NP q=uv[local.at(j)];
+                                std::fprintf(stderr," (%.9g,%.9g,%.9g|%.12g,%.12g)",p.x,p.y,p.z,q.x,q.y); }
+                            std::fprintf(stderr,"\n");
+                        }
+                    }
+                    throw;
+                }
+                if (curved && t_now*nv>1) { // interior points where the face is curved
                     std::vector<wkern::freeform::Sample6> extra;
                     for (int i=0;i<t_now;++i) for (int j=0;j<nv;++j) {
                         const double a=u0+(u1-u0)*(i+.47)/t_now,b=v0+(v1-v0)*(j+.53)/nv;
@@ -207,10 +267,38 @@ Display remesh(const N::Solid& g,double chord) {
                     }
                     wkern::freeform::refine_chart(chart,extra);
                 }
+                return c;
+            };
+            // The chart in roughly mm in both directions, for well-shaped triangles.
+            double su=1,sv=1;
+            if (v.patch.gu) {
+                double lu=0,lv=0;
+                for (int i=0;i<=4;++i) for (int j=0;j<=4;++j) {
+                    const auto jet=v.patch(i/4.,j/4.);
+                    lu+=norm(jet.du); lv+=norm(jet.dv);
+                }
+                su=std::max(lu/25,1e-9); sv=std::max(lv/25,1e-9);
+            } else if (v.radius) su=v.radius;
+            Scaled scaled=mesh_scaled(su,sv);
+            if (curved) {
+                // One percent of play: the step counts are estimates from a coarse grid, and an edge half a percent beyond the
+                // chord is no reason to mesh the face again. Display only: no decision about the solid depends on it.
+                auto beyond=[&] {
+                    return beyond_chord(scaled,flanks,space,1.01*chord,
+                                        [&](double x,double y) { return k.surface_area(x/scaled.su,sense*y/scaled.sv).p; });
+                };
+                auto extra=beyond();
+                if (!extra.empty()) {
+                    // One unit per step instead: a triangle that is well shaped in that chart is long where the face is straight.
+                    scaled=mesh_scaled(u1>u0?t_now/(u1-u0):1,v1>v0?nv/(v1-v0):1);
+                    for (int round=0;round<12 && scaled.mesh.triangles.size()<200000 && !(extra=beyond()).empty();++round)
+                        wkern::freeform::refine_chart(scaled.mesh,extra);
+                }
             }
-            for (std::size_t i=edge;i<chart.samples.size();++i) {
+            const Mesh& chart=scaled.mesh;
+            for (std::size_t i=scaled.edge;i<chart.samples.size();++i) {
                 const auto& m=chart.samples[i];
-                const NP q{m[0]/su,sense*m[1]/sv,0};
+                const NP q{m[0]/scaled.su,sense*m[1]/scaled.sv,0};
                 uv.push_back(q);
                 space.push_back(k.surface_area(q.x,q.y).p);
             }
@@ -219,7 +307,9 @@ Display remesh(const N::Solid& g,double chord) {
                 normal.push_back(unit(cross(jet.du,jet.dv)));
             }
             double largest=-1;
+            auto same_point=[&](Id a,Id b) { return norm(space[a]-space[b])==0; };
             for (auto& t:chart.triangles) {
+                if (!degenerate.empty() && (same_point(t[0],t[1]) || same_point(t[1],t[2]) || same_point(t[2],t[0]))) continue;
                 three.push_back(t);
                 const auto &a=chart.samples[t[0]],&b=chart.samples[t[1]],&c=chart.samples[t[2]];
                 const double area=(b[0]-a[0])*(c[1]-a[1])-(b[1]-a[1])*(c[0]-a[0]);

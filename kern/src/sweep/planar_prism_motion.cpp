@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cmath>
 #include "core/libm.h"
+#include "core/instr.h"
 
 namespace wkern::body_sweep {
 namespace {
@@ -36,7 +37,7 @@ using Branch=std::function<XY(double)>;
 using Times=std::vector<double>;
 
 Track motion(const Json& path,int& steps) {
-    if (is_kind(path,"bezier_raaklijn")) {
+    if (is_kind(path,"bezier_tangent")) {
         const auto& cp=path[1];
         if (cp.size()!=4) refuse("face path requires a cubic Bézier curve");
         XY p=point(cp[0]),q=point(cp[1]),r=point(cp[2]),s=point(cp[3]);
@@ -55,10 +56,10 @@ Track motion(const Json& path,int& steps) {
     double rotation=0;
     for (size_t i=2;i<path.size();++i) {
         auto& op=path[i];
-        if (is_kind(op,"draai") && op[2].num()!=0) {
-            rotation+=std::abs(dt*op[2].num());
+        if (is_kind(op,"rotate") && op[2].num()!=0) {
+            rotation+=instr::abs(dt*op[2].num());
             row.push_back({point(op[1]),op[2].num()});
-        } else if (is_kind(op,"schuif_per_radiaal")) row.push_back({point(op[1]),0});
+        } else if (is_kind(op,"translate_per_radian")) row.push_back({point(op[1]),0});
         else refuse("unknown or stationary planar motion");
     }
     if (!(rotation>0 && rotation<64*PI)) refuse("face path without rotation or with too many turns");
@@ -111,7 +112,7 @@ void orders(Times& k) {
 std::vector<Branch> candidates(const Profile& p,Track track,int n) {
     std::vector<Branch> out;
     auto append=[&](Branch f,double a,double b){
-        if (std::abs(a-b)>1e-10) out.push_back([=](double t){return f(a+t*(b-a));});
+        if (instr::abs(a-b)>1e-10) out.push_back([=](double t){return f(a+t*(b-a));});
     };
     bool closed=true;
     for (auto v:p) {
@@ -181,7 +182,7 @@ struct Cover {
         bool right=false;
         for (size_t i=0;i<p.size();++i) {
             XY a=p[i],b=p[(i+1)%p.size()],e=b-a;
-            if (std::abs(det(e,q-a))<1e-10*e.length() && in(q-a,q-b)<=1e-10) return false;
+            if (instr::abs(det(e,q-a))<1e-10*e.length() && in(q-a,q-b)<=1e-10) return false;
             if ((a.y>q.y)!=(b.y>q.y) && a.x+(q.y-a.y)*e.x/e.y>q.x) right=!right;
         }
         return right;
@@ -240,9 +241,9 @@ std::vector<Times> crossings(const std::vector<Branch>& branch,int n) {
     for (size_t i=0;i<list.size();++i) for (size_t j=i+1;j<list.size();++j) {
         auto& a=list[i]; auto& b=list[j];
         if (b.xmin>a.xmax) break;
-        if (a.ymax<b.ymin || b.ymax<a.ymin || (a.i==b.i && std::abs(a.j-b.j)<2)) continue;
+        if (a.ymax<b.ymin || b.ymax<a.ymin || (a.i==b.i && instr::abs(a.j-b.j)<2)) continue;
         double d=det(a.d,b.d);
-        if (std::abs(d)<1e-16) continue;
+        if (instr::abs(d)<1e-16) continue;
         double x=det(b.p-a.p,b.d)/d,y=det(b.p-a.p,a.d)/d;
         if (x<0 || x>1 || y<0 || y>1) continue;
         x=(a.j+x)/n; y=(b.j+y)/n;
@@ -252,7 +253,7 @@ std::vector<Times> crossings(const std::vector<Branch>& branch,int n) {
             if (e.length()<1e-13) break;
             XY df=derived(f,x),dg=derived(g,y);
             d=det(df,dg);
-            if (std::abs(d)<1e-13) break;
+            if (instr::abs(d)<1e-13) break;
             x+=det(e,dg)/d; y+=det(e,df)/d;
             if (x<-.01 || x>1.01 || y<-.01 || y>1.01) break;
         }
@@ -313,7 +314,7 @@ Surface surface(Curve f,V3 n) {
     if (norm(w)>1e-10) {
         V3 c=p+(.5/dot(w,w))*(dot(u,u)*cross(v,w)+dot(v,v)*cross(w,u));
         double r=norm(p-c);
-        if (past([&](V3 q){return std::abs(norm(q-c)-r);})) return cylinder(c,n,r);
+        if (past([&](V3 q){return instr::abs(norm(q-c)-r);})) return cylinder(c,n,r);
     }
     return {};
 }
@@ -321,19 +322,19 @@ Surface surface(Curve f,V3 n) {
 } // namespace
 
 void face_path(Shell& s,const Json& o) {
-    const auto& g=*o.field("gereedschap");
-    const auto& path=(*o.field("beweging"))[1];
-    const auto* w=o.field("werkstuk");
-    bool transverse=is_kind(g,"prisma_y"),pocket=w && is_kind(*w,"doos");
+    const auto& g=*o.field("tool");
+    const auto& path=(*o.field("motion"))[1];
+    const auto* w=o.field("workpiece");
+    bool transverse=is_kind(g,"extruded_y"),pocket=w && is_kind(*w,"cuboid");
     auto place=[=](XY p,double z){return transverse?V3{p.x,-z,p.y}:V3{p.x,p.y,z};};
     V3 n=place({},1);
     Profile profile;
     double lo,hi;
-    if (is_kind(g,"doos") && g.size()==3) {
+    if (is_kind(g,"cuboid") && g.size()==3) {
         XY a=point(g[1]),b=point(g[2]);
         profile={a,{b.x,a.y},b,{a.x,b.y}};
         lo=g[1][2].num(); hi=g[2][2].num();
-    } else if (transverse || is_kind(g,"prisma_z")) {
+    } else if (transverse || is_kind(g,"extruded_z")) {
         lo=transverse?-g[2].num():g[1].num(); hi=transverse?-g[1].num():g[2].num();
         for (auto& v:g[3].a) profile.push_back(point(v));
     } else refuse("face path requires a prism");
@@ -349,7 +350,7 @@ void face_path(Shell& s,const Json& o) {
             refuse("face path requires a plunge into the top of the box");
         hi=upper[2];
     } else if (w) {
-        if (!is_kind(*w,"cilinder")) refuse("face path requires a cylindrical workpiece");
+        if (!is_kind(*w,"cylinder")) refuse("face path requires a cylindrical workpiece");
         V3 a=(*w)[1].v3(),b=(*w)[2].v3();
         c={a[0],transverse?a[2]:a[1]}; r=(*w)[3].num();
         double z0=std::min(dot(a,n),dot(b,n)),z1=std::max(dot(a,n),dot(b,n));

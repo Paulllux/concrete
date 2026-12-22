@@ -4,6 +4,7 @@
 #include "nurbs/spline.h"
 #include <map>
 #include <memory>
+#include <optional>
 
 namespace wkern::nurbs {
 using namespace free11;
@@ -29,6 +30,9 @@ Curve bezier(std::vector<P> p,Row w={});
 Curve line(P a,P b);
 Curve times(Curve);
 Curve edge(const Patch&,int i); // from (0,0), counterclockwise
+// The same curve in another parametrization, in either direction (e.g. a rolling ball arc of two pieces): every sample of a lies on
+// b within the resolution of a solid (nearest point: grid, then Newton).
+bool same_shape(const Curve& a,const Curve& b);
 using Loop=std::vector<Curve>;
 Curve chain(const Loop& pieces);
 Loop times(Loop);
@@ -53,6 +57,9 @@ struct Field {
     bool around=false,complete=false;
     std::array<int,4> side{}; // full patch, 0 at a collapsed side
     std::shared_ptr<const Analytic> analytic;
+    // The patch is a full turn of its first row about the line through this point along z, and STEP gets it as such: a reader
+    // then finds the angle of a point apart from its place on the meridian, also where the meridian stands still at the axis.
+    std::optional<P> turned;
 };
 struct Solid {
     static constexpr double resolution=1e-8; // points this close (mm) are one point, unless they have different names
@@ -65,6 +72,7 @@ struct Solid {
     bool parts=false;
     double deviation=0; // largest measured deviation on approximated faces in mm
     void scale(double factor,P center={});
+    void stretch(P factor); // each axis by its own factor
     // names: the boundary of the face (counterclockwise from outside) whose curves carry names; the sides of the patch take them.
     void append(const Patch&,bool around=false,Loop names={});
     // The outer loop runs counterclockwise seen from outside, also with around=true.
@@ -72,7 +80,8 @@ struct Solid {
     void trim(const Patch&,const Loop& outer,const std::vector<Loop>& holes={},bool around=false);
     void cylinder(P origin,P axis,double radius,const Loop& outer,bool around=false);
     void check() const;
-    Build measure_and_triangulate(bool with_mesh=true) const; // without mesh: only the quadrature
+    // Without mesh: only the quadrature. any_sense: also a shell with its inside out, whose volume comes out negative.
+    Build measure_and_triangulate(bool with_mesh=true,bool any_sense=false) const;
     P moment() const; // first moments (integral of x, y, z over the volume), quadrature as in the measurement
 private:
     std::map<int,Id> named;                     // name of a point -> its number, while building
@@ -92,6 +101,9 @@ struct Chart {
     Jet surface_area(double u,double v) const;
 };
 Mesh triangulate(const Solid& g);
+// Refuses a solid with a face whose edges cross or touch outside their common vertices, or a planar face that is inside out
+// (loop_check.cpp). Solid::check looks at the topology only.
+void check_loops(const Solid& g);
 bool quadric(Solid&,const parameters::W& ops);
 void offset_block(Solid&,P low,P high,double distance,P bore={},double radius=0);
 void cut_radial_lower(Solid&,const Patch&,P floor,double radius,P height);
@@ -101,15 +113,21 @@ bool drafting(Solid&,const parameters::W&);
 void close_prisms(Solid&,const std::vector<std::pair<P,P>>& blocks,double degrees,double outer,double inner);
 struct Transition {
     double width,height;
-    enum OpKind { arc,segment,conical,g2 } kind=arc;
+    enum OpKind { arc,segment,conical,g2,given } kind=arc;
     double rho=0;
+    std::vector<std::array<double,2>> poles; // given: (1, 0) at the end of height, (0, 1) at that of width, (0, 0) the edge
 };
 void edit_edge(Solid&,const Solid&,const std::string& choice,Transition);
 void edit_angle(Solid&,P low,P high,int direction,int side1,int side2,Transition);
 void offset_prism(Solid&,const Solid&,double distance);
 void offset_revolution(Solid&,const Solid&,double distance,bool cavity=false);
+// What is at least t inside the ellipsoid of revolution about z with half axes a (equator) and b and center c, also past its
+// least radius of curvature. False (nothing done) where t is well below that radius.
+bool shrink_spheroid(Solid&,const algebra::Fraction& a,const algebra::Fraction& b,P c,const algebra::Fraction& t,bool cavity);
 void thicken(Solid&,const Patch&,double distance);
 void guides(Solid&,const spline11::Command&);
+// From a to z at an even pace, meanwhile turned about the z axis by an angle in radians (loft.cpp).
+Curve spiral(P a,P z,double angle);
 void cut_lower_face(Solid&,const Patch&,P height); // z <= height.x + height.y*x + height.z*y
 void subtract_block(Solid&,const Patch&,P low,P high);
 void subtract_cylinder(Solid&,const Patch&,P base,double radius,double top);

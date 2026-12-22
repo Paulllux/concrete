@@ -191,7 +191,7 @@ void close_prisms(Solid& g,const Blocks& blocks,double degrees,double outer,doub
 bool drafting(Solid& g,const parameters::W& recipe) {
     using parameters::W;
     auto& o=recipe.a;
-    if (o.size()<2 || o[1].a.empty() || o[1].a.front().s!="blokken") return false;
+    if (o.size()<2 || o[1].a.empty() || o[1].a.front().s!="blocks") return false;
     auto number=[](const W& w) {
         require(w.kind=='#',"number expected for drafted blocks");
         double x=std::stod(w.s);
@@ -209,10 +209,10 @@ bool drafting(Solid& g,const parameters::W& recipe) {
         P p=point(b[0]);
         blocks.push_back({p,p+point(b[1])});
     }
-    require(o.size()==6 && o[2].a.size()==2 && o[2].a[0].s=="lossing" &&
-        o[3].a.size()==3 && o[3].a[0].s=="afrond" && o[3].a[1].s=="alle" &&
-        o[4].a.size()==1 && o[4].a[0].s=="verenig" &&
-        o[5].a.size()==3 && o[5].a[0].s=="afrond" && o[5].a[1].s=="binnen",
+    require(o.size()==6 && o[2].a.size()==2 && o[2].a[0].s=="draft" &&
+        o[3].a.size()==3 && o[3].a[0].s=="fillet" && o[3].a[1].s=="all" &&
+        o[4].a.size()==1 && o[4].a[0].s=="unite" &&
+        o[5].a.size()==3 && o[5].a[0].s=="fillet" && o[5].a[1].s=="inside",
         "expected draft, fillet of all edges, union and fillet of inner corners");
     close_prisms(g,blocks,number(o[2].a[1]),number(o[3].a[2]),number(o[5].a[2]));
     return true;

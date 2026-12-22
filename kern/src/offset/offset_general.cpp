@@ -16,7 +16,7 @@
 //
 // The union goes through the general boolean operation (patches::boolean): coincident faces and strips (a sweep and
 // its neighbor along a tangent edge share their strip exactly) and exactly tangent surfaces are decided there.
-#include "offset/offset.h"
+#include "offset/parallel_faces.h"
 #include "exact/orientation.h"
 #include "core/types.h"
 #include "boolean/patches.h"
@@ -105,15 +105,11 @@ std::vector<Curve> loop(const Solid& g,const std::vector<int>& l) {
     return out;
 }
 
-// Three points on the surface of a planar face (point, point plus x, point plus z x x).
+// Three points on the surface of a planar face.
 bool three(const Field& v,std::array<std::array<double,3>,3>& p) {
-    if (v.analytic && v.analytic->kind==0) {
-        const auto& a=*v.analytic;
-        const P b=a.o+a.x,c=a.o+cross(a.z,a.x);
-        p={{{a.o.x,a.o.y,a.o.z},{b.x,b.y,b.z},{c.x,c.y,c.z}}};
-        return true;
-    }
-    return false;
+    if (!v.analytic || v.analytic->kind!=0) return false;
+    p=rolling_ball::three_points(*v.analytic);
+    return true;
 }
 
 // A piece of the normal sweep of face f of g as a closed solid: between two images of the face under the maps M0
@@ -684,7 +680,7 @@ static rolling_ball::Hull sphere_shrink(const rolling_ball::Hull& r,const Solid&
                     out->deviation=std::max(out->deviation,r.deviation);
                     return *out;
                 }
-                if (environment_set("WKERN_ROND_SPOOR")) std::fprintf(stderr,"ball shrink direct: %s\n",reason.c_str());
+                if (environment_set("WKERN_ROUND_TRACE")) std::fprintf(stderr,"ball shrink direct: %s\n",reason.c_str());
             }
             if (opens) throw Unsupported("cavity as shifted half-spaces: "+reason);
         }
@@ -756,7 +752,7 @@ static rolling_ball::Hull sphere_shrink(const rolling_ball::Hull& r,const Solid&
         what.push_back("half-space of face "+std::to_string(f));
     }
     patches::Options o;
-    const bool trace=environment_set("WKERN_ROND_SPOOR");
+    const bool trace=environment_set("WKERN_ROUND_TRACE");
     Solid U=S;
     for (std::size_t i=0;i<pieces.size();++i) {
         if (trace) std::fprintf(stderr,"ball shrink: subtraction %zu of %zu, %s\n",i+1,pieces.size(),what[i].c_str());
@@ -773,7 +769,21 @@ static rolling_ball::Hull sphere_shrink(const rolling_ball::Hull& r,const Solid&
     return out;
 }
 
-rolling_ball::Hull general_offset(const rolling_ball::Hull& r,double d) { return offset_intern(r,d,{}); }
+// Shrinking by t: the general route, and where that refuses a convex body its own faces moved inward (shrink_convex: drafted
+// walls with cones between them). convex: the refusal is about that last way.
+static rolling_ball::Hull shrink(const rolling_ball::Hull& r,double t,const Free& opened,const std::vector<char>& stays,bool& convex) {
+    convex=false;
+    try { return offset_intern(r,-t,opened); }
+    catch (const std::exception&) {
+        try { return shrink_convex(r,t,stays,convex); }
+        catch (const std::exception&) { if (convex) throw; }
+        throw;
+    }
+}
+rolling_ball::Hull general_offset(const rolling_ball::Hull& r,double d) {
+    bool convex;
+    return d<0?shrink(r,-d,{},{},convex):offset_intern(r,d,{});
+}
 static rolling_ball::Hull offset_intern(const rolling_ball::Hull& r,double d,const Free& freeform) {
     require(d!=0,"offset: distance zero");
     // Shrinking is growing the complement (Rossignac and Requicha 1986, 2.1: S |* t = c*((c*S) |* t)): all points
@@ -792,44 +802,12 @@ static rolling_ball::Hull offset_intern(const rolling_ball::Hull& r,double d,con
     std::vector<int> forward(nr,-1),back(nr,-1);
     for (std::size_t f=0;f<S.fields.size();++f) for (auto& l:S.fields[f].loops) for (int id:l)
         (id>0?forward:back)[std::size_t(std::abs(id)-1)]=int(f);
-    // Tangent (exact): plane and cylinder, two surfaces that are the same, cylinder and sphere of the same radius with
-    // the center on the axis.
-    auto tangential=[&](const Field& a,const Field& b)->bool {
-        const Analytic* x=a.analytic.get();
-        const Analytic* y=b.analytic.get();
-        if (!x || !y) return false;
-        if (x->kind>y->kind) std::swap(x,y);
-        const double zo[3]={y->o.x,y->o.y,y->o.z},zz[3]={y->z.x,y->z.y,y->z.z};
-        // Two pieces of one plane with the same outward side (a union that left a wall and its extension side by side).
-        if (x->kind==0 && y->kind==0) {
-            const double xo[3]={x->o.x,x->o.y,x->o.z},xz[3]={x->z.x,x->z.y,x->z.z};
-            return (dot(x->z,y->z)>0)==(x->sense==y->sense) && exact::parallel(xz,zz) && exact::perpendicular(xz,xo,zo);
-        }
-        if (x->kind==0 && y->kind==1) {
-            std::array<std::array<double,3>,3> p;
-            if (!three(x==a.analytic.get()?a:b,p)) return false;
-            return exact::cylinder_touches_face(p[0].data(),p[1].data(),p[2].data(),zo,zz,y->r)!=0;
-        }
-        if (x->kind==1 && y->kind==3) {
-            const double xo[3]={x->o.x,x->o.y,x->o.z},xz[3]={x->z.x,x->z.y,x->z.z};
-            return x->r==y->r && exact::sphere_touches_cylinder(zo,0,xo,xz,0);
-        }
-        if (x->kind==y->kind && (x->kind==1 || x->kind==3)) {
-            const double xo[3]={x->o.x,x->o.y,x->o.z},xz[3]={x->z.x,x->z.y,x->z.z};
-            if (x->kind==3) return x->o==y->o && x->r==y->r;
-            // The same cylinder: equal radius, parallel axes, the point of one on the axis of the other.
-            return x->r==y->r && exact::parallel(xz,zz) && exact::sphere_touches_cylinder(zo,0,xo,xz,0);
-        }
-        return false;
-    };
     std::vector<char> kind(nr,'h'); // 'r' tangent, 'b' sharp convex, 'h' sharp concave
     for (std::size_t e=0;e<nr;++e) {
         require(forward[e]>=0 && back[e]>=0,"offset: edge without two faces");
         const Field& v1=S.fields[std::size_t(forward[e])];
         const Field& v2=S.fields[std::size_t(back[e])];
-        // Tangent: exactly on the surfaces, or by construction (Hull::touch: a rounding touches the faces its ball
-        // rolled on, even where that does not come out exact in doubles).
-        if (tangential(v1,v2) || (v1.analytic && v2.analytic && rolling_ball::touch_through_construction(r,*v1.analytic,*v2.analytic))) {
+        if (v1.analytic && v2.analytic && rolling_ball::tangent(r,*v1.analytic,*v2.analytic)) {
             kind[e]='r';
             continue;
         }
@@ -1031,7 +1009,7 @@ static rolling_ball::Hull offset_intern(const rolling_ball::Hull& r,double d,con
     for (auto& [pi,rib]:at_point) if (is_angle(pi)) { pieces.push_back(sphere(S.points[pi],t)); what.push_back("ball in a corner"); }
     for (std::size_t i=0;i<over_axis.size();++i) { pieces.push_back(std::move(over_axis[i])); what.push_back(what_over_axis[i]); }
     patches::Options o;
-    const bool trace=environment_set("WKERN_ROND_SPOOR");
+    const bool trace=environment_set("WKERN_ROUND_TRACE");
     Solid U=S;
     for (std::size_t i=0;i<pieces.size();++i) {
         if (trace) std::fprintf(stderr,"general offset: %s %zu of %zu, %s\n",shrink?"subtraction":"union",i+1,pieces.size(),
@@ -1110,16 +1088,21 @@ rolling_ball::Hull general_shell(const rolling_ball::Hull& r,const std::vector<P
     catch (const std::exception&) {
         // The cavity below its opening is the body shrunk from every face but the opened ones. For a convex body whose
         // roundings all go back to its planes that is an intersection of shifted half-spaces grown by r - t
-        // (sphere_shrink), ending on the opened planes where the faces around them stand perpendicular to them. It
+        // (sphere_shrink), ending on the opened planes where the faces around them stand perpendicular to them; for
+        // other convex bodies (drafted walls) their own faces moved inward (shrink_convex). It
         // touches the boundary of the body only inside those planes, so there is no intersection to compute
         // (rolling_ball::open_cavity). After the subtraction, not before it: where that works its result stays what it
         // was.
         Free opened;
         for (std::size_t f:chosen) opened.push_back({S.fields[f].c,S.fields[f].n,true});
+        std::vector<char> stays(r.faces.size(),0);
+        for (std::size_t j=0;j<stays.size();++j) for (std::size_t f:chosen)
+            stays[j]=stays[j] || rolling_ball::same_surface(*S.fields[f].analytic,r.faces[j].d);
         std::optional<rolling_ball::Hull> cavity;
-        try { cavity=offset_intern(r,-t,opened); }
-        catch (const std::exception&) {} // no such body: the subtraction's own reason stands
-        if (!cavity) throw;
+        bool convex=false;
+        try { cavity=shrink(r,t,opened,stays,convex); }
+        catch (const std::exception&) { if (convex) throw; }
+        if (!cavity) throw; // no such body: the subtraction's own reason stands
         return rolling_ball::open_cavity(r,*cavity);
     }
 }

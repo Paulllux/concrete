@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <memory>
 #include "core/libm.h"
+#include "core/instr.h"
 
 namespace wkern::body_sweep {
 namespace {
@@ -16,11 +17,13 @@ using Profile = std::function<V2(double)>;
 struct AroundAxis {
     System s;
     V3 point(double r,double z,double h) const {
-        return s.back({r*dmath::cos(h),r*dmath::sin(h),z});
+        const auto t=dmath::sincos(h);
+        return s.back({r*t.c,r*t.s,z});
     }
     V3 op(V2 q,double h) const {return point(q[0],q[1],h);}
     V3 rotate(V3 q,double h) const {
-        return s.back({q[0]*dmath::cos(h)-q[1]*dmath::sin(h),q[0]*dmath::sin(h)+q[1]*dmath::cos(h),q[2]});
+        const auto t=dmath::sincos(h);
+        return s.back({q[0]*t.c-q[1]*t.s,q[0]*t.s+q[1]*t.c,q[2]});
     }
 };
 struct Window {
@@ -42,30 +45,30 @@ ShapeLine shape_line(AroundAxis axis,Profile f) {
     V2 p=f(0),m=f(0.5),q=f(1),e=min2(q,p),g=min2(m,p);
     double L=distance(p,q),eps=2e-10*std::max(1.,L),det=kr(e,g);
     if(L<eps) refuse("rotation: coinciding ends of a meridian");
-    if(std::abs(det)<=eps*L) {
+    if(instr::abs(det)<=eps*L) {
         bool segment=true;
-        for(int i=1;i<32;++i) if(std::abs(kr(e,min2(f(i/32.),p)))>eps*L) segment=false;
+        for(int i=1;i<32;++i) if(instr::abs(kr(e,min2(f(i/32.),p)))>eps*L) segment=false;
         if(segment) {
             auto h=straight(p,q);
             V3 c=axis.point(0,m[1],0);
-            if(std::abs(e[1])<=eps) return {h,flat()};
-            if(std::abs(e[0])<=eps) return {h,cylinder(c,axis.s.a,m[0])};
+            if(instr::abs(e[1])<=eps) return {h,flat()};
+            if(instr::abs(e[0])<=eps) return {h,cylinder(c,axis.s.a,m[0])};
             return {h,cone(c,axis.s.a,m[0],dmath::atan(e[0]/e[1]))};
         }
     } else {
         const double a=in2(e,e)/(2*det),b=in2(g,g)/(2*det);
         V2 c{p[0]+a*g[1]-b*e[1],p[1]-a*g[0]+b*e[0]};
         double r=distance(p,c);
-        bool arc=std::abs(c[0])<eps || c[0]>0;
+        bool arc=instr::abs(c[0])<eps || c[0]>0;
         for(int i=1;i<32 && arc;++i)
-            if(std::abs(distance(f(i/32.),c)-r)>eps) arc=false;
+            if(instr::abs(distance(f(i/32.),c)-r)>eps) arc=false;
         if(arc) {
             double t0=dmath::atan2(p[1]-c[1],p[0]-c[0]),t1=dmath::atan2(q[1]-c[1],q[0]-c[0]);
             if(det<0 && t1<t0) t1+=2*PI;
             if(det>0 && t1>t0) t1-=2*PI;
             auto h=[=](double u) {double t=t0+(t1-t0)*u;return V2{c[0]+r*dmath::cos(t),c[1]+r*dmath::sin(t)};};
             V3 C=axis.point(0,c[1],0);
-            if(std::abs(c[0])<eps) return {h,sphere(C,r)};
+            if(instr::abs(c[0])<eps) return {h,sphere(C,r)};
             return {h,torus(C,axis.s.a,c[0],r)};
         }
     }
@@ -155,10 +158,10 @@ void swaps(const swept10::dv::Shape& T,double z0,double z1,std::vector<double>& 
         for(size_t j=0;j<i;++j) {
             auto v=h[j];
             double a=in2(p.dp,p.dp)-in2(v.dp,v.dp),b=2*(in2(p.dp,p.p)-in2(v.dp,v.p)),c=in2(p.p,p.p)-in2(v.p,v.p);
-            if(std::abs(a)<1e-12) {
-                if(std::abs(b)>1e-12) zero(c,b);
+            if(instr::abs(a)<1e-12) {
+                if(instr::abs(b)>1e-12) zero(c,b);
             } else if(b*b>4*a*c) {
-                double d=std::sqrt(b*b-4*a*c);
+                double d=instr::sqrt(b*b-4*a*c);
                 zero(b+d,2*a);
                 zero(b-d,2*a);
             }
@@ -167,7 +170,7 @@ void swaps(const swept10::dv::Shape& T,double z0,double z1,std::vector<double>& 
 }
 void orders(std::vector<double>& z) {
     std::stable_sort(z.begin(),z.end());
-    z.erase(std::unique(z.begin(),z.end(),[](double a,double b){return std::abs(a-b)<1e-9;}),z.end());
+    z.erase(std::unique(z.begin(),z.end(),[](double a,double b){return instr::abs(a-b)<1e-9;}),z.end());
 }
 
 // All non-horizontal edges of the shadow. The section at a given height must be one interval in radius. A small circle
@@ -280,7 +283,7 @@ std::vector<Profile> bounds(ShapePtr t,Window w,bool cut) {
                 if(distance(p,q)<1e-9) continue;
                 bool ok=true;
                 for(size_t k:{i,j}) for(int n=0;n<9;++n)
-                    if(std::abs(kr(d,min2(edge[k](n/8.),p)))>1e-10*distance(p,q)) ok=false;
+                    if(instr::abs(kr(d,min2(edge[k](n/8.),p)))>1e-10*distance(p,q)) ok=false;
                 if(!ok) continue;
                 edge[i]=straight(p,q);
                 edge.erase(edge.begin()+std::ptrdiff_t(j));
@@ -539,7 +542,7 @@ void sliding_disk(Shell& s,AroundAxis axis,double D,double r,double z0,double z1
 
 void sphere_arc(Shell& s,AroundAxis axis,V3 m,double r,double a,double b) {
     double D=dmath::hypot(m[0],m[1]),phi=dmath::atan2(m[1],m[0]);
-    if(!(b-a<=PI && D>0 && r>0 && std::abs(r-D)>1e-10))
+    if(!(b-a<=PI && D>0 && r>0 && instr::abs(r-D)>1e-10))
         refuse("rotation: horn point or overlapping end arcs of a ball");
     a+=phi;
     b+=phi;
@@ -554,8 +557,8 @@ void sphere_arc(Shell& s,AroundAxis axis,V3 m,double r,double a,double b) {
         for(int flank:{-1,1}) {
             if(flank<0 && !inner) continue;
             auto f=[=](double u,double v) {
-                double h=va+(vb-va)*v;
-                return axis.point(D+flank*r*dmath::cos(h),m[2]+r*dmath::sin(h),a+(b-a)*u);
+                const auto h=dmath::sincos(va+(vb-va)*v);
+                return axis.point(D+flank*r*h.c,m[2]+r*h.s,a+(b-a)*u);
             };
             s.piece(f,torus(axis.point(0,m[2],0),axis.s.a,D,r),flank<0);
         }
@@ -583,7 +586,7 @@ void skew(Shell& s,AroundAxis axis,V3 p,V3 q,double r,double a,double b,Window w
         refuse("rotation: cylinder requires an oblique axis and at most half a turn");
     V3 X{A[0]/st,A[1]/st,0},V{-X[1],X[0],0},U=cross(V,A);
     double y=dot(p,V);
-    if(!(std::abs(y)>r)) refuse("rotation: contact line across the flat end of the oblique cylinder");
+    if(!(instr::abs(y)>r)) refuse("rotation: contact line across the flat end of the oblique cylinder");
     // At every height the ellipse of the extended lateral surface has exactly one nearest and one farthest point if
     // its center lies further from O than the largest distance to its evolute.
     double d=st*r/ct;
@@ -591,7 +594,7 @@ void skew(Shell& s,AroundAxis axis,V3 p,V3 q,double r,double a,double b,Window w
     double M=dmath::hypot(std::max({lo,-hi,0.}),y);
     if(M<=r*st*st/(ct*ct)) refuse("rotation: contact folds over on the oblique cylinder");
     if(dmath::hypot(std::max({dot(p,X),-dot(q,X),0.}),y)-r<=w.r0 ||
-       dmath::hypot(std::max(std::abs(dot(p,X)),std::abs(dot(q,X))),y)+r>=w.r1 ||
+       dmath::hypot(std::max(instr::abs(dot(p,X)),instr::abs(dot(q,X))),y)+r>=w.r1 ||
        p[2]-st*r<=w.z0 || q[2]+st*r>=w.z1)
         refuse("rotation: oblique cylinder touches the workpiece edge");
     revolve(s,axis,0,2*PI,{
@@ -601,7 +604,7 @@ void skew(Shell& s,AroundAxis axis,V3 p,V3 q,double r,double a,double b,Window w
     auto angle=[=](double v){return dmath::atan2(ct*y,dot(p+v*(q-p),X));};
     auto lateral=[=](double u,double v,double h){
         double t=angle(v)+u*PI;
-        return axis.rotate(p+v*(q-p)+r*(dmath::cos(t)*U+dmath::sin(t)*V),h);
+        return axis.rotate(p+v*(q-p)+r*on_circle(t,U,V),h);
     };
     for(int k:{0,1}) {
         double h=k?a:b;
@@ -665,8 +668,8 @@ void beside(Shell& s,AroundAxis axis,double D,double l,double h,double r,double 
     for(size_t i=1;i<knots.size();++i) {
         double va=knots[i-1],vb=knots[i];
         auto point=[=](double x,double y,double v,double phi){
-            double t=va+(vb-va)*v;
-            return axis.rotate({D+x*r*dmath::cos(t),y,z0+r*dmath::sin(t)},phi);
+            const auto t=dmath::sincos(va+(vb-va)*v);
+            return axis.rotate({D+x*r*t.c,y,z0+r*t.s},phi);
         };
         for(int flank:{-1,1}) {
             double phi=flank>0?b:a,y=flank>0?h:l;
@@ -703,7 +706,7 @@ void cross_cone(Shell& s,AroundAxis axis,V3 p,V3 q,double r,double a,double b) {
     if(!(delta<beta && beta+delta<PI/2 && U>dmath::hypot(z,c*dmath::cos(H))))
         refuse("rotation: visible end face or coinciding tangent of the cone");
     double middle=(a+b)/2+dmath::atan2(W[1],W[0]);
-    double bound=H+dmath::acos(std::sqrt(U*U-z*z)/c);
+    double bound=H+dmath::acos(instr::sqrt(U*U-z*z)/c);
     if(bound<=PI-H) refuse("rotation: end branch cuts the inner wall for a short arc");
     V3 O=axis.point(0,m[2],0);
     // In a meridian at angle phi from the middle the nearest and farthest position give t = z sin(latitude)+g
@@ -715,7 +718,7 @@ void cross_cone(Shell& s,AroundAxis axis,V3 p,V3 q,double r,double a,double b) {
         double d=dmath::sin(delta),mid_value=(small(f)+large(f))/2,difference=(large(f)-small(f))/2;
         double A=z*z-d*d,B=z*mid_value,C=mid_value*mid_value+k*k*difference*difference-d*d;
         if(B*B-A*C<0) refuse("rotation: intersection branch of the cone vanishes");
-        return dmath::atan((-B-std::sqrt(B*B-A*C))/A);
+        return dmath::atan((-B-instr::sqrt(B*B-A*C))/A);
     };
     double frac=(PI/2-beta)/(PI/2+seam(PI-H));
     if(!(frac>0 && frac<1)) refuse("rotation: cone apex falls inside the seam");
@@ -737,7 +740,7 @@ void cross_cone(Shell& s,AroundAxis axis,V3 p,V3 q,double r,double a,double b) {
             auto row=slice(f);
             double t=row[face]+v*(row[face+1]-row[face]);
             double x=dmath::cos(t),y=dmath::sin(t),g=low?small(f):large(f);
-            double h=dmath::hypot(std::sqrt((c-g)*(c+g)),z*x-g*y);
+            double h=dmath::hypot(instr::sqrt((c-g)*(c+g)),z*x-g*y);
             double d=zone?dmath::hypot(L,r):l*k/(h-k*(z*y+g*x));
             return V2{d*x,m[2]+d*y};
         };
@@ -777,9 +780,10 @@ struct Overlap {
     double D,R,r,c,tan_angle,middle,start;
     double contact[2]{},swap_ends[2]{};
 
-    double radius(double h) const {return std::sqrt(std::max(0.,(R-h)*(R+h)));}
+    double radius(double h) const {return instr::sqrt(std::max(0.,(R-h)*(R+h)));}
     V2 ellipse(double h,double t) const {
-        return {D+r*dmath::cos(t),tan_angle*h+(r/c)*dmath::sin(t)};
+        const auto w=dmath::sincos(t);
+        return {D+r*w.c,tan_angle*h+(r/c)*w.s};
     }
     // Zeros of (x²+y²)' on the ellipse. Below the curvature bound checked beforehand there is one on each of the two
     // chosen quadrants.
@@ -790,7 +794,7 @@ struct Overlap {
             double a=k*h/c+r*k*k*dmath::sin(p+angle),b=r*k*k*dmath::cos(p+angle);
             double step=(D*u-a*v)/((D-b)*v+a*u);
             angle-=step;
-            if(std::abs(step)<1e-14) return p+angle;
+            if(instr::abs(step)<1e-14) return p+angle;
         }
         refuse("rotation: radial tangent of the ellipse not determined");
     }
@@ -821,8 +825,8 @@ struct Overlap {
 void unite(Shell& s,AroundAxis axis,Window w,const Json& j,double a,double b) {
     if(j.size()!=3) refuse("rotation: union requires two overlapping tools");
     const Json* x=&j[1],*y=&j[2];
-    if(is_kind(*x,"cilinder")) std::swap(x,y);
-    if(!is_kind(*x,"bol") || !is_kind(*y,"cilinder"))
+    if(is_kind(*x,"cylinder")) std::swap(x,y);
+    if(!is_kind(*x,"sphere") || !is_kind(*y,"cylinder"))
         refuse("rotation: overlapping end positions only for disk and ellipse sections");
     auto p=axis.s.to((*x)[1].v3()),u=axis.s.to((*y)[1].v3()),v=axis.s.to((*y)[2].v3());
     if(v[2]<u[2]) std::swap(u,v);
@@ -831,9 +835,9 @@ void unite(Shell& s,AroundAxis axis,Window w,const Json& j,double a,double b) {
     double c=n[2],d=dmath::hypot(n[0],n[1]),H=w.z1-z;
     if(!(D>R && R>r && r>0 && c>1e-9 && d>1e-9 && z-R>w.z0 && H>R))
         refuse("rotation: union requires an internal ball and an inclined cylinder");
-    if(norm(cross(u-p,n))>1e-10 || norm(u-p)>=std::sqrt(R*R-r*r) || v[2]-r*d<=w.z1)
+    if(norm(cross(u-p,n))>1e-10 || norm(u-p)>=instr::sqrt(R*R-r*r) || v[2]-r*d<=w.z1)
         refuse("rotation: only coaxial overlap without visible end faces");
-    if(std::abs(n[0]*p[0]+n[1]*p[1])>1e-10 || p[0]*n[1]-p[1]*n[0]<=0)
+    if(instr::abs(n[0]*p[0]+n[1]*p[1])>1e-10 || p[0]*n[1]-p[1]*n[0]<=0)
         refuse("rotation: ellipse does not move forward tangentially");
     double k=d/c,M=std::max(R,k*H+r/c);
     if(D-M<=w.r0 || D+M>=w.r1) refuse("rotation: union can touch the side wall");
@@ -842,7 +846,7 @@ void unite(Shell& s,AroundAxis axis,Window w,const Json& j,double a,double b) {
     b+=phi;
     if(!(a+margin<w.a && a-margin>w.b-2*PI && b-margin>w.a && b+margin<w.b))
         refuse("rotation: insufficient overlap of the angle intervals");
-    double m=c*std::sqrt(R*R-r*r);
+    double m=c*instr::sqrt(R*R-r*r);
     Overlap g{D,R,r,c,k,m,m-r*d};
     if(!(g.start>r*d && D>2*r*k*k && g.start>k*g.radius(g.start) && dmath::hypot(D-r,k*H)<D))
         refuse("rotation: non-monotone transition from disk to ellipse");
@@ -884,8 +888,9 @@ void unite(Shell& s,AroundAxis axis,Window w,const Json& j,double a,double b) {
             entry[i].push_back([=](double t){return wall(0,t);});
             if(high==H) lid[1].push_back([=](double f){return wall(i?f:1-f,1);});
             auto end=[=](double f,double t) {
-                double h=height(t),q=g.radius(h),v0=f*g.arc(h,i);
-                return axis.rotate({D+sign*q*dmath::cos(v0),q*dmath::sin(v0),z+h},b);
+                double h=height(t),q=g.radius(h);
+                const auto v0=dmath::sincos(f*g.arc(h,i));
+                return axis.rotate({D+sign*q*v0.c,q*v0.s,z+h},b);
             };
             if(first) s.piece(end,circle,!i);
             if(mid>g.contact[i]) {
@@ -926,28 +931,28 @@ void rotate(Shell& s,const Recipe& r) {
     double a=std::min(bw.from,bw.until),b=std::max(bw.from,bw.until);
     bool whole=b-a>=2*PI-1e-12;
     if(!(a<b)) refuse("rotation: empty angle interval");
-    if(is_kind(j,"kegel") && !r.workpiece && j[3].num()==0)
+    if(is_kind(j,"cone") && !r.workpiece && j[3].num()==0)
         return cross_cone(s,axis,axis.s.to(j[1].v3()),axis.s.to(j[2].v3()),j[4].num(),a,b);
-    if(is_kind(j,"bol")) {
+    if(is_kind(j,"sphere")) {
         if(r.workpiece) refuse("rotation: ball arc through a workpiece");
         return sphere_arc(s,axis,axis.s.to(j[1].v3()),j[2].num(),a,b);
     }
-    if(is_kind(j,"cilinder") && !whole) {
+    if(is_kind(j,"cylinder") && !whole) {
         V3 p=axis.s.to(j[1].v3()),q=axis.s.to(j[2].v3());
         double R=j[3].num();
         if(dmath::hypot(q[0]-p[0],q[1]-p[1])<1e-10 && dmath::hypot(p[0],p[1])<R) {
             double phi=dmath::atan2(p[1],p[0]);
             return sliding_disk(s,axis,dmath::hypot(p[0],p[1]),R,std::min(p[2],q[2]),std::max(p[2],q[2]),a+phi,b+phi,r.workpiece);
         }
-        if(!r.workpiece && std::abs(q[2]-p[2])<1e-10) {
+        if(!r.workpiece && instr::abs(q[2]-p[2])<1e-10) {
             V3 Y=unit(q-p),X=cross(Y,V3{0,0,1});
             double l=dot(p,Y),h=dot(q,Y),D=dot(p,X),phi=dmath::atan2(X[1],X[0]);
-            if(std::abs(D)<1e-10)
+            if(instr::abs(D)<1e-10)
                 return transverse(s,axis,-l,h,R,p[2],a+phi+PI/2,b+phi+PI/2);
             return beside(s,axis,D,l,h,R,p[2],a+phi,b+phi);
         }
     }
-    if(!r.workpiece || is_kind(*r.workpiece,"doos")) {
+    if(!r.workpiece || is_kind(*r.workpiece,"cuboid")) {
         ShapePtr t=read_shape(j,axis.s);
         if(!whole) {
             if(r.workpiece) refuse("rotation: plunge into a workpiece that is not rotationally symmetric");
@@ -971,20 +976,20 @@ void rotate(Shell& s,const Recipe& r) {
     }
     auto& wj=*r.workpiece;
     Window w{};
-    if(is_kind(wj,"ringsector")) {
+    if(is_kind(wj,"ring_sector")) {
         w={wj[1][0].num(),wj[1][1].num(),wj[2][0].num(),wj[2][1].num(),wj[3][0].num()*PI/180,wj[3][1].num()*PI/180};
         if(!(w.r0>0 && w.r1>w.r0 && w.z1>w.z0 && w.b>w.a && w.b-w.a<=PI))
             refuse("rotation: unknown sector range");
-        if(is_kind(j,"unie")) return unite(s,axis,w,j,a,b);
-    } else if(is_kind(wj,"cilinder") || is_kind(wj,"buis")) {
+        if(is_kind(j,"union")) return unite(s,axis,w,j,a,b);
+    } else if(is_kind(wj,"cylinder") || is_kind(wj,"tube")) {
         V3 p=axis.s.to(wj[1].v3()),q=axis.s.to(wj[2].v3());
         if(dmath::hypot(p[0],p[1])>1e-10 || dmath::hypot(q[0],q[1])>1e-10)
             refuse("rotation: workpiece not concentric with the axis");
         w={wj.size()>4?wj[3].num():0,wj[wj.size()-1].num(),std::min(p[2],q[2]),std::max(p[2],q[2]),0,2*PI};
-        if(!whole && is_kind(j,"cilinder") && w.r0>0)
+        if(!whole && is_kind(j,"cylinder") && w.r0>0)
             return skew(s,axis,axis.s.to(j[1].v3()),axis.s.to(j[2].v3()),j[3].num(),a,b,w);
         if(!whole) refuse("rotation: incomplete revolution through a round workpiece");
-        if(w.r0==0 && is_kind(j,"staand") && norm(cross(axis.s.a,j[2].v3()))>1e-10)
+        if(w.r0==0 && is_kind(j,"revolved_profile") && norm(cross(axis.s.a,j[2].v3()))>1e-10)
             return all_around(s,axis,j,w);
     } else refuse("rotation: workpiece must be a box, ring sector or cylinder");
     ShapePtr t=read_shape(j,axis.s);

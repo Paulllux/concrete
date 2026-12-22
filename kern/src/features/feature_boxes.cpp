@@ -230,8 +230,8 @@ std::set<int> round_faces(Pick k){
 // Full touch ring on an end face. In the section perpendicular to the outline the profile is a quarter circle,
 // also along the corner arcs.
 bool cap_chain(const Box& kernel,R r,const Op& ring,const Op& choice){
-    if(ring.kind!="afrond" || !ring.course.empty() || ring.edges.empty() ||
-       ring.d<=0 || ring.d>=r || choice.kind!="verwijder") return false;
+    if(ring.kind!="fillet" || !ring.course.empty() || ring.edges.empty() ||
+       ring.d<=0 || ring.d>=r || choice.kind!="delete_faces") return false;
     int j=0;
     while(j<3 && kernel.k[2*j] && kernel.k[2*j+1]) ++j;
     if(j==3 || kernel.k[2*j] || kernel.k[2*j+1] ||
@@ -339,8 +339,8 @@ bool flange(Model& m,P a,P b,const Op& o,const Op& v){
         else return false;
     }
     if(!round_face || face!=k) return false;
-    Box outer(a,b,k,r+(v.side=="binnen"?R(0):v.d),false);
-    Box inner(a,b,k,r-(v.side=="buiten"?R(0):v.d),false);
+    Box outer(a,b,k,r+(v.side=="inside"?R(0):v.d),false);
+    Box inner(a,b,k,r-(v.side=="outside"?R(0):v.d),false);
     if(inner.empty()) return false;
     outer.close(m,inner);
     return true;
@@ -359,7 +359,7 @@ bool edit_box9(const Ops& ops,Model& m){
     R r;
     if(ops.size()>2){
         const auto& o=ops[1];
-        if(o.kind!="afrond" || !o.course.empty() || o.d<=0) return false;
+        if(o.kind!="fillet" || !o.course.empty() || o.d<=0) return false;
         auto row=edges(a,b,o);
         if(row.empty() || row.size()!=o.edges.size() || !all_edges(row,k)) return false;
         r=o.d;
@@ -368,7 +368,7 @@ bool edit_box9(const Ops& ops,Model& m){
     if(kernel.empty()) return false;
     if(ops.size()==4){
         if(!cap_chain(kernel,r,ops[2],edit)) return false;
-    } else if(edit.kind=="verwijder"){
+    } else if(edit.kind=="delete_faces"){
         auto over=round_faces(k);
         for(auto& p:edit.points){
             Projection q(kernel,p);
@@ -380,7 +380,7 @@ bool edit_box9(const Ops& ops,Model& m){
         for(int s:over) for(int f=0;f<6;++f) if(s&(1<<f)) rest[f]=true;
         if(round_faces(rest)!=over) return false;
         kernel=Box(a,b,rest,-r,true);
-    } else if(edit.kind=="verplaats" || edit.kind=="verschuif"){
+    } else if(edit.kind=="move_faces" || edit.kind=="offset_faces"){
         Pick chosen{};
         for(auto& p:edit.points){
             int f=Projection(kernel,p).face(r);
@@ -391,7 +391,7 @@ bool edit_box9(const Ops& ops,Model& m){
         // touch conditions stay valid.
         for(int f=0;f<6;++f) if(chosen[f]){
             auto& x=(f%2?kernel.b:kernel.a)[f/2];
-            x=x+(edit.kind=="verplaats"?edit.shift[f/2]:(f%2?edit.d:-edit.d));
+            x=x+(edit.kind=="move_faces"?edit.shift[f/2]:(f%2?edit.d:-edit.d));
         }
         if(kernel.empty()) return false;
     } else return false;
@@ -403,8 +403,8 @@ bool box9(const Ops& ops,Model& m){
     if(x.shape!="box" || x.rotate || ops.size()<2) return false;
     auto& o=ops.back();
     P a=x.angle,b=a+x.sizes;
-    if(ops.size()==3 && o.kind=="afrond" && o.course.empty() &&
-       ops[1].kind=="min" && ops[1].shape=="box" && !ops[1].rotate){
+    if(ops.size()==3 && o.kind=="fillet" && o.course.empty() &&
+       ops[1].kind=="subtract" && ops[1].shape=="box" && !ops[1].rotate){
         // A sphere corner of a fully enclosed recess is the complement of the same operation on the inner box.
         P p=ops[1].angle,q=p+ops[1].sizes;
         for(int j=0;j<3;++j) if(p[j]<=a[j] || q[j]>=b[j]) return false;
@@ -417,32 +417,32 @@ bool box9(const Ops& ops,Model& m){
         Box(a,b,everything,0,true).skin(m,1);
         return true;
     }
-    if(ops.size()==3 && ops[1].kind=="afrond" && o.kind=="verdik") return flange(m,a,b,ops[1],o);
+    if(ops.size()==3 && ops[1].kind=="fillet" && o.kind=="thicken") return flange(m,a,b,ops[1],o);
     if(ops.size()!=2) return false;
-    if(o.kind=="lossing") return draft(m,a,b,o);
-    if(o.kind=="afrond" && o.course.empty()) return sphere_corners(m,a,b,o);
+    if(o.kind=="draft") return draft(m,a,b,o);
+    if(o.kind=="fillet" && o.course.empty()) return sphere_corners(m,a,b,o);
     if(o.kind=="offset"){
         Box out(a,b,everything,o.d,o.cut);
         if(out.empty()) throw Unsupported("offset leaves nothing");
         out.skin(m,1);
-    } else if(o.kind=="schil" || o.kind=="verdik"){
+    } else if(o.kind=="shell" || o.kind=="thicken"){
         Pick k=choose(a,b,o);
-        if(o.kind=="schil") for(auto& z:k) z=!z;
+        if(o.kind=="shell") for(auto& z:k) z=!z;
         if(k==Pick{}) throw Unsupported("no plate faces");
-        Box outer(a,b,k,o.side=="binnen"?R(0):o.d,o.cut);
-        Box inner(a,b,k,o.side=="buiten"?R(0):-o.d,o.cut);
-        if(inner.empty() && o.side=="beide") throw Unsupported("inner plate past the opposite side");
+        Box outer(a,b,k,o.side=="inside"?R(0):o.d,o.cut);
+        Box inner(a,b,k,o.side=="outside"?R(0):-o.d,o.cut);
+        if(inner.empty() && o.side=="both") throw Unsupported("inner plate past the opposite side");
         if(inner.empty()) Box(a,b,everything,0,true).skin(m,1);
         else {
             // Two opposite plates without a connecting wall each have their own closed outer shell.
             if(std::count(k.begin(),k.end(),true)==2) for(int j=0;j<3;++j) if(k[2*j] && k[2*j+1]){
                 auto p=a,q=b;
-                p[j]=a[j]-(o.side=="binnen"?R(0):o.d);
+                p[j]=a[j]-(o.side=="inside"?R(0):o.d);
                 q[j]=inner.a[j];
                 Box(p,q,everything,0,true).skin(m,1);
                 m.part=1;
                 p[j]=inner.b[j];
-                q[j]=b[j]+(o.side=="binnen"?R(0):o.d);
+                q[j]=b[j]+(o.side=="inside"?R(0):o.d);
                 Box(p,q,everything,0,true).skin(m,1);
                 return true;
             }

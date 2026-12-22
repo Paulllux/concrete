@@ -42,23 +42,13 @@ public:
         build(ix,0,int(ix.size()));
     }
     std::size_t magnitude() const { return sheet_.size(); }
+    const Box& box(std::size_t i) const { return sheet_[i]; }
     // Does p lie at one of the boxes?
-    bool at(P p,double m) const {
-        std::vector<int> stack;
-        if (!knots_.empty()) stack.push_back(0);
-        while (!stack.empty()) {
-            const Node& k=knots_[stack.back()];
-            stack.pop_back();
-            if (!box_tree::at(k.d,p,m)) continue;
-            if (k.sheet>=0) return true;
-            stack.push_back(k.a); stack.push_back(k.b);
-        }
-        return false;
-    }
+    bool at(P p,double m) const { return !knots_.empty() && at(0,p,m); }
     // Does one of the boxes touch d?
-    bool touches(const Box& d,double m) const { return !all(d,m,true).empty(); }
+    bool touches(const Box& d,double m) const { return !knots_.empty() && touches(0,d,m); }
     // The indices of the boxes that touch d, ascending.
-    std::vector<std::size_t> all(const Box& d,double m,bool one=false) const {
+    std::vector<std::size_t> all(const Box& d,double m) const {
         std::vector<std::size_t> out;
         std::vector<int> stack;
         if (!knots_.empty()) stack.push_back(0);
@@ -66,12 +56,8 @@ public:
             const Node& k=knots_[stack.back()];
             stack.pop_back();
             if (!box_tree::touches(k.d,d,m)) continue;
-            if (k.sheet>=0) {
-                out.push_back(std::size_t(k.sheet));
-                if (one) return out;
-                continue;
-            }
-            stack.push_back(k.a); stack.push_back(k.b);
+            if (k.sheet>=0) out.push_back(std::size_t(k.sheet));
+            else { stack.push_back(k.a); stack.push_back(k.b); }
         }
         std::stable_sort(out.begin(),out.end());
         return out;
@@ -97,6 +83,15 @@ private:
     struct Node { Box d; int a=-1,b=-1,sheet=-1; };
     std::vector<Box> sheet_;
     std::vector<Node> knots_;
+    // The tree is balanced, so the recursion is at most as deep as the logarithm of the number of boxes.
+    bool at(int i,P p,double m) const {
+        const Node& k=knots_[i];
+        return box_tree::at(k.d,p,m) && (k.sheet>=0 || at(k.b,p,m) || at(k.a,p,m));
+    }
+    bool touches(int i,const Box& d,double m) const {
+        const Node& k=knots_[i];
+        return box_tree::touches(k.d,d,m) && (k.sheet>=0 || touches(k.b,d,m) || touches(k.a,d,m));
+    }
     static double size(const Box& d) { return (d.hi.x-d.lo.x)+(d.hi.y-d.lo.y)+(d.hi.z-d.lo.z); }
     int build(std::vector<int>& ix,int from,int until) {
         const int id=int(knots_.size());

@@ -377,7 +377,7 @@ std::optional<BRep> ring_edge(const std::vector<Operation>& ops,Names* names) {
     for (auto& a:rings) {
         split(b,a,Id(surfaces.size()));
         surfaces.push_back(algebra::torus(a.middle,unit(a.choice.k),a.R,a.choice.d));
-        if (names) names->faces.push_back(std::to_string(a.choice.op)+":afrond:torus");
+        if (names) names->faces.push_back(std::to_string(a.choice.op)+":fillet:torus");
     }
     if (names) mold::label_edges(b,b.exact,*names);
     BRep out;

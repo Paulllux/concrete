@@ -1,11 +1,11 @@
-// Revolution of a planar sketch about an axis over an angle (route "rond", tool):
+// Revolution of a planar sketch about an axis over an angle (route "round", tool):
 //
-//   ["omwenteling", {"o": point on the axis, "as": direction, "x": direction of the start half-plane,
-//                    "schets": [node, ...], "hoek": degrees}]
+//   ["revolution", {"o": point on the axis, "axis": direction, "x": direction of the start half-plane,
+//                    "sketch": [node, ...], "angle": degrees}]
 //
 // The sketch lies in the half-plane through the axis with x: a node [a, rho] is the point o + a axis + rho x (rho >=
 // 0). Nodes as for the chamber: [a, rho] line to the next, [a, rho, r] arc to the next (r > 0 counter-clockwise around
-// axis x x), [a, rho, r, "groot"] arc larger than a half circle. The sketch is closed. The solid is the sketch rotated
+// axis x x), [a, rho, r, "large"] arc larger than a half circle. The sketch is closed. The solid is the sketch rotated
 // from 0 to the angle (0 < angle < 360) about the axis, clockwise seen along the axis.
 //
 // Every element gives an exact surface: a line along the axis a cylinder, perpendicular to the axis a plane, oblique a
@@ -20,6 +20,7 @@
 #include <algorithm>
 #include <cmath>
 #include "core/libm.h"
+#include "core/instr.h"
 
 namespace wkern::rolling_ball {
 namespace {
@@ -40,15 +41,15 @@ struct El {
 Hull revolution(const parameters::W& w) {
     require(w.kind=='{',"revolve: fields expected");
     const P o=point(w.field("o"));
-    const P z=one(point(w.field("as")));
+    const P z=one(point(w.field("axis")));
     P x=point(w.field("x"));
     x=one(x-z*dot(x,z));
     const P y=cross(z,x);
-    const auto* h=w.field("hoek");
+    const auto* h=w.field("angle");
     require(h,"revolve: angle missing");
     const double angle=number(*h)*pi/180;
     require(angle>0 && angle<2*pi-1e-12,"revolve: angle between 0 and 360 degrees (a full revolution not supported yet)");
-    const auto* sch=w.field("schets");
+    const auto* sch=w.field("sketch");
     require(sch && sch->kind=='[' && sch->a.size()>=2,"revolve: sketch with nodes expected");
     struct Node { double a,r,radius=0; bool large=false; };
     std::vector<Node> kn;
@@ -58,8 +59,8 @@ Hull revolution(const parameters::W& w) {
         Node k{number(q.a[0]),number(q.a[1])};
         require(k.r>=0,"revolve: sketch on the other side of the axis");
         if (q.a.size()>=3) k.radius=number(q.a[2]);
-        if (q.a.size()==4) { require(q.a[3].s=="groot","revolve: the fourth field of a node is \"groot\""); k.large=true; }
-        size=std::max({size,std::abs(k.a),k.r,std::abs(k.radius)});
+        if (q.a.size()==4) { require(q.a[3].s=="large","revolve: the fourth field of a node is \"large\""); k.large=true; }
+        size=std::max({size,instr::abs(k.a),k.r,instr::abs(k.radius)});
         kn.push_back(k);
     }
     size+=norm(o);
@@ -72,9 +73,9 @@ Hull revolution(const parameters::W& w) {
         const double L=dmath::hypot(q.a-p.a,q.r-p.r);
         require(L>tol,"revolve: two equal nodes in the sketch");
         if (p.radius!=0) {
-            const double R=std::abs(p.radius);
+            const double R=instr::abs(p.radius);
             require(R>L/2*(1-1e-12),"revolve: arc radius smaller than half the chord");
-            const double hh=std::sqrt(std::max(0.,R*R-L*L/4));
+            const double hh=instr::sqrt(std::max(0.,R*R-L*L/4));
             const double ta=(q.a-p.a)/L,tr=(q.r-p.r)/L;
             e.arc=true; e.ccw=p.radius>0; e.R=R;
             const double s=(e.ccw!=p.large)?1:-1;
@@ -97,7 +98,7 @@ Hull revolution(const parameters::W& w) {
             auto p=pt(j/32.),q=pt((j+1)/32.);
             area+=p[0]*q[1]-p[1]*q[0];
         }
-        require(std::abs(area)>1e-12*size*size,"revolve: sketch without area");
+        require(instr::abs(area)>1e-12*size*size,"revolve: sketch without area");
         if (area<0) {
             std::reverse(els.begin(),els.end());
             for (auto& e:els) { std::swap(e.a0,e.a1); std::swap(e.r0,e.r1); e.ccw=!e.ccw; }
@@ -131,17 +132,17 @@ Hull revolution(const parameters::W& w) {
         Surface d;
         d.o=o; d.z=z; d.x=x;
         if (!e.arc) {
-            if (std::abs(e.r1-e.r0)<=tol) { d.kind=Surface::cylinder; d.r=e.r0; }
-            else if (std::abs(e.a1-e.a0)<=tol) { d.kind=Surface::plane; d.o=o+z*e.a0; }
+            if (instr::abs(e.r1-e.r0)<=tol) { d.kind=Surface::cylinder; d.r=e.r0; }
+            else if (instr::abs(e.a1-e.a0)<=tol) { d.kind=Surface::plane; d.o=o+z*e.a0; }
             else {
                 d.kind=Surface::cone; d.o=o+z*e.a0; d.r=e.r0;
                 d.angle=dmath::atan2(e.r1-e.r0,e.a1-e.a0);
                 if (d.angle>pi/2) d.angle-=pi;
                 if (d.angle<-pi/2) d.angle+=pi;
             }
-        } else if (std::abs(e.rc)<=tol) { d.kind=Surface::sphere; d.o=o+z*e.ac; d.r=e.R; }
+        } else if (instr::abs(e.rc)<=tol) { d.kind=Surface::sphere; d.o=o+z*e.ac; d.r=e.R; }
         else {
-            require(std::abs(std::abs(e.rc)-e.R)>tol,"revolve: horn torus not supported yet");
+            require(instr::abs(instr::abs(e.rc)-e.R)>tol,"revolve: horn torus not supported yet");
             d.kind=Surface::torus; d.o=o+z*e.ac; d.R=e.rc; d.r=e.R;
         }
         // Outward normal in the middle of the element, halfway along the angle.
@@ -152,11 +153,12 @@ Hull revolution(const parameters::W& w) {
         P nn;
         d.foot(pm,nn,pm);
         Piece s{d,dot(nn,outer)>0,{}};
+        auto swept=[&](double a,double r) { return arc(o+z*a,z,in3(a,r,0),in3(a,r,angle)); };
         nurbs::Loop loop;
         loop.push_back(curve(e,0));
-        if (!on_axis(e.r1)) loop.push_back(arc(o+z*e.a1,z,in3(e.a1,e.r1,0),in3(e.a1,e.r1,angle)));
+        if (!on_axis(e.r1)) loop.push_back(swept(e.a1,e.r1));
         loop.push_back(nurbs::times(curve(e,angle)));
-        if (!on_axis(e.r0)) loop.push_back(arc(o+z*e.a0,z,in3(e.a0,e.r0,angle),in3(e.a0,e.r0,0)));
+        if (!on_axis(e.r0)) loop.push_back(nurbs::times(swept(e.a0,e.r0)));
         aim(loop,outer);
         s.loops.push_back(loop);
         out.push_back(std::move(s));

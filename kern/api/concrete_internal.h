@@ -11,11 +11,13 @@ namespace concrete {
 
 // One operation of the recipe for the exact kernel (same language as the brep-bench recipes).
 struct ExactOp {
-    std::string kind; // basis, min, plus, snij, afschuin, afrond, schil, offset
-    std::string shape;  // JSON of the shape for basis/min/plus/snij
-    std::vector<std::array<P,2>> edges; // afschuin/afrond: envelope per edge
-    std::vector<P> face_points;           // schil: a point inside every open face
+    std::string kind; // base, subtract, add, intersect, chamfer, fillet, shell, offset
+    std::string shape;  // JSON of the shape for base/subtract/add/intersect
+    std::vector<std::array<P,2>> edges; // chamfer/fillet: envelope per edge
+    std::vector<P> face_points;           // shell: a point inside every open face; chamfer: inside every reference face
     double size=0;                       // distance, radius, thickness
+    double second=0,degrees=0;           // chamfer with reference faces: the other distance, or the angle; draft: the angle
+    P pull,neutral;                      // draft: the pull direction and a point of the neutral plane
     std::string json() const;
 };
 

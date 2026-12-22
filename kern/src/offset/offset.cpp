@@ -2,6 +2,8 @@
 // per piece of the section) with the vertex curves as side edges, and the caps from the symmetric difference of the
 // sections on either side of every bound height.
 #include "offset/offset_internal.h"
+#include "offset/openings.h"
+#include "nurbs/box_tree.h"
 #include "core/types.h"
 #include "boolean/patches.h"
 #include "exact/orientation.h"
@@ -96,9 +98,9 @@ struct Builder {
         std::vector<El> r;
         U.raw(z,side,r);
         auto st=orders(r,[&](const El& e,double t0,double t1) { return U.edge(e,t0,t1,z,side); },tol);
-        if (environment_set("WKERN_OFFSET_SPOOR")) {
+        if (environment_set("WKERN_OFFSET_TRACE")) {
             std::fprintf(stderr,"section z=%.15g side %d: %zu candidates, %zu pieces\n",z,side,r.size(),st.size());
-            for (auto& e:st) std::fprintf(stderr,"  %s %lld%s (%.15g,%.15g)->(%.15g,%.15g)\n",e.arc?"boog":"lijn",
+            for (auto& e:st) std::fprintf(stderr,"  %s %lld%s (%.15g,%.15g)->(%.15g,%.15g)\n",e.arc?"arc":"line",
                                           e.key,e.around?" rev":"",e.a.x,e.a.y,e.b.x,e.b.y);
         }
         auto ls=loops(st,tol);
@@ -259,7 +261,7 @@ struct Builder {
                 signs.push_back(t);
             }
         }
-        if (environment_set("WKERN_OFFSET_SPOOR"))
+        if (environment_set("WKERN_OFFSET_TRACE"))
             for (auto& p:gluing) {
                 std::fprintf(stderr,"slab %.12g .. %.12g: %zu loops",p.za,p.zb,p.mid.size());
                 for (auto& l:p.mid) std::fprintf(stderr," %zu",l.size());
@@ -376,10 +378,10 @@ struct Builder {
                 },tol,test);
                 if (st.empty()) continue;
                 for (auto& e:st) { points[hkey(z)].push_back(e.a); points[hkey(z)].push_back(e.b); }
-                if (environment_set("WKERN_OFFSET_SPOOR")) { // trace: the pieces of this cap and the outlines they come from
+                if (environment_set("WKERN_OFFSET_TRACE")) { // trace: the pieces of this cap and the outlines they come from
                     std::fprintf(stderr,"cap z=%.17g kind %d: %zu below %zu above, %zu pieces\n",z,kind,lower.size(),upper.size(),st.size());
-                    for (auto& e:st) std::fprintf(stderr,"  %s %lld%s (%.17g,%.17g)->(%.17g,%.17g)\n",e.arc?"boog":"lijn",e.key,e.around?" rev":"",e.a.x,e.a.y,e.b.x,e.b.y);
-                    for (auto& e:raw) std::fprintf(stderr,"  raw %s %lld%s (%.17g,%.17g)->(%.17g,%.17g)\n",e.arc?"boog":"lijn",e.key,e.around?" rev":"",e.a.x,e.a.y,e.b.x,e.b.y);
+                    for (auto& e:st) std::fprintf(stderr,"  %s %lld%s (%.17g,%.17g)->(%.17g,%.17g)\n",e.arc?"arc":"line",e.key,e.around?" rev":"",e.a.x,e.a.y,e.b.x,e.b.y);
+                    for (auto& e:raw) std::fprintf(stderr,"  raw %s %lld%s (%.17g,%.17g)->(%.17g,%.17g)\n",e.arc?"arc":"line",e.key,e.around?" rev":"",e.a.x,e.a.y,e.b.x,e.b.y);
                 }
                 auto ls=loops(st,tol);
                 // Outer loops (counter-clockwise) with their holes.
@@ -472,7 +474,7 @@ struct Builder {
                 }
             }
         }
-        if (environment_set("WKERN_OFFSET_SPOOR"))
+        if (environment_set("WKERN_OFFSET_TRACE"))
             for (std::size_t i=0;i<pieces.size();++i) {
                 const auto& s=pieces[i];
                 try { (void)rolling_ball::solid(rolling_ball::sew({s})); }
@@ -493,7 +495,7 @@ struct Builder {
         int error=0;
         for (std::size_t i=0;i<r.edges.size();++i) if (forward[i]!=1 || back[i]!=1) {
             ++error;
-            if (environment_set("WKERN_OFFSET_SPOOR")) {
+            if (environment_set("WKERN_OFFSET_TRACE")) {
                 P a=r.points[r.edges[i].a],b=r.points[r.edges[i].b];
                 std::fprintf(stderr,"edge %zu forward %d back %d (%g,%g,%g)-(%g,%g,%g)\n",i,forward[i],back[i],a.x,a.y,a.z,b.x,b.y,b.z);
             }
@@ -531,28 +533,31 @@ struct Builder {
 };
 
 // The face of the hull through point p (within 1e-6 of the size), otherwise -1.
+// The face through p: the closest surface among the faces whose boundary box holds p. First the box around points of the edges;
+// if that finds none (a curved edge reaches beyond its samples) the box around their poles, which holds the whole edge.
 int locate_face(const Hull& r,P p) {
     const double size=std::max(1.,r.size()),bound=1e-6*size;
-    int best=-1;
-    double bd=1e300;
-    for (std::size_t f=0;f<r.faces.size();++f) {
-        const auto& v=r.faces[f];
-        P n;
-        double d=norm(v.d.foot(p,n,p)-p);
-        if (d>bound) continue;
-        P lo{1e300,1e300,1e300},hi{-1e300,-1e300,-1e300};
-        for (auto& l:v.loops) for (int id:l) {
-            const auto& e=r.edges[std::abs(id)-1];
-            for (int i=0;i<=8;++i) {
-                P x=e.k(i/8.);
-                lo={std::min(lo.x,x.x),std::min(lo.y,x.y),std::min(lo.z,x.z)};
-                hi={std::max(hi.x,x.x),std::max(hi.y,x.y),std::max(hi.z,x.z)};
+    for (bool poles:{false,true}) {
+        int best=-1;
+        double bd=1e300;
+        for (std::size_t f=0;f<r.faces.size();++f) {
+            const auto& v=r.faces[f];
+            if (distance_from(p,v.d)>2*bound) continue; // also where the foot point is undetermined (the center of a tube)
+            P n;
+            double d=norm(v.d.foot(p,n,p)-p);
+            if (d>bound) continue;
+            box_tree::Box box;
+            for (auto& l:v.loops) for (int id:l) {
+                const auto& k=r.edges[std::abs(id)-1].k;
+                if (poles) for (P x:k.p) box.take(x);
+                else for (int i=0;i<=8;++i) box.take(k(i/8.));
             }
+            if (!box_tree::at(box,p,bound)) continue;
+            if (d<bd) { bd=d; best=int(f); }
         }
-        if (p.x<lo.x-bound || p.y<lo.y-bound || p.z<lo.z-bound || p.x>hi.x+bound || p.y>hi.y+bound || p.z>hi.z+bound) continue;
-        if (d<bd) { bd=d; best=int(f); }
+        if (best>=0) return best;
     }
-    return best;
+    return -1;
 }
 // An edge of a cap as a planar element.
 El face_element(const Layers& L,const Curve& k,double tol) {
@@ -783,7 +788,9 @@ Hull draft(const Hull& r,const std::vector<P>& points,P pull,P neutral,double de
     }
     const double k=-dmath::tan(degrees*pi/180)*(c>0?1:-1);
     auto U=draft_sheet(L,chosen,k,L.height(neutral),0);
-    return build(*U,L);
+    Hull u=build(*U,L);
+    u.touch=draft_touch(r,L,chosen,k,L.height(neutral));
+    return u;
 }
 
 // The chosen faces (a point in each), completed with neighbors on the same surface (a cylinder the hull holds in two

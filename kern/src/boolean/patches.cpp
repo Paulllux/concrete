@@ -36,12 +36,12 @@ P point(const W& w) {
     return {number(w.a[0]),number(w.a[1]),number(w.a[2])};
 }
 
-// B-spline patch: {"graad": [p, q], "knopen": [[u...], [v...]], "polen": [[[x,y,z], ...], ...]} (clamped knot
-// vectors on [0, 1], optionally "gewichten": [[w, ...], ...]).
+// B-spline patch: {"degree": [p, q], "knots": [[u...], [v...]], "poles": [[[x,y,z], ...], ...]} (clamped knot
+// vectors on [0, 1], optionally "weights": [[w, ...], ...]).
 Patch spline_patch(const W& w) {
-    const W* g=w.field("graad");
-    const W* k=w.field("knopen");
-    const W* p=w.field("polen");
+    const W* g=w.field("degree");
+    const W* k=w.field("knots");
+    const W* p=w.field("poles");
     require(g && g->kind=='[' && g->a.size()==2 && k && k->kind=='[' && k->a.size()==2 && p && p->kind=='[',
         "patch: degree, knots and poles expected");
     Patch l;
@@ -55,7 +55,7 @@ Patch spline_patch(const W& w) {
         require(r.size()==l.p.front().size(),"patch: rows of equal length expected");
     }
     require(l.ku.size()==l.p.size()+l.gu+1 && l.kv.size()==l.p.front().size()+l.gv+1,"patch: knots do not match the poles");
-    const W* gw=w.field("gewichten");
+    const W* gw=w.field("weights");
     for (std::size_t i=0;i<l.p.size();++i) {
         l.w.emplace_back(l.p[i].size(),1.);
         if (gw) for (std::size_t j=0;j<l.p[i].size();++j) l.w[i][j]=number(gw->a.at(i).a.at(j));
@@ -840,16 +840,21 @@ std::optional<double> on_curve(const Curve& k,P p,double tol) {
     int best=0;
     double d=1e300;
     for (int j=0;j<=n;++j) { const double e=norm(k(double(j)/n)-p); if (e<d) { d=e; best=j; } }
-    double t=double(best)/n;
-    for (int i=0;i<50;++i) {
-        auto [q,dq]=k.touch(t);
-        const double l=dot(dq,dq);
-        if (!(l>0)) break;
-        const double dt=dot(p-q,dq)/l;
-        t=std::clamp(t+dt,0.,1.);
-        if (std::abs(dt)<1e-16) break;
-    }
-    if (norm(k(t)-p)>tol) return std::nullopt;
+    auto nearest=[&](double t)->std::optional<double> {
+        for (int i=0;i<50;++i) {
+            auto [q,dq]=k.touch(t);
+            const double l=dot(dq,dq);
+            if (!(l>0)) break;
+            const double dt=dot(p-q,dq)/l;
+            t=std::clamp(t+dt,0.,1.);
+            if (std::abs(dt)<1e-16) break;
+        }
+        if (norm(k(t)-p)>tol) return std::nullopt;
+        return t;
+    };
+    auto t=nearest(double(best)/n);
+    // The nearest sample of a closed curve can be its start while the point lies just before its end, or the reverse.
+    if (!t && (best==0 || best==n) && norm(k.p.front()-k.p.back())<=tol) t=nearest(best?0.:1.);
     return t;
 }
 
@@ -1061,7 +1066,7 @@ std::optional<Line> march(const Pair& pr,const Point4& start,const std::vector<P
         }
         if (!inner(x,1e-12)) {
             step/=2;
-            if (!(step>1e-9*pr.scale) && environment_set("WKERN_ROND_SPOOR")) {
+            if (!(step>1e-9*pr.scale) && environment_set("WKERN_ROUND_TRACE")) {
                 std::fprintf(stderr,"marching: leaves the faces at (%.17g,%.17g,%.17g) after %zu points, a %d (%g,%g) b %d (%g,%g); targets:",
                              h.p.x,h.p.y,h.p.z,line.p.size(),int(pr.a.inner(x.u,x.v,1e-12)),x.u,x.v,int(pr.b.inner(x.s,x.r,1e-12)),x.s,x.r);
                 for (std::size_t j=0;j<targets.size();++j) std::fprintf(stderr," (%g,%g,%g)%s",targets[j].p.x,targets[j].p.y,targets[j].p.z,occupied[j]?"*":"");
@@ -1238,12 +1243,12 @@ double total_area(const std::vector<Q2>& q) {
 }
 
 Solid sew(const W& solid) {
-    const W* list=solid.field("lappen");
+    const W* list=solid.field("patches");
     require(list && list->kind=='[' && !list->a.empty(),"patches missing");
     std::vector<Patch> laps;
     for (auto& w:list->a) laps.push_back(bezier_patch(w));
-    // Optional "verplaats": [dx, dy, dz]: the solid translated as a whole (a rigid motion).
-    if (const W* d=solid.field("verplaats")) {
+    // Optional "translate": [dx, dy, dz]: the solid translated as a whole (a rigid motion).
+    if (const W* d=solid.field("translate")) {
         const P v=point(*d);
         for (auto& l:laps) for (auto& row:l.p) for (auto& q:row) q=q+v;
     }
@@ -1381,7 +1386,7 @@ std::optional<Solid> planar_patches(const Solid& g,const Solid& other,double sca
 
 Solid boolean(const Solid& A0,const Solid& B0,char kind,const Options& options) {
     require(kind=='+' || kind=='-' || kind=='*',"unknown boolean operation");
-    const bool trace=environment_set("WKERN_ROND_SPOOR"),time=environment_set("WKERN_KLOK");
+    const bool trace=environment_set("WKERN_ROUND_TRACE"),time=environment_set("WKERN_CLOCK");
     const auto t0=std::chrono::steady_clock::now();
     auto clock=[&](const char* what) {
         if (trace || time) std::fprintf(stderr,"boolean: %s na %.3f s\n",what,
@@ -1402,6 +1407,9 @@ Solid boolean(const Solid& A0,const Solid& B0,char kind,const Options& options) 
         // Cylinder faces without a patch (.brep read in): first as an exact patch with a label.
         if (options.faces_a.empty()) A1=as_patches(A0);
         if (!options.open_b) B1=as_patches(B0);
+        // Round patches against an equal cylinder that crosses them, as that cylinder (boolean/patches_round.cpp).
+        if (options.faces_a.empty()) if (auto x=round_patches(A1?*A1:A0,B1?*B1:B0)) A1=std::move(x);
+        if (!options.open_b) if (auto x=round_patches(B1?*B1:B0,A1?*A1:A0)) B1=std::move(x);
         if (options.faces_a.empty()) if (auto x=move_seams(A1?*A1:A0,B1?*B1:B0,s)) A1=std::move(x);
         if (!options.open_b) if (auto x=move_seams(B1?*B1:B0,A1?*A1:A0,s)) B1=std::move(x);
         // Planar patches of degree 1 x 1 as planar faces (exact in their plane), where they can coincide with a
@@ -1475,6 +1483,9 @@ Solid boolean(const Solid& A0,const Solid& B0,char kind,const Options& options) 
         general[i]=general[j]=alg;
         same_sense[i]=same_sense[j]=same;
     };
+    // The last pair of planar faces that only rounding keeps apart (two end faces rotated separately): the cause if a face
+    // cannot be divided, because their edges then cut each other's faces along themselves.
+    std::string nearly_coplanar;
     std::set<std::pair<std::size_t,std::size_t>> side_by_side;  // face and planar patch side by side in one plane
     for (std::size_t i=0;i<nA;++i) for (std::size_t j:candidates[i]) {
         auto& a=vl[i];
@@ -1569,13 +1580,14 @@ Solid boolean(const Solid& A0,const Solid& B0,char kind,const Options& options) 
                 // same if one of the two was a planar patch (planar_patches): there the intersection logic
                 // silently gave a wrong union for a prism 4e-16 mm off the front face of a block.
                 const bool was_patch=(a.i<converted[a.s].size() && converted[a.s][a.i]) || (b.i<converted[b.s].size() && converted[b.s][b.i]);
-                if (!exact_together && (emergency || was_patch)) {
+                if (!exact_together) {
                     char b[200];
                     std::snprintf(b,sizeof b,"nearly coincident planar faces (%.1e mm apart: by rounding, not exactly)",
                                   std::abs(dot(nb,ca-cb)));
-                    throw Unsupported(b);
+                    if (emergency || was_patch) throw Unsupported(b);
+                    nearly_coplanar=b;
+                    continue;
                 }
-                if (!exact_together) continue;
             }
         }
         if (trace) std::fprintf(stderr,"boolean: coincident pair %zu %zu: face %d %d, exact %d, opposite %d, b_in_a %d, a_in_b %d\n",
@@ -1825,10 +1837,7 @@ Solid boolean(const Solid& A0,const Solid& B0,char kind,const Options& options) 
         const auto& vb=source[b.s]->fields[b.i];
         if (!va.analytic || !vb.analytic) return std::nullopt;
         const Analytic &A=*va.analytic,&B=*vb.analytic;
-        if (A.kind!=1 || B.kind!=1 || !(A.r>0) || A.r!=B.r) return std::nullopt;
-        const double za[3]={A.z.x,A.z.y,A.z.z},zb[3]={B.z.x,B.z.y,B.z.z};
-        const double oa[3]={A.o.x,A.o.y,A.o.z},ob[3]={B.o.x,B.o.y,B.o.z};
-        if (exact::parallel(za,zb) || exact::det_lines(za,zb,oa,ob)!=0) return std::nullopt;
+        if (!equal_crossing(A,B)) return std::nullopt;
         Equal g;
         g.r=A.r;
         const P z1=A.z/norm(A.z),z2=B.z/norm(B.z),w=B.o-A.o;
@@ -1920,6 +1929,13 @@ Solid boolean(const Solid& A0,const Solid& B0,char kind,const Options& options) 
             const auto& a=*v.analytic;
             const double o[3]={a.o.x,a.o.y,a.o.z},z[3]={a.z.x,a.z.y,a.z.z};
             if (const int r=exact::cylinder_touches_face(d.a.data(),d.b.data(),d.c.data(),o,z,a.r)) return r;
+        }
+        // A sphere or torus that touches the plane exactly lies on one side as a whole, the side of its center.
+        if (v.analytic && (v.analytic->kind==3 || v.analytic->kind==4)) {
+            const auto& a=*v.analytic;
+            const double o[3]={a.o.x,a.o.y,a.o.z},z[3]={a.z.x,a.z.y,a.z.z};
+            if (a.kind==3?exact::sphere_touches_face(d.a.data(),d.b.data(),d.c.data(),o,a.r)
+                         :exact::torus_touches_face(d.a.data(),d.b.data(),d.c.data(),o,z,a.r)) return side_of(d,a.o);
         }
         int upper=0,lower=0;
         bool positive=true;
@@ -2116,6 +2132,30 @@ Solid boolean(const Solid& A0,const Solid& B0,char kind,const Options& options) 
         if (trace) std::fprintf(stderr,"boolean: faces %zu and %zu %s (surfaces %d and %d), no intersection line\n",
                                 i,j-nA,edge?"intersect only on the edge of the cylinder face":"touch exactly",si,sj);
     }
+    // On which side of the plane d of a planar face does face f leave its edge r, which lies in that plane? 1 or -1; 2: the
+    // face lies in the plane; 0: the edge is no edge of f. A face that lies on one side as a whole: exact (flank). Another
+    // one crosses the plane elsewhere, and only its direction at the edge counts: into the face, square to the edge
+    // (outward normal x edge direction, the face lies left of its edges). Where it leaves the plane at an angle too small
+    // to read its sign from the computed normal the side is not decided (undecided).
+    constexpr int undecided=3;
+    auto side_at_edge=[&](std::size_t f,int r,const Three& d)->int {
+        if (const int whole=flank(f,d)) return whole;
+        const Vl& F=vl[f];
+        int sense=0;
+        for (auto& l:F.loops) for (int id:l) if (std::abs(id)-1==r) sense=id>0?1:-1;
+        if (!sense) return 0;
+        const P a{d.a[0],d.a[1],d.a[2]},b{d.b[0],d.b[1],d.b[2]},c{d.c[0],d.c[1],d.c[2]};
+        const P n=cross(b-a,c-a);
+        const auto [x,dx]=source[F.s]->edges[std::size_t(r)].curve.touch(.5);
+        double u=.5,v=.5;
+        start_point(F.o,x,u,v);
+        project(F.o,x,u,v);
+        const auto J=F.o(u,v);
+        const P into=cross(cross(J.du,J.dv)*(F.around?-1.:1.),dx*double(sense));
+        const double height=dot(into,n)/(norm(into)*norm(n));
+        if (!(std::abs(height)>1e-6)) return undecided;
+        return height>0?1:-1; // the sign of orient3d: along (b - a) x (c - a)
+    };
     std::set<std::tuple<std::size_t,int,int>> edge_done;
     std::vector<std::tuple<int,int,std::size_t>> edge_in;  // (shell, edge, face): part edges in that face
     auto edge_in_face=[&](std::size_t gi,std::size_t fi)->bool {
@@ -2136,28 +2176,31 @@ Solid boolean(const Solid& A0,const Solid& B0,char kind,const Options& options) 
             if (in) edges.push_back(r);
         }
         if (edges.empty()) return false;
-        const int kF=flank(fi,d);
-        if (kF!=1 && kF!=-1) {
-            if (environment_set("WKERN_ROND_SPOOR"))
-                std::fprintf(stderr,"boolean: %zu edges of face %zu in face %zu, but the face does not lie on one side\n",
-                             edges.size(),fi,gi);
-            return false;
-        }
+        // A face that also crosses the plane elsewhere gets its chords along these edges too, each with its own side; the
+        // rest of its section with the plane still has to be found (false).
+        const int whole=flank(fi,d);
+        if (whole==2) return false;
         const Solid& gg=*source[G.s];
         const int ax=(d.axis+1)%3,ay=(d.axis+2)%3;
         auto two=[&](P q) { const double c[3]={q.x,q.y,q.z}; return std::array<double,2>{c[ax],c[ay]}; };
         const P nG=cross(G.o.x,G.o.y);
+        const P d0{d.a[0],d.a[1],d.a[2]},d1{d.b[0],d.b[1],d.b[2]},d2{d.c[0],d.c[1],d.c[2]};
+        const int outward=dot(nG,cross(d1-d0,d2-d0))>0?1:-1;
         for (int r:edges) {
             if (!edge_done.insert({gi,F.s,r}).second) continue;
             // If the two faces at the edge lie on the same side, the solid touches the plane only along the
             // edge: no chord, and the position simply carries across the edge (both sides are equal).
             const auto b=neighbor(fi,r);
-            const int kB=b?flank(*b,d):0;
-            if (kB!=-kF) continue;
-            edge_in.push_back({F.s,r,gi});
+            const int kF=side_at_edge(fi,r,d),kB=b?side_at_edge(*b,r,d):0;
+            // A union of faces in one plane with the same normal keeps the face of A whole and removes the piece of B. Where
+            // B goes from that plane to the outside, its solid lies on the rest of the face of A: cut A there as well.
+            const bool covers=kB==2 && G.s==0 && !partners[gi].empty() && !general[gi] && kF==outward;
+            const bool open=kF==undecided || kB==undecided;
+            if (kB!=-kF && !covers && !open) continue;
             const Curve& k=gf.edges[std::size_t(r)].curve;
             const bool straight=k.p.size()==2;
             std::vector<double> ts{0,1};
+            std::vector<std::pair<int,double>> cuts; // (edge of G, parameter)
             for (auto& l:G.loops) for (int idg:l) {
                 const int rg=std::abs(idg)-1;
                 const Curve& kg=gg.edges[std::size_t(rg)].curve;
@@ -2181,20 +2224,27 @@ Solid boolean(const Solid& A0,const Solid& B0,char kind,const Options& options) 
                         const double den=ux*vy-uy*vx;
                         const double t=((c[0]-a[0])*vy-(c[1]-a[1])*vx)/den,t2=((c[0]-a[0])*uy-(c[1]-a[1])*ux)/den;
                         ts.push_back(std::clamp(t,0.,1.));
-                        clip_on[{G.s,rg}].push_back(std::clamp(t2,0.,1.));
+                        cuts.push_back({rg,std::clamp(t2,0.,1.)});
                         continue;
                     }
                     if (o1==0 && between(a,b,c)) ts.push_back(par(a,b,c));
                     if (o2==0 && between(a,b,e)) ts.push_back(par(a,b,e));
-                    if (o3==0 && between(c,e,a)) clip_on[{G.s,rg}].push_back(par(c,e,a));
-                    if (o4==0 && between(c,e,b)) clip_on[{G.s,rg}].push_back(par(c,e,b));
+                    if (o3==0 && between(c,e,a)) cuts.push_back({rg,par(c,e,a)});
+                    if (o4==0 && between(c,e,b)) cuts.push_back({rg,par(c,e,b)});
                 } else for (auto [t1,t2]:crossings(k,kg,nG,1e-9*scale)) {
                     ts.push_back(t1);
-                    if (t2>1e-12 && t2<1-1e-12) clip_on[{G.s,rg}].push_back(t2);
+                    if (t2>1e-12 && t2<1-1e-12) cuts.push_back({rg,t2});
                 }
             }
             std::stable_sort(ts.begin(),ts.end());
             ts.erase(std::unique(ts.begin(),ts.end()),ts.end());
+            if (open) { // the side counts only where the edge runs through the inside of G
+                for (std::size_t m=1;m<ts.size();++m) if (in_face(G,k((ts[m-1]+ts[m])/2),true))
+                    throw Unsupported("a face leaves the plane of a face of the other solid along its own edge, tangent to it");
+                continue;
+            }
+            edge_in.push_back({F.s,r,gi});
+            for (auto [rg,t]:cuts) clip_on[{G.s,rg}].push_back(t);
             for (double t:ts) if (t>0 && t<1) clip_on[{F.s,r}].push_back(t);
             for (std::size_t m=1;m<ts.size();++m) {
                 const double t0=ts[m-1],t1=ts[m];
@@ -2223,29 +2273,83 @@ Solid boolean(const Solid& A0,const Solid& B0,char kind,const Options& options) 
                 lines.push_back(std::move(ln));
             }
         }
-        if (environment_set("WKERN_ROND_SPOOR"))
-            std::fprintf(stderr,"boolean: %zu edges of face %zu in face %zu, no intersection line marched\n",edges.size(),fi,gi);
-        return true;
+        if (environment_set("WKERN_ROUND_TRACE"))
+            std::fprintf(stderr,"boolean: %zu edges of face %zu in the plane of face %zu, %s\n",edges.size(),fi,gi,
+                         whole?"nothing else in common":"and it crosses the plane elsewhere");
+        return whole!=0;
     };
-    // A planar face G with one loop of which every edge is also an edge of a face on the same surface as F (a
-    // cylinder, cone or sphere, exact: same_surface_geometry): F and G intersect only in that edge (the plane
-    // cuts the surface in one conic, and that is the edge of G), and it already lies as a chord in F (the edge
-    // of its coincident partners). No second intersection line over it.
+    // A planar face G with a loop of which every edge is also an edge of a face on the same surface as F (a cylinder, cone or
+    // sphere, exact: same_surface_geometry): the plane cuts the surface in one closed conic at most, so that loop is all they
+    // share, and it already lies as a chord in F (the edge of its coincident partners). No second intersection line over it.
+    // Is edge r (from 1) of G also an edge of another face of its shell, on the same surface as F?
+    auto shared_with_partner=[&](std::size_t fi,std::size_t gi,int r) {
+        const Analytic& f=*source[vl[fi].s]->fields[vl[fi].i].analytic;
+        const Solid& gg=*source[vl[gi].s];
+        for (std::size_t k=0;k<gg.fields.size();++k) {
+            const Field& w=gg.fields[k];
+            if (k==vl[gi].i || !w.analytic || !same_surface_geometry(f,*w.analytic)) continue;
+            for (auto& l:w.loops) for (int q:l) if (std::abs(q)==r) return true;
+        }
+        return false;
+    };
+    // Or some edges of G are such edges and the rest of its boundary lies strictly on the side of the surface to which G lies
+    // along them (a window wall that ends on the surface). Another meeting would have to leave G through its boundary, or run on
+    // from the end of a shared edge into G, on the far side of the next edge of G; neither is possible. A plane cuts a quadric in
+    // no closed curve beside the one that holds the shared edge.
     auto edge_on_partners=[&](std::size_t fi,std::size_t gi) {
-        if (!vl[gi].o.face || vl[fi].o.face || lateral[fi].empty() || vl[gi].loops.size()!=1) return false;
+        if (!vl[gi].o.face || vl[fi].o.face || lateral[fi].empty()) return false;
         const Field& vf=source[vl[fi].s]->fields[vl[fi].i];
         if (!vf.analytic || vf.analytic->kind<1 || vf.analytic->kind>3) return false;
         const Solid& gg=*source[vl[gi].s];
-        for (int id:vl[gi].loops.front()) {
-            const int r=std::abs(id);
-            bool found=false;
-            for (std::size_t k=0;k<gg.fields.size() && !found;++k) {
-                const Field& w=gg.fields[k];
-                if (k==vl[gi].i || !w.analytic || !same_surface_geometry(*vf.analytic,*w.analytic)) continue;
-                for (auto& l:w.loops) for (int q:l) found=found || std::abs(q)==r;
+        const Field& G=gg.fields[vl[gi].i];
+        const Analytic& f=*vf.analytic;
+        std::vector<char> shared;
+        std::set<Id> ends;
+        int side=0;
+        for (auto& l:G.loops) {
+            bool whole=true;
+            for (int id:l) {
+                const auto& e=gg.edges[std::size_t(std::abs(id)-1)];
+                shared.push_back(shared_with_partner(fi,gi,std::abs(id)));
+                if (!shared.back()) { whole=false; continue; }
+                ends.insert(e.a); ends.insert(e.b);
+                auto [p,t]=e.curve.touch(.5);
+                const P inward=cross(G.n,id>0?t:t*-1.),z=f.z/norm(f.z);
+                P m=p-f.o; // the gradient of the quadric
+                if (f.kind!=3) m=m-z*(dot(m,z)+(f.kind==2?f.k*(f.r+f.k*dot(m,z)):0));
+                const double c=dot(inward,m)/(norm(inward)*norm(m));
+                const int here=c>1e-6?1:c<-1e-6?-1:0;
+                if (!here || (side && here!=side)) side=2; else side=here;
             }
-            if (!found) return false;
+            if (whole) return true;
         }
+        if (ends.empty() || side==2) return false;
+        std::size_t place=0;
+        for (auto& l:G.loops) for (int id:l) if (!shared[place++]) {
+            const auto& e=gg.edges[std::size_t(std::abs(id)-1)];
+            if (side_of_surface(f,e.curve,ends.count(e.a)>0,ends.count(e.b)>0,1e-9*scale)!=side) return false;
+        }
+        return true;
+    };
+    // The same for two curved faces about one axis (exact): they meet in parallels only (coaxial_meets), and each of those lies
+    // outside one of the faces or is an edge of one of them that it shares with a partner of the other.
+    auto coaxial_on_partners=[&](std::size_t i,std::size_t j) {
+        if (vl[i].o.face || vl[j].o.face || (lateral[i].empty() && lateral[j].empty())) return false;
+        const Field &vi=source[vl[i].s]->fields[vl[i].i],&vj=source[vl[j].s]->fields[vl[j].i];
+        if (!vi.analytic || !vj.analytic) return false;
+        const auto meets=coaxial_meets(*vi.analytic,*vj.analytic);
+        if (!meets) return false;
+        for (const Parallel q:*meets) {
+            const auto a=place_of(*source[vl[i].s],vi,*vi.analytic,*vj.analytic,q,1e-9*scale);
+            const auto b=place_of(*source[vl[j].s],vj,*vi.analytic,*vj.analytic,q,1e-9*scale);
+            if (a.kind==ParallelPlace::outside || b.kind==ParallelPlace::outside) continue;
+            auto covered=[&](const ParallelPlace& p,std::size_t g,std::size_t f) {
+                return p.kind==ParallelPlace::boundary &&
+                       std::all_of(p.edges.begin(),p.edges.end(),[&](int r) { return shared_with_partner(f,g,r); });
+            };
+            if (!covered(a,i,j) && !covered(b,j,i)) return false;
+        }
+        if (trace) std::fprintf(stderr,"boolean: pair %zu %zu about one axis: they meet in shared edges at most\n",i,j-nA);
         return true;
     };
     // Two faces on either side of a plane P (exact: flank, all poles with positive weights, or the edge for a
@@ -2312,7 +2416,91 @@ Solid boolean(const Solid& A0,const Solid& B0,char kind,const Options& options) 
         it->second=positive && !op && (!upper || !lower);
         return it->second;
     };
-    // Time per part (only with WKERN_KLOK).
+    // The sections of a curved face with a planar one in closed form (none: march): a conic, or two circles of a torus.
+    auto sections_of=[&](std::size_t fi,std::size_t gi) {
+        const Field& v=source[vl[fi].s]->fields[vl[fi].i];
+        std::vector<Conic> out;
+        if (!v.analytic) return out;
+        const P c=vl[gi].o.c,n=cross(vl[gi].o.x,vl[gi].o.y);
+        if (v.analytic->kind==4) {
+            const Three& d=three(gi);
+            const double z[3]={v.analytic->z.x,v.analytic->z.y,v.analytic->z.z};
+            if (d.ok && exact::perpendicular(z,d.a.data(),d.b.data()) && exact::perpendicular(z,d.a.data(),d.c.data()))
+                return torus_slices(*v.analytic,c);
+        } else if (auto k=face_slice(*v.analytic,c,n)) out.push_back(*k);
+        return out;
+    };
+    // A plane that touches a bilinear patch (degree 1 x 1, equal weights: a piece of a hyperbolic paraboloid) inside it. The height
+    // above the plane is bilinear in (u, v); it is a product of (u - u0) and (v - v0), and so zero on the two rulings through the
+    // touch point, if the heights of the corners satisfy h00 h11 = h10 h01 (exact, integers). Inside: opposite corners on one side,
+    // the two pairs on different sides.
+    struct Tangent { std::array<std::pair<P,P>,2> rulings; P touch; };
+    auto tangent_rulings=[&](std::size_t fi,std::size_t gi)->std::optional<Tangent> {
+        const Patch& l=vl[fi].o.l;
+        if (l.gu!=1 || l.gv!=1 || l.p.size()!=2 || l.p[0].size()!=2 || !three(gi).ok) return std::nullopt;
+        for (auto& row:l.w) for (double w:row) if (!(w>0) || w!=l.w[0][0]) return std::nullopt;
+        const Three& d=three(gi);
+        const P q[4]={l.p[0][0],l.p[1][0],l.p[0][1],l.p[1][1]};
+        std::array<double,21> x{d.a[0],d.a[1],d.a[2],d.b[0],d.b[1],d.b[2],d.c[0],d.c[1],d.c[2]};
+        for (std::size_t k=0;k<4;++k) { x[9+3*k]=q[k].x; x[10+3*k]=q[k].y; x[11+3*k]=q[k].z; }
+        const auto g=exact::detail::integer<21>(x);
+        const algebra::BigInt ux=g[3]-g[0],uy=g[4]-g[1],uz=g[5]-g[2],vx=g[6]-g[0],vy=g[7]-g[1],vz=g[8]-g[2];
+        const algebra::BigInt n[3]={uy*vz-uz*vy,uz*vx-ux*vz,ux*vy-uy*vx};
+        std::array<algebra::BigInt,4> h;
+        for (std::size_t k=0;k<4;++k) h[k]=n[0]*(g[9+3*k]-g[0])+n[1]*(g[10+3*k]-g[1])+n[2]*(g[11+3*k]-g[2]);
+        const int s=h[0].sign();
+        if (!s || h[3].sign()!=s || h[1].sign()!=-s || h[2].sign()!=-s || (h[0]*h[3]-h[1]*h[2]).sign()) return std::nullopt;
+        const P A{d.a[0],d.a[1],d.a[2]},m=cross(P{d.b[0],d.b[1],d.b[2]}-A,P{d.c[0],d.c[1],d.c[2]}-A);
+        const double h0=dot(q[0]-A,m),u0=h0/(h0-dot(q[1]-A,m)),v0=h0/(h0-dot(q[2]-A,m));
+        const P t=l(u0,v0).p,du=q[1]+(q[3]-q[1])*v0-(q[0]+(q[2]-q[0])*v0),dv=q[2]+(q[3]-q[2])*u0-(q[0]+(q[1]-q[0])*u0);
+        return Tangent{{{{t,du/norm(du)},{t,dv/norm(dv)}}},t};
+    };
+    // Intersection lines along two straight lines (point, unit direction) that a plane and a curved face share, between the edge
+    // points on them and the point in which the lines cross, if given. chord_exists: a piece through this point has its line already.
+    // Nothing if an edge point lies on neither.
+    auto along_rulings=[&](std::size_t i,std::size_t j,const std::array<std::pair<P,P>,2>& rulings,const std::vector<Point4>& ends,const P* crossing,auto&& chord_exists) {
+        std::vector<std::pair<double,P>> op[2];
+        for (auto& x:ends) {
+            bool found=false;
+            for (int h=0;h<2 && !found;++h) {
+                const auto& [L,z]=rulings[std::size_t(h)];
+                const P q=x.p-L;
+                if (norm(q-z*dot(q,z))<=1e-7*scale) { op[h].push_back({dot(q,z),x.p}); found=true; }
+            }
+            if (!found) return false;
+        }
+        for (int h=0;h<2;++h) {
+            auto& row=op[h];
+            if (crossing) row.push_back({dot(*crossing-rulings[std::size_t(h)].first,rulings[std::size_t(h)].second),*crossing});
+            std::stable_sort(row.begin(),row.end(),[](auto& p1,auto& p2){ return p1.first<p2.first; });
+            for (std::size_t m=1;m<row.size();++m) {
+                if (!(row[m].first>row[m-1].first)) continue;
+                const P mid=(row[m-1].second+row[m].second)*.5;
+                if (chord_exists(mid)) continue;
+                double u=.5,v=.5,su=.5,sv=.5;
+                start_point(vl[i].o,mid,u,v); project(vl[i].o,mid,u,v);
+                start_point(vl[j].o,mid,su,sv); project(vl[j].o,mid,su,sv);
+                if (!vl[i].inner(u,v,1e-9) || !vl[j].inner(su,sv,1e-9)) continue;
+                Line ln;
+                ln.fa=i; ln.fb=j; ln.k=nurbs::line(row[m-1].second,row[m].second);
+                const int nn=16;
+                u=v=su=sv=.5;
+                for (int q=0;q<=nn;++q) {
+                    auto [x,dx]=ln.k.touch(double(q)/nn);
+                    if (q==0) { start_point(vl[i].o,x,u,v); start_point(vl[j].o,x,su,sv); }
+                    project(vl[i].o,x,u,v);
+                    project(vl[j].o,x,su,sv);
+                    const double l=norm(dx);
+                    ln.p.push_back({x,u,v,su,sv,l>0?dx/l:dx});
+                }
+                ln.va=knots.id(ln.p.front().p);
+                ln.vb=knots.id(ln.p.back().p);
+                lines.push_back(std::move(ln));
+            }
+        }
+        return true;
+    };
+    // Time per part (only with WKERN_CLOCK).
     double t_edge=0,t_clip=0,t_mar=0;
     auto t_now=[]{ return std::chrono::steady_clock::now(); };
     auto since=[&](auto a){ return std::chrono::duration<double>(t_now()-a).count(); };
@@ -2324,7 +2512,10 @@ Solid boolean(const Solid& A0,const Solid& B0,char kind,const Options& options) 
         // its neighbor on the other side (a smooth connection in the plane: a bend on a tube, cut in their
         // common end circle), that edge lies on the other shell (edge_in_face): the position may not carry
         // across it to the neighboring face.
-        if (!extra[i].empty() || !extra[j].empty() || (!touches_only.empty() && touches_only.count({i,j}))) {
+        // Only a face that stays on one side of that plane: another one goes through it somewhere else (an arch with one foot
+        // on a block and the other in it), and there it is cut like any other. Skipping it gave a wrong solid silently.
+        auto one_side=[&](std::size_t g,std::size_t f) { return !extra[g].empty() && (!three(g).ok || flank(f,three(g))!=0); };
+        if (one_side(i,j) || one_side(j,i) || (!touches_only.empty() && touches_only.count({i,j}))) {
             if (!edge_in_face(i,j)) edge_in_face(j,i);
             continue;
         }
@@ -2336,7 +2527,7 @@ Solid boolean(const Solid& A0,const Solid& B0,char kind,const Options& options) 
         else if (!vl[i].tree().touches(vl[j].tree(),ample)) continue;
         if (touches_face.count({i,j})) continue;
         if (lateral_sense.count({i,j})) continue;
-        if (edge_on_partners(i,j) || edge_on_partners(j,i)) continue;
+        if (edge_on_partners(i,j) || edge_on_partners(j,i) || coaxial_on_partners(i,j)) continue;
         if (edge_in_face(i,j) || edge_in_face(j,i)) continue;
         if (separated(i,j)) {
             if (trace) std::fprintf(stderr,"boolean: pair %zu %zu on either side of a plane, no intersection line\n",i,j-nA);
@@ -2349,10 +2540,20 @@ Solid boolean(const Solid& A0,const Solid& B0,char kind,const Options& options) 
         // An edge exactly in the plane of the other (planar) face, while its own face lies on both sides
         // (otherwise edge_in_face already took the pair): it lies in the intersection line. No roots along it
         // (it touches the plane everywhere), only its end points; the marching continues from there over the
-        // rest of the intersection line.
+        // rest of the intersection line. The same for an edge of a planar face that it shares with a partner of the other, curved
+        // face (the wall of a pocket that ends on the surface it began in): it lies on that surface and is a chord there already.
         for (int z=0;z<2;++z) {
             const std::size_t fi=z?j:i,fj=z?i:j;
-            if (!vl[fj].o.face) continue;
+            if (!vl[fj].o.face) {
+                if (vl[fi].o.face && !lateral[fj].empty() && source[vl[fj].s]->fields[vl[fj].i].analytic)
+                    for (auto& l:vl[fi].loops) {
+                        std::vector<int> on;
+                        for (int id:l) if (shared_with_partner(fj,fi,std::abs(id))) on.push_back(std::abs(id)-1);
+                        // A loop wholly on the surface (the end of a part of a torus) leaves no edge to march on from.
+                        if (on.size()<l.size()) for (int r:on) in_face_rib.insert({vl[fi].s,r,fj});
+                    }
+                continue;
+            }
             const Three& d=three(fj);
             if (!d.ok) continue;
             const Solid& gf=*source[vl[fi].s];
@@ -2365,6 +2566,15 @@ Solid boolean(const Solid& A0,const Solid& B0,char kind,const Options& options) 
                 if (in) in_face_rib.insert({vl[fi].s,r,fj});
             }
         }
+        // The edges of one face in the other: their chords exist already (edge_in_face, or the partner), so a piece of the section
+        // along one of them is not a second chord.
+        std::vector<const Curve*> in_plane;
+        for (std::size_t z:{i,j}) for (auto& l:vl[z].loops) for (int id:l)
+            if (in_face_rib.count({vl[z].s,std::abs(id)-1,z==i?j:i})) in_plane.push_back(&source[vl[z].s]->edges[std::size_t(std::abs(id)-1)].curve);
+        auto along_edge_in_plane=[&](P middle) {
+            for (const Curve* k:in_plane) if (on_curve(*k,middle,1e-9*scale)) return true;
+            return false;
+        };
         std::vector<Point4> pt;
         auto ta=t_now();
         edge_points(i,j,pt);
@@ -2384,9 +2594,9 @@ Solid boolean(const Solid& A0,const Solid& B0,char kind,const Options& options) 
             for (auto& y:distinct) is_double=is_double || norm(x.p-y.p)<=1e-9*scale;
             if (!is_double) distinct.push_back(x);
         }
-        if (environment_set("WKERN_ROND_SPOOR")) {
+        if (environment_set("WKERN_ROUND_TRACE")) {
             std::fprintf(stderr,"boolean: pair %zu %zu edge points %zu\n",i,j-nA,distinct.size());
-            for (std::size_t f:{i,j}) std::fprintf(stderr,"   face %zu: %s box (%g,%g,%g)-(%g,%g,%g)\n",f,vl[f].o.face?"vlak":"patch",
+            for (std::size_t f:{i,j}) std::fprintf(stderr,"   face %zu: %s box (%g,%g,%g)-(%g,%g,%g)\n",f,vl[f].o.face?"plane":"patch",
                                                     vl[f].lo.x,vl[f].lo.y,vl[f].lo.z,vl[f].hi.x,vl[f].hi.y,vl[f].hi.z);
             for (std::size_t k=0;k<distinct.size() && k<8;++k)
                 std::fprintf(stderr,"   edge point (%.17g,%.17g,%.17g)\n",distinct[k].p.x,distinct[k].p.y,distinct[k].p.z);
@@ -2427,11 +2637,11 @@ Solid boolean(const Solid& A0,const Solid& B0,char kind,const Options& options) 
             if (vl[i].o.face!=vl[j].o.face) {
                 const std::size_t g2=vl[i].o.face?i:j,f2=vl[i].o.face?j:i;
                 const Field& vf=source[vl[f2].s]->fields[vl[f2].i];
-                own=vf.analytic && vf.analytic->kind>=1 && vf.analytic->kind<=3 &&
-                      face_slice(*vf.analytic,vl[g2].o.c,cross(vl[g2].o.x,vl[g2].o.y)).has_value();
+                own=vf.analytic && !sections_of(f2,g2).empty();
                 cone_own=own;
             }
             own=own || equal_cylinders(vl[i],vl[j]).has_value();
+            if (vl[i].o.face!=vl[j].o.face) own=own || tangent_rulings(vl[i].o.face?j:i,vl[i].o.face?i:j).has_value();
             if (own) {}
             else if (vl[i].o.face!=vl[j].o.face) {
                 gi=vl[i].o.face?i:j; fi=vl[i].o.face?j:i;
@@ -2566,45 +2776,7 @@ Solid boolean(const Solid& A0,const Solid& B0,char kind,const Options& options) 
                     if (std::abs(dist)<a.r) {
                         const double w=std::sqrt((a.r-dist)*(a.r+dist));
                         const P F=a.o-n*dist,e=cross(n,z);
-                        std::vector<std::pair<double,P>> op[2];
-                        bool all=true;
-                        for (auto& x:distinct) {
-                            bool found=false;
-                            for (int h=0;h<2 && !found;++h) {
-                                const P L=F+e*(h?w:-w);
-                                const P q=x.p-L;
-                                if (norm(q-z*dot(q,z))<=1e-7*scale) { op[h].push_back({dot(q,z),x.p}); found=true; }
-                            }
-                            all=all && found;
-                        }
-                        if (all) {
-                            for (int h=0;h<2;++h) {
-                                auto& row=op[h];
-                                std::stable_sort(row.begin(),row.end(),[](auto& p1,auto& p2){ return p1.first<p2.first; });
-                                for (std::size_t m=1;m<row.size();++m) {
-                                    if (!(row[m].first>row[m-1].first)) continue;
-                                    const P mid=(row[m-1].second+row[m].second)*.5;
-                                    double u=.5,v=.5,su=.5,sv=.5;
-                                    start_point(vl[i].o,mid,u,v); project(vl[i].o,mid,u,v);
-                                    start_point(vl[j].o,mid,su,sv); project(vl[j].o,mid,su,sv);
-                                    if (!vl[i].inner(u,v,1e-9) || !vl[j].inner(su,sv,1e-9)) continue;
-                                    Line ln;
-                                    ln.fa=i; ln.fb=j; ln.k=nurbs::line(row[m-1].second,row[m].second);
-                                    const int nn=16;
-                                    u=v=su=sv=.5;
-                                    for (int q=0;q<=nn;++q) {
-                                        auto [x,dx]=ln.k.touch(double(q)/nn);
-                                        if (q==0) { start_point(vl[i].o,x,u,v); start_point(vl[j].o,x,su,sv); }
-                                        project(vl[i].o,x,u,v);
-                                        project(vl[j].o,x,su,sv);
-                                        const double l=norm(dx);
-                                        ln.p.push_back({x,u,v,su,sv,l>0?dx/l:dx});
-                                    }
-                                    ln.va=knots.id(ln.p.front().p);
-                                    ln.vb=knots.id(ln.p.back().p);
-                                    lines.push_back(std::move(ln));
-                                }
-                            }
+                        if (along_rulings(i,j,{{{F+e*-w,z},{F+e*w,z}}},distinct,nullptr,along_edge_in_plane)) {
                             if (trace) std::fprintf(stderr,"boolean: pair %zu %zu: plane parallel to the cylinder axis, two rulings exact\n",i,j-nA);
                             t_mar+=since(ta);
                             continue;
@@ -2612,24 +2784,32 @@ Solid boolean(const Solid& A0,const Solid& B0,char kind,const Options& options) 
                     }
                 }
             }
+            // A plane that touches a bilinear patch cuts it in the two rulings through that point.
+            if (const auto x=tangent_rulings(fi,gi); x && along_rulings(i,j,x->rulings,distinct,&x->touch,along_edge_in_plane)) {
+                if (trace) std::fprintf(stderr,"boolean: pair %zu %zu: plane touches a bilinear patch in (%g,%g,%g), two rulings exact\n",i,j-nA,x->touch.x,x->touch.y,x->touch.z);
+                t_mar+=since(ta);
+                continue;
+            }
         }
         if (vl[i].o.face!=vl[j].o.face) {
             const std::size_t gi=vl[i].o.face?i:j,fi=vl[i].o.face?j:i;
-            const Field& vf=source[vl[fi].s]->fields[vl[fi].i];
-            std::optional<Conic> K;
-            if (vf.analytic && vf.analytic->kind>=1 && vf.analytic->kind<=3)
-                K=face_slice(*vf.analytic,vl[gi].o.c,cross(vl[gi].o.x,vl[gi].o.y));
-            std::vector<std::pair<double,P>> ts;
-            if (K) for (auto& x:distinct) {
-                const double t=K->angle(x.p);
-                if (!(norm(K->point(t)-x.p)<=1e-7*scale)) {
-                    if (trace) std::fprintf(stderr,"boolean: pair %zu %zu edge point not on the conic: marching\n",i,j-nA);
-                    K.reset();
-                    break;
+            auto conics=sections_of(fi,gi);
+            std::vector<std::vector<std::pair<double,P>>> on(conics.size()); // per conic its edge points
+            for (auto& x:distinct) {
+                bool found=false;
+                for (std::size_t c=0;c<conics.size() && !found;++c) {
+                    const double t=conics[c].angle(x.p);
+                    found=norm(conics[c].point(t)-x.p)<=1e-7*scale;
+                    if (found) on[c].push_back({t,x.p});
                 }
-                ts.push_back({t,x.p});
+                if (found || conics.empty()) continue;
+                if (trace) std::fprintf(stderr,"boolean: pair %zu %zu edge point not on the conic: marching\n",i,j-nA);
+                conics.clear();
             }
-            if (K && distinct.empty()) {
+            for (std::size_t c=0;c<conics.size();++c) {
+            const Conic* K=&conics[c];
+            auto& ts=on[c];
+            if (ts.empty()) {
                 // A closed conic without an edge point: it lies entirely inside both faces or entirely outside.
                 // Inside: two arcs between t = 0 and t = pi (exact), with those points as vertices.
                 const P a=K->point(0),b=K->point(wkern::pi_d),mid=K->point(wkern::pi_d/2);
@@ -2659,7 +2839,6 @@ Solid boolean(const Solid& A0,const Solid& B0,char kind,const Options& options) 
                     }
                     if (trace) std::fprintf(stderr,"boolean: pair %zu %zu closed conic inside both faces\n",i,j-nA);
                 }
-                t_mar+=since(ta);
                 continue;
             }
             // One edge point: the closed conic touches the edge of a face there (a circle through the pole of a
@@ -2667,7 +2846,7 @@ Solid boolean(const Solid& A0,const Solid& B0,char kind,const Options& options) 
             // opposite point and back, each inside both faces or outside; if they differ, the conic crosses the
             // edge somewhere without an edge point, and that is undecided. Marching is impossible in the pole
             // (the tangent plane of the patch is singular there).
-            if (K && ts.size()==1) {
+            if (ts.size()==1) {
                 const double t2=ts[0].first+wkern::pi_d;
                 bool in[2];
                 for (int h=0;h<2;++h) {
@@ -2680,18 +2859,18 @@ Solid boolean(const Solid& A0,const Solid& B0,char kind,const Options& options) 
                 if (in[0]!=in[1]) throw Unsupported("conic touches the edge of a face at one point, position undecided");
                 if (!in[0]) {
                     if (trace) std::fprintf(stderr,"boolean: pair %zu %zu conic touches the edge at one point, outside the faces\n",i,j-nA);
-                    t_mar+=since(ta);
                     continue;
                 }
                 ts.push_back({t2,K->point(t2)});
             }
-            if (K && ts.size()>=2) {
+            if (ts.size()>=2) {
                 std::stable_sort(ts.begin(),ts.end(),[](auto& a,auto& b){ return a.first<b.first; });
                 for (std::size_t m=0;m<ts.size();++m) {
                     const bool round=m+1==ts.size();
                     const double t0=ts[m].first,t1=round?ts.front().first+2*wkern::pi_d:ts[m+1].first;
                     if (!(t1>t0)) continue;
                     const P mid=K->point((t0+t1)/2);
+                    if (along_edge_in_plane(mid)) continue;
                     double u=.5,v=.5,su=.5,sv=.5;
                     project_certain(vl[i].o,mid,u,v);
                     project_certain(vl[j].o,mid,su,sv);
@@ -2717,9 +2896,32 @@ Solid boolean(const Solid& A0,const Solid& B0,char kind,const Options& options) 
                     lines.push_back(std::move(ln));
                 }
                 if (trace) std::fprintf(stderr,"boolean: pair %zu %zu conic in closed form, %zu edge points\n",i,j-nA,ts.size());
-                t_mar+=since(ta);
-                continue;
             }
+            }
+            if (!conics.empty()) { t_mar+=since(ta); continue; }
+        }
+        // Two planar faces with such an edge: the section is a straight line, cut in all edge points; each piece inside both
+        // faces is a chord (marching from an edge point could run along the edge and leave the rest of the line out).
+        if (vl[i].o.face && vl[j].o.face && !in_plane.empty()) {
+            const P along=cross(cross(vl[i].o.x,vl[i].o.y),cross(vl[j].o.x,vl[j].o.y));
+            std::stable_sort(distinct.begin(),distinct.end(),[&](auto& a,auto& b){ return dot(a.p,along)<dot(b.p,along); });
+            for (std::size_t m=1;m<distinct.size();++m) {
+                const Point4 &a=distinct[m-1],&b=distinct[m];
+                const P mid=(a.p+b.p)*.5;
+                double u=0,v=0,su=0,sv=0;
+                project(vl[i].o,mid,u,v);
+                project(vl[j].o,mid,su,sv);
+                if (along_edge_in_plane(mid) || !vl[i].inner(u,v,1e-9) || !vl[j].inner(su,sv,1e-9)) continue;
+                Line ln;
+                ln.fa=i; ln.fb=j; ln.k=nurbs::line(a.p,b.p);
+                const P t=(b.p-a.p)/norm(b.p-a.p);
+                ln.p={{a.p,a.u,a.v,a.s,a.r,t},{mid,u,v,su,sv,t},{b.p,b.u,b.v,b.s,b.r,t}};
+                ln.va=knots.id(a.p);
+                ln.vb=knots.id(b.p);
+                lines.push_back(std::move(ln));
+            }
+            t_mar+=since(ta);
+            continue;
         }
         const Pair pr{vl[i],vl[j],scale};
         const double step=.004*std::min(norm(vl[i].hi-vl[i].lo),norm(vl[j].hi-vl[j].lo));
@@ -2880,7 +3082,7 @@ Solid boolean(const Solid& A0,const Solid& B0,char kind,const Options& options) 
     auto outer=[&](int s,P p){
         if (options.open_b && s==0)
             throw Unsupported("a part of the solid is not touched by the open faces");
-        if (!meshes[1-s]) { mesh[1-s]=triangulate(*source[1-s]); meshes[1-s]=true; clock("net"); }
+        if (!meshes[1-s]) { mesh[1-s]=triangulate(*source[1-s]); meshes[1-s]=true; clock("mesh"); }
         return std::abs(winding(mesh[1-s],p))<.5;
     };
     // Which parts stay: union the outer ones of both, intersection the inner ones, difference the outer ones of
@@ -2901,6 +3103,12 @@ Solid boolean(const Solid& A0,const Solid& B0,char kind,const Options& options) 
         bool together=false;                       // in the overlap with a coincident face (decided exactly)
         std::vector<std::array<int,3>> keys; // part edges along the boundary
         std::function<std::optional<P>()> sample_point;
+    };
+    // Is y the edge x, run through the other way? Two pieces of one arc cut from different curves have their middle parameter
+    // elsewhere: then the shape decides.
+    auto same_reversed=[&](const Curve& x,const Curve& y) {
+        const double tol=1e-9*scale;
+        return norm(x(0)-y(1))<=tol && norm(x(1)-y(0))<=tol && (norm(x(.5)-y(.5))<=tol || nurbs::same_shape(x,y));
     };
     std::vector<Region> regions_all;
     for (std::size_t fi=0;fi<vl.size();++fi) {
@@ -2994,6 +3202,9 @@ Solid boolean(const Solid& A0,const Solid& B0,char kind,const Options& options) 
             }
             return std::nullopt;
         };
+        // Distances from an edge to look for a sample at: from .02 of the face down to 1e-5 of it, and only if that finds nothing
+        // on from there (a sliver).
+        static constexpr double sample_from[2]={.02,1e-5};
         // Position next to a chord: close to the intersection line, on the side of the region, against the
         // outward normal of the other face.
         auto beside=[&,h](std::size_t x,const std::vector<std::vector<Q2>>& shape)->int {
@@ -3037,7 +3248,7 @@ Solid boolean(const Solid& A0,const Solid& B0,char kind,const Options& options) 
             gb.sample_point=[h,parameters,sample_point]()->std::optional<P> {
                 parameters();
                 std::optional<P> p;
-                for (std::size_t j=0;j<h->size() && !p;++j) p=sample_point(j,nullptr,.02);
+                for (double d0:sample_from) for (std::size_t j=0;j<h->size() && !p;++j) p=sample_point(j,nullptr,d0);
                 return p;
             };
             regions_all.push_back(std::move(gb));
@@ -3047,8 +3258,16 @@ Solid boolean(const Solid& A0,const Solid& B0,char kind,const Options& options) 
         // Regions: always follow the next half-edge clockwise. A cycle with positive area is a region, a
         // negative one a hole (an original hole or a closed intersection line inside the face) of the smallest
         // region that contains it.
+        std::vector<bool> used(h->size());
+        // A hole of a coincident face along the outer edge: both run over the same piece in opposite senses, and neither
+        // is an edge of what is left.
+        if (!extra[fi].empty())
+            for (std::size_t x=0;x<h->size();++x) for (std::size_t y=x+1;y<h->size() && !used[x] && !(*h)[x].chord;++y) {
+                const Half &a=(*h)[x],&b=(*h)[y];
+                if (!used[y] && !b.chord && a.s!=b.s && a.from==b.to && a.to==b.from && same_reversed(a.k,b.k)) used[x]=used[y]=true;
+            }
         std::multimap<Id,std::size_t> out;
-        for (std::size_t j=0;j<h->size();++j) out.emplace((*h)[j].from,j);
+        for (std::size_t j=0;j<h->size();++j) if (!used[j]) out.emplace((*h)[j].from,j);
         auto next=[&](std::size_t j) {
             const Q2 d=probe((*h)[j].q,true);
             const double ain=dmath::atan2(d[1],d[0]);
@@ -3067,7 +3286,6 @@ Solid boolean(const Solid& A0,const Solid& B0,char kind,const Options& options) 
         };
         struct Cycle { std::vector<std::size_t> h; std::vector<Q2> poly; double area; };
         std::vector<Cycle> regions,holes;
-        std::vector<bool> used(h->size());
         for (std::size_t j=0;j<h->size();++j) if (!used[j]) {
             Cycle c;
             std::size_t k=j;
@@ -3097,7 +3315,7 @@ Solid boolean(const Solid& A0,const Solid& B0,char kind,const Options& options) 
                         throw Unsupported(t);
                     }
                 }
-                require(!used[k] && c.h.size()<=h->size(),"invalid region boundary");
+                require(!used[k] && c.h.size()<=h->size(),nearly_coplanar.empty()?"invalid region boundary":nearly_coplanar.c_str());
                 used[k]=true;
                 c.h.push_back(k);
                 k=next(k);
@@ -3145,8 +3363,10 @@ Solid boolean(const Solid& A0,const Solid& B0,char kind,const Options& options) 
             }
             gb.sample_point=[h,shape,all,sample_point]()->std::optional<P> {
                 std::optional<P> p;
-                for (auto x:all) if ((*h)[x].chord && !p) p=sample_point(x,shape.get(),.02);
-                for (auto x:all) if (!p) p=sample_point(x,shape.get(),.02);
+                for (double d0:sample_from) {
+                    for (auto x:all) if ((*h)[x].chord && !p) p=sample_point(x,shape.get(),d0);
+                    for (auto x:all) if (!p) p=sample_point(x,shape.get(),d0);
+                }
                 return p;
             };
             regions_all.push_back(std::move(gb));
@@ -3274,51 +3494,22 @@ Solid boolean(const Solid& A0,const Solid& B0,char kind,const Options& options) 
         if (a!=b) group[std::max(a,b)]=std::min(a,b);
     }
     std::map<std::size_t,std::vector<const Region*>> together_face;
-    for (auto& gb:regions_all) {
-        const Vl& f=vl[gb.fi];
-        if (!hold(f.s,gb.location==0)) continue;
-        // Merge into one face only for the same normal: in the general case with opposite sense every face
-        // keeps its own kept pieces (those of B reversed for the difference).
-        if (!partners[gb.fi].empty() && (!general[gb.fi] || same_sense[gb.fi] || f.s==0)) {
-            together_face[root(gb.fi)].push_back(&gb); continue;
-        }
-        const Field& v=source[f.s]->fields[f.i];
-        const bool invert=kind=='-' && f.s==1;
-        if (gb.complete) g.append(v.patch,v.around!=invert);
-        else {
-            Loop outer_loop=gb.outer;
-            std::vector<Loop> holes=gb.holes;
-            if (invert) { outer_loop=times(outer_loop); for (auto& l:holes) l=times(l); }
-            if (f.o.face) g.face(outer_loop,holes);
-            else g.trim(f.o.l,outer_loop,holes,f.around!=invert);
-        }
-        if (v.analytic) {
-            if (!invert) g.fields.back().analytic=v.analytic;
-            else {
-                auto a=std::make_shared<Analytic>(*v.analytic);
-                a->sense=!a->sense;
-                g.fields.back().analytic=a;
-            }
-        }
-    }
-    // Coincident faces: the edges of all kept regions in the plane, without the edges that two of them share
-    // (traversed in opposite sense), linked into loops again; a counterclockwise loop (seen from outside) is an
-    // outer edge, another one a hole in the outer edge that contains it.
-    for (auto& [fa,row]:together_face) {
-        const Vl& f=vl[fa];
+    // The kept regions of a planar face as one or more faces: all their edges without the ones that two of them share,
+    // linked into loops again. A loop counter-clockwise (seen from outside) is an outer edge, another one a hole in the outer
+    // edge that contains it. invert: the face is turned round (a piece of B in a difference).
+    auto assemble=[&](const Vl& f,const std::vector<const Region*>& row,bool invert) {
         const double tol=1e-9*scale;
         std::vector<Curve> edges;
         for (const Region* gb:row) {
             for (auto& k:gb->outer) edges.push_back(k);
             for (auto& l:gb->holes) for (auto& k:l) edges.push_back(k);
         }
+        if (invert) for (auto& k:edges) k=times(k);
         std::vector<char> away(edges.size(),0);
-        for (std::size_t x=0;x<edges.size();++x) for (std::size_t y=x+1;y<edges.size() && !away[x];++y) {
-            if (away[y]) continue;
-            const Curve &a=edges[x],&b=edges[y];
-            if (norm(a(0)-b(1))<=tol && norm(a(1)-b(0))<=tol && norm(a(.5)-b(.5))<=tol) away[x]=away[y]=1;
-        }
-        auto two=[&](P q) { return Q2{dot(q-f.o.c,f.o.x),dot(q-f.o.c,f.o.y)}; };
+        for (std::size_t x=0;x<edges.size();++x) for (std::size_t y=x+1;y<edges.size() && !away[x];++y)
+            if (!away[y] && same_reversed(edges[x],edges[y])) away[x]=away[y]=1;
+        const P right=invert?f.o.x*-1.:f.o.x;
+        auto two=[&](P q) { return Q2{dot(q-f.o.c,right),dot(q-f.o.c,f.o.y)}; };
         std::vector<char> done(edges.size(),0);
         struct Ring { Loop loop; std::vector<Q2> poly; double area; };
         std::vector<Ring> rings;
@@ -3349,11 +3540,48 @@ Solid boolean(const Solid& A0,const Solid& B0,char kind,const Options& options) 
             }
             g.face(r.loop,holes);
             const Field& v=source[f.s]->fields[f.i];
-            if (v.analytic) g.fields.back().analytic=v.analytic;
+            if (!v.analytic) continue;
+            auto a=std::make_shared<Analytic>(*v.analytic);
+            if (invert) a->sense=!a->sense;
+            g.fields.back().analytic=invert?a:v.analytic;
+        }
+    };
+    // A coincident face of the other solid became a hole here (extra); does one of its edges lie on the outer edge?
+    auto hole_on_edge=[&](const Region& gb) {
+        for (auto& l:gb.holes) for (auto& k:l) for (auto& e:gb.outer) if (same_reversed(k,e)) return true;
+        return false;
+    };
+    for (auto& gb:regions_all) {
+        const Vl& f=vl[gb.fi];
+        if (!hold(f.s,gb.location==0)) continue;
+        // Merge into one face only for the same normal: in the general case with opposite sense every face keeps its own kept
+        // pieces. In a difference a kept piece of B is turned round, so it never joins the face of A in the same plane.
+        if (!partners[gb.fi].empty() && (!general[gb.fi] || (same_sense[gb.fi] && kind!='-') || f.s==0)) {
+            together_face[root(gb.fi)].push_back(&gb); continue;
+        }
+        const Field& v=source[f.s]->fields[f.i];
+        const bool invert=kind=='-' && f.s==1;
+        if (!extra[gb.fi].empty() && f.o.face && hole_on_edge(gb)) { assemble(f,{&gb},invert); continue; }
+        if (gb.complete) g.append(v.patch,v.around!=invert);
+        else {
+            Loop outer_loop=gb.outer;
+            std::vector<Loop> holes=gb.holes;
+            if (invert) { outer_loop=times(outer_loop); for (auto& l:holes) l=times(l); }
+            if (f.o.face) g.face(outer_loop,holes);
+            else g.trim(f.o.l,outer_loop,holes,f.around!=invert);
+        }
+        if (v.analytic) {
+            if (!invert) g.fields.back().analytic=v.analytic;
+            else {
+                auto a=std::make_shared<Analytic>(*v.analytic);
+                a->sense=!a->sense;
+                g.fields.back().analytic=a;
+            }
         }
     }
+    for (auto& [fa,row]:together_face) assemble(vl[fa],row,false);
     clock("faces built");
-    if (environment_set("WKERN_ROND_SPOOR")) {
+    if (environment_set("WKERN_ROUND_TRACE")) {
         // Edges used in only one sense (trace for an open result).
         std::vector<int> forward(g.edges.size()),back(g.edges.size());
         for (auto& v:g.fields) for (auto& l:v.loops) for (int id:l) ++(id>0?forward:back)[std::abs(id)-1];
@@ -3366,7 +3594,7 @@ Solid boolean(const Solid& A0,const Solid& B0,char kind,const Options& options) 
         }
         for (std::size_t j=0;open && j<g.fields.size();++j) {
             auto& v=g.fields[j];
-            std::fprintf(stderr,"boolean: face %zu %s loops %zu:",j,v.patch.gu?"patch":"vlak",v.loops.size());
+            std::fprintf(stderr,"boolean: face %zu %s loops %zu:",j,v.patch.gu?"patch":"plane",v.loops.size());
             for (auto& l:v.loops) { for (int id:l) std::fprintf(stderr," %d",id); std::fprintf(stderr," |"); }
             std::fprintf(stderr,"\n");
         }
@@ -3487,11 +3715,11 @@ Solid together(const std::vector<Solid>& parts) {
 Solid build(const W& ops) {
     require(ops.kind=='[' && !ops.a.empty(),"patch operation without steps");
     auto& first=ops.a[0].a;
-    require(first.size()==2 && first[0].s=="lappen","first operation must be lappen");
+    require(first.size()==2 && first[0].s=="patches","first operation must be patches");
     Solid g=sew(first[1]);
     for (std::size_t i=1;i<ops.a.size();++i) {
         auto& op=ops.a[i].a;
-        require(op.size()==2 && op[0].s=="plus" && op[1].kind=='[' && op[1].a.size()==2 && op[1].a[0].s=="lappen",
+        require(op.size()==2 && op[0].s=="add" && op[1].kind=='[' && op[1].a.size()==2 && op[1].a[0].s=="patches",
             "only plus with a patch solid supported");
         g=unite(g,sew(op[1].a[1]));
     }

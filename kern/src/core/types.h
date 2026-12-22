@@ -18,7 +18,7 @@ using Point = std::array<Coord, 3>;
 using Id = std::uint32_t;
 constexpr Id none = UINT32_MAX;
 
-// 'doorsnede' adds a condition to the most recent operand. So A minus (B ∩ C) is the sequence basis A, min B, doorsnede
+// 'intersection' adds a condition to the most recent operand. So A minus (B ∩ C) is the sequence base A, subtract B, intersection
 // C.
 enum class OpKind { base, min, plus, chamfer, fillet, cut, fillet_all, section };
 enum class Shape { box, cyl, sphere, cone, torus, rev, prism };
@@ -65,7 +65,7 @@ struct Operation {
 struct Unsupported : std::runtime_error { using std::runtime_error::runtime_error; };
 // Precondition of a route: otherwise the kernel refuses the case with this reason.
 inline void require(bool ok,const char* reason) { if (!ok) throw Unsupported(reason); }
-// Is this environment variable set (even empty)? Switches for tests, such as WKERN_GEEN_CACHE.
+// Is this environment variable set (even empty)? Switches for tests, such as WKERN_NO_CACHE.
 inline bool environment_set(const char* name) {
 #ifdef _MSC_VER
     std::size_t n=0;

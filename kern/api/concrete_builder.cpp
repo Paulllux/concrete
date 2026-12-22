@@ -5,7 +5,7 @@
 //
 // Exact, not tolerant: every edge begins and ends exactly in its vertices (the curve is made between the
 // vertices or trimmed at their foot points) and must lie on the surfaces of its two faces up to the rounding
-// bound (1e-10 of the size of the solid). If something lies further off, done() refuses with the reason: repair
+// bound (1e-10 of the size of the solid). If something lies further off, build() refuses with the reason: repair
 // belongs to reading (once, from the surfaces), not in the kernel.
 #include "concrete_parity.h"
 #include "../src/core/libm.h"
@@ -113,8 +113,8 @@ rb::Surface surface(const SurfaceShape& d,const std::string& what) {
         require(d.radius>0,what+": sphere without radius");
         r.kind=rb::Surface::sphere; r.r=d.radius; break;
     case FaceKind::torus:
-        require(d.radius>0 && d.large_radius>0,what+": torus without radii");
-        r.kind=rb::Surface::torus; r.r=d.radius; r.R=d.large_radius; break;
+        require(d.radius>0 && d.major_radius>0,what+": torus without radii");
+        r.kind=rb::Surface::torus; r.r=d.radius; r.R=d.major_radius; break;
     default: require(false,what+": unknown surface");
     }
     return r;
@@ -249,7 +249,7 @@ static Construction construction(const std::vector<P>& points,
             case EdgeShape::ellipse: {
                 const P n=unit(v.axis,(what+" (normal)").c_str());
                 const bool circle=v.kind==EdgeShape::circle;
-                const double a1=v.radius,a2=circle?v.radius:v.small_radius;
+                const double a1=v.radius,a2=circle?v.radius:v.minor_radius;
                 require(a1>0 && a2>0,what+": radius not positive");
                 const P x=perpendicular(n,v.x);
                 const P y=uitp(n,x);
@@ -345,7 +345,7 @@ static Construction construction(const std::vector<P>& points,
     return o;
 }
 
-std::vector<std::string> Builder::validation() const {
+std::vector<std::string> Builder::problems() const {
     std::vector<std::pair<std::pair<int,int>,EdgeShape>> rb_;
     for (auto& e:edges_) rb_.push_back({{e.from,e.to},e.shape});
     std::vector<std::pair<std::pair<SurfaceShape,bool>,std::vector<std::vector<int>>>> vl;
@@ -355,7 +355,7 @@ std::vector<std::string> Builder::validation() const {
     return o.error;
 }
 
-Solid Builder::done() const {
+Solid Builder::build() const {
     std::vector<std::pair<std::pair<int,int>,EdgeShape>> rb_;
     for (auto& e:edges_) rb_.push_back({{e.from,e.to},e.shape});
     std::vector<std::pair<std::pair<SurfaceShape,bool>,std::vector<std::vector<int>>>> vl;
@@ -385,7 +385,7 @@ Mass mass_quadrature(const Solid& l) {
     Mass m;
     capture("mass",[&]{
         const auto b=g.measure_and_triangulate(false);
-        m.volume=b.m.v; m.total_area=b.m.a; m.volume_error=b.m.dv+g.deviation*b.m.a; m.area_error=b.m.da; // deviation: approximated faces, fitted curves
+        m.volume=b.m.v; m.area=b.m.a; m.volume_error=b.m.dv+g.deviation*b.m.a; m.area_error=b.m.da; // deviation: approximated faces, fitted curves
         const auto q=g.moment();
         m.centroid={q.x/m.volume,q.y/m.volume,q.z/m.volume};
         m.exact=false; // inertia not computed

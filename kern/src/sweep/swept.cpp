@@ -6,6 +6,7 @@
 #include <cstdlib>
 #include <string>
 #include <string_view>
+#include "core/instr.h"
 
 namespace wkern::swept10 {
 
@@ -111,28 +112,29 @@ Motion read_motion(const Json& j) {
     Motion b;
     if (j.kind != Json::list || j.size() < 2 || j[0].kind != Json::text) refuse("recipe: motion");
     const auto& s = j[0].s;
-    if (s == "schuif") {
+    if (s == "translate") {
         b.kind = Motion::shift; b.d = j[1].v3();
         // Input once onto the grid of directions (like the API): a component below 1e-12 of the largest is the noise
         // of a trigonometric function at a right angle (cos 90° = 6e-17) and becomes exactly zero.
-        const double m = std::max({std::abs(b.d[0]), std::abs(b.d[1]), std::abs(b.d[2])});
-        for (int i = 0; i < 3; ++i) if (std::abs(b.d[i]) <= 1e-12*m) b.d[i] = 0;
+        const double m = std::max({instr::abs(b.d[0]), instr::abs(b.d[1]), instr::abs(b.d[2])});
+        for (int i = 0; i < 3; ++i) if (instr::abs(b.d[i]) <= 1e-12*m) b.d[i] = 0;
         return b;
     }
-    if (s == "draai" || s == "schroef") {
+    if (s == "rotate" || s == "screw") {
         const Json& o = j[1];
-        const Json* axis = o.field("as");
+        const Json* axis = o.field("axis");
         if (!axis || axis->size() != 2) refuse("recipe: axis");
-        if (!o.field("van") || !o.field("tot") || !(norm((*axis)[1].v3())>0)) refuse("incomplete rotation");
+        if (!o.field("from") || !o.field("to") || !(norm((*axis)[1].v3())>0)) refuse("incomplete rotation");
         b.p = (*axis)[0].v3(); b.axis = unit((*axis)[1].v3());
-        b.from = o.field("van")->num() * PI / 180;
-        b.until = o.field("tot")->num() * PI / 180;
-        b.kind = s == "draai" ? Motion::rotate : Motion::screw;
+        b.given[0] = o.field("from")->num(); b.given[1] = o.field("to")->num();
+        b.from = b.given[0] * PI / 180;
+        b.until = b.given[1] * PI / 180;
+        b.kind = s == "rotate" ? Motion::rotate : Motion::screw;
         if (b.kind == Motion::screw) {
-            if (!o.field("spoed")) refuse("pitch missing");
-            b.pitch = o.field("spoed")->num();
-            if (auto q=o.field("groei")) b.grow=q->num();
-            if (auto q=o.field("uitloop")) b.runout=q->num();
+            if (!o.field("pitch")) refuse("pitch missing");
+            b.pitch = o.field("pitch")->num();
+            if (auto q=o.field("growth")) b.grow=q->num();
+            if (auto q=o.field("runout")) b.runout=q->num();
         }
         return b;
     }

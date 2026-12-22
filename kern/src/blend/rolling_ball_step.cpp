@@ -1,32 +1,32 @@
 #include "blend/rolling_ball.h"
+#include <cctype>
 #include <charconv>
 #include <cmath>
-#include <fstream>
 #include <map>
-#include <sstream>
+#include <string_view>
 
 // Reads the AP214 output of the kernel back as hull. Only the entities the writer uses: points, axes, line, circle,
 // ellipse, B-spline curve (also rational), plane, cylinder, cone, sphere, torus, B-spline surface, loops, faces and
-// one closed shell.
+// one closed shell. Only the place of every entity is kept; an entity is read from the text when it is used.
 namespace wkern::rolling_ball {
 namespace {
 struct Arg {
-    char t=0; // n number, r reference, s text, e enumeration, l list, $ empty, * derived
+    char t=0; // n number, r reference, s text (not kept), e enumeration, l list, $ empty, * derived
     double n=0;
     int r=0;
-    std::string s;
+    std::string_view s;
     std::vector<Arg> l;
 };
 struct Ent {
-    std::string type;
+    std::string_view type;
     std::vector<Arg> a;
-    std::map<std::string,std::vector<Arg>> parts; // complex entity
+    std::map<std::string_view,std::vector<Arg>> parts; // complex entity
 };
 struct Reader {
-    const std::string& t;
+    std::string_view t;
     std::size_t i=0;
     void blank() { while (i<t.size() && std::isspace((unsigned char)t[i])) ++i; }
-    std::string name() {
+    std::string_view name() {
         blank();
         std::size_t b=i;
         while (i<t.size() && (std::isalnum((unsigned char)t[i]) || t[i]=='_')) ++i;
@@ -43,14 +43,7 @@ struct Reader {
             a.r=integer();
             return a;
         }
-        if (c=='\'') {
-            a.t='s'; ++i;
-            while (i<t.size()) {
-                if (t[i]=='\'') { if (i+1<t.size() && t[i+1]=='\'') { a.s+='\''; i+=2; continue; } ++i; break; }
-                a.s+=t[i++];
-            }
-            return a;
-        }
+        if (c=='\'') { a.t='s'; text(); return a; }
         if (c=='.') {
             a.t='e'; ++i;
             std::size_t b=i;
@@ -64,13 +57,26 @@ struct Reader {
             a.t='l'; a.s=name(); a.l=list(); return a;
         }
         a.t='n';
+        a.n=number();
+        return a;
+    }
+    // Past a text between quotes; a doubled quote belongs to the text.
+    void text() {
+        do {
+            i=t.find('\'',i+1);
+            require(i!=t.npos,"STEP: unexpected end");
+            ++i;
+        } while (i<t.size() && t[i]=='\'');
+    }
+    double number() {
         std::size_t b=i;
         while (i<t.size() && (std::isdigit((unsigned char)t[i]) || t[i]=='.' || t[i]=='-' || t[i]=='+' || t[i]=='E' || t[i]=='e')) ++i;
         // Directly from the text (no copy): from_chars reads "1." and "1.E-9" like strtod, with the same value as
         // without the point.
-        auto res=std::from_chars(t.data()+b,t.data()+i,a.n);
+        double n=0;
+        auto res=std::from_chars(t.data()+b,t.data()+i,n);
         require(res.ec==std::errc() && i>b,"STEP: invalid number");
-        return a;
+        return n;
     }
     // A non-negative integer (an entity number).
     int integer() {
@@ -79,6 +85,41 @@ struct Reader {
         while (i<t.size() && std::isdigit((unsigned char)t[i])) { n=n*10+(t[i]-'0'); require(n<=2147483647,"STEP: number too large"); ++i; }
         require(i>b,"STEP: number expected");
         return int(n);
+    }
+    void sign(char c,const char* error) {
+        blank();
+        require(i<t.size() && t[i]==c,error);
+        ++i;
+    }
+    Ent entity() {
+        Ent e;
+        blank();
+        if (t[i]!='(') {
+            e.type=name();
+            e.a=list();
+            return e;
+        }
+        e.type=t.substr(i++,1);
+        for (blank();t[i]!=')';blank()) {
+            auto n=name();
+            e.parts[n]=list();
+        }
+        return e;
+    }
+    // Three numbers of a point or direction: TYPE('',(x,y,z)), without building the arguments.
+    P triple(std::string_view type,const char* error) {
+        require(name()==type,error);
+        sign('(',error);
+        blank();
+        text();
+        sign(',',error);
+        double x[3];
+        for (int j=0;j<3;++j) {
+            sign(j?',':'(',"STEP: point with three numbers expected");
+            blank();
+            x[j]=number();
+        }
+        return {x[0],x[1],x[2]};
     }
     std::vector<Arg> list() {
         blank();
@@ -98,33 +139,40 @@ struct Reader {
     }
 };
 
-P xyz(const std::vector<Arg>& a) {
-    require(a.size()>=3,"STEP: point with three numbers expected");
-    return {a[0].n,a[1].n,a[2].n};
-}
 P one(P a) { double l=norm(a); require(l>0,"STEP: zero direction"); return a/l; }
 P transverse(P z) { return one(cross(z,std::abs(z.z)<0.7?P{0,0,1}:P{1,0,0})); }
 
 struct File {
-    std::vector<Ent> e;       // by number
-    std::vector<char> has;
-    const Ent& at(int id) const {
-        require(id>=0 && std::size_t(id)<e.size() && has[std::size_t(id)],"STEP: missing entity");
-        return e[std::size_t(id)];
+    std::string_view t;
+    std::vector<std::size_t> place; // by number: where the entity begins behind the '=' (npos: no such entity)
+    explicit File(std::string_view text):t(text) {
+        auto d=t.find("DATA;");
+        require(d!=t.npos,"STEP: no DATA");
+        Reader l{t,d+5};
+        for (l.blank();l.i<t.size() && t.compare(l.i,6,"ENDSEC");l.blank()) {
+            l.sign('#',"STEP: entity expected");
+            const auto id=std::size_t(l.integer());
+            l.sign('=',"STEP: = expected");
+            l.blank();
+            if (id>=place.size()) place.resize(id+1,t.npos);
+            if (place[id]==t.npos) place[id]=l.i;
+            while (l.i<t.size() && t[l.i]!=';') {
+                if (t[l.i]=='\'') l.text(); else ++l.i;
+            }
+            l.sign(';',"STEP: ; expected");
+        }
     }
-    const Ent& at(const Arg& a) const { require(a.t=='r',"STEP: reference expected"); return at(a.r); }
-    P point(const Arg& a) const {
-        auto& x=at(a);
-        require(x.type=="CARTESIAN_POINT","STEP: point expected");
-        return xyz(x.a.at(1).l);
+    Reader reader(int id) const {
+        require(id>=0 && std::size_t(id)<place.size() && place[std::size_t(id)]!=t.npos,"STEP: missing entity");
+        return {t,place[std::size_t(id)]};
     }
-    P direction(const Arg& a) const {
-        auto& x=at(a);
-        require(x.type=="DIRECTION","STEP: direction expected");
-        return one(xyz(x.a.at(1).l));
-    }
+    Reader reader(const Arg& a) const { require(a.t=='r',"STEP: reference expected"); return reader(a.r); }
+    Ent at(int id) const { return reader(id).entity(); }
+    Ent at(const Arg& a) const { return reader(a).entity(); }
+    P point(const Arg& a) const { return reader(a).triple("CARTESIAN_POINT","STEP: point expected"); }
+    P direction(const Arg& a) const { return one(reader(a).triple("DIRECTION","STEP: direction expected")); }
     void axis(const Arg& a,P& o,P& z,P& x) const {
-        auto& s=at(a);
+        const Ent s=at(a);
         require(s.type=="AXIS2_PLACEMENT_3D","STEP: axis expected");
         o=point(s.a.at(1));
         z=s.a.at(2).t=='r'?direction(s.a[2]):P{0,0,1};
@@ -132,39 +180,6 @@ struct File {
         x=one(x-z*dot(x,z));
     }
 };
-
-File read_text(const std::string& t) {
-    File b;
-    auto d=t.find("DATA;");
-    require(d!=std::string::npos,"STEP: no DATA");
-    Reader l{t,d+5};
-    for (;;) {
-        l.blank();
-        if (l.i>=t.size() || t.compare(l.i,6,"ENDSEC")==0) break;
-        require(t[l.i]=='#',"STEP: entity expected");
-        ++l.i;
-        const int id=l.integer();
-        l.blank(); require(t[l.i]=='=',"STEP: = expected"); ++l.i; l.blank();
-        Ent e;
-        if (t[l.i]=='(') {
-            ++l.i;
-            for (;;) {
-                l.blank();
-                if (t[l.i]==')') { ++l.i; break; }
-                auto n=l.name();
-                e.parts[n]=l.list();
-            }
-            e.type="(";
-        } else {
-            e.type=l.name();
-            e.a=l.list();
-        }
-        l.blank(); require(t[l.i]==';',"STEP: ; expected"); ++l.i;
-        if (std::size_t(id)>=b.e.size()) { b.e.resize(std::size_t(id)+1); b.has.resize(std::size_t(id)+1,0); }
-        if (!b.has[std::size_t(id)]) { b.e[std::size_t(id)]=std::move(e); b.has[std::size_t(id)]=1; }
-    }
-    return b;
-}
 
 // Normalized knot vector from multiplicities and values.
 Row knots(const std::vector<Arg>& m,const std::vector<Arg>& k) {
@@ -241,17 +256,17 @@ Curve elliptic_arc(P o,P z,P x,double a,double c,P p,P q) {
 }
 
 Curve curve(const File& b,const Arg& ref,P p,P q,bool sense) {
-    const Ent* x=&b.at(ref);
-    while (x->type=="SURFACE_CURVE" || x->type=="SEAM_CURVE") x=&b.at(x->a.at(1));
-    if (x->type=="LINE") return nurbs::line(p,q);
-    if (x->type=="CIRCLE" || x->type=="ELLIPSE") {
+    Ent x=b.at(ref);
+    while (x.type=="SURFACE_CURVE" || x.type=="SEAM_CURVE") x=b.at(Arg(x.a.at(1)));
+    if (x.type=="LINE") return nurbs::line(p,q);
+    if (x.type=="CIRCLE" || x.type=="ELLIPSE") {
         P o,z,ax;
-        b.axis(x->a.at(1),o,z,ax);
+        b.axis(x.a.at(1),o,z,ax);
         if (!sense) std::swap(p,q);
-        Curve k=x->type=="CIRCLE" ? arc(o,z,p,q) : elliptic_arc(o,z,ax,x->a.at(2).n,x->a.at(3).n,p,q);
+        Curve k=x.type=="CIRCLE" ? arc(o,z,p,q) : elliptic_arc(o,z,ax,x.a.at(2).n,x.a.at(3).n,p,q);
         return sense?k:nurbs::times(k);
     }
-    Curve k=bspline(b,*x);
+    Curve k=bspline(b,x);
     if (!sense) k=nurbs::times(k);
     double s=std::max(1.,norm(p)+norm(q));
     require(norm(k.p.front()-p)<1e-9*s && norm(k.p.back()-q)<1e-9*s,"STEP: B-spline edge not between its vertices");
@@ -260,7 +275,7 @@ Curve curve(const File& b,const Arg& ref,P p,P q,bool sense) {
 }
 
 Surface surface(const File& b,const Arg& ref) {
-    auto& x=b.at(ref);
+    const Ent x=b.at(ref);
     Surface d;
     if (x.type=="PLANE") { d.kind=Surface::plane; b.axis(x.a.at(1),d.o,d.z,d.x); return d; }
     if (x.type=="CYLINDRICAL_SURFACE") { d.kind=Surface::cylinder; b.axis(x.a.at(1),d.o,d.z,d.x); d.r=x.a.at(2).n; return d; }
@@ -278,14 +293,37 @@ Surface surface(const File& b,const Arg& ref) {
 }
 }
 
-Hull read_step_text(const std::string& text,bool multiple) {
-    auto b=read_text(text);
+// A whole sphere: its only edge is the seam from pole to pole, there and back.
+static bool whole_sphere(const Face& f) {
+    return f.d.kind==Surface::sphere && f.loops.size()==1 && f.loops[0].size()==2 && f.loops[0][0]==-f.loops[0][1];
+}
+// It has no width between its edges, so two halves: the second edge is the seam turned half a turn about the axis through its ends.
+static void halve(Hull& r,const Face& f) {
+    const HullEdge seam=r.edges[std::size_t(std::abs(f.loops[0][0]))-1];
+    const P up=r.points[std::size_t(seam.b)]-r.points[std::size_t(seam.a)],z=up/norm(up);
+    HullEdge other=seam;
+    for (auto& p:other.k.p) { const P q=p-f.d.o; p=f.d.o+z*(2*dot(q,z))-q; }
+    r.edges.push_back(other);
+    const int s=std::abs(f.loops[0][0]),o=int(r.edges.size());
+    const P side=seam.k(.5)-f.d.o;
+    for (bool first:{true,false}) {
+        Face half=f;
+        half.d.z=z; half.d.x=side/norm(side);
+        // Counterclockwise about the outward normal: up the edge that lies further round, down the other.
+        half.loops={first?std::vector<int>{o,-s}:std::vector<int>{s,-o}};
+        if (!half.sense) half.loops={first?std::vector<int>{s,-o}:std::vector<int>{o,-s}};
+        r.faces.push_back(std::move(half));
+    }
+}
+
+Hull read_step_text(const std::string& text,bool multiple,bool voids) {
+    const File b(text);
     Hull r;
     std::map<int,int> node,edge;
     auto point=[&](int id) {
         auto [it,created]=node.emplace(id,int(r.points.size()));
         if (created) {
-            auto& v=b.at(id);
+            const Ent v=b.at(id);
             require(v.type=="VERTEX_POINT","STEP: vertex expected");
             r.points.push_back(b.point(v.a.at(1)));
         }
@@ -294,7 +332,7 @@ Hull read_step_text(const std::string& text,bool multiple) {
     auto hull_edge=[&](int id) {
         auto [it,created]=edge.emplace(id,int(r.edges.size())+1);
         if (created) {
-            auto& e=b.at(id);
+            const Ent e=b.at(id);
             require(e.type=="EDGE_CURVE","STEP: edge expected");
             int a=point(e.a.at(1).r),c=point(e.a.at(2).r);
             bool sense=e.a.at(4).s=="T";
@@ -302,42 +340,56 @@ Hull read_step_text(const std::string& text,bool multiple) {
         }
         return it->second;
     };
-    int shells=0;
-    for (std::size_t id=0;id<b.e.size();++id) {
-        if (!b.has[id]) continue;
-        auto& e=b.e[id];
-        if (e.type=="BREP_WITH_VOIDS") throw Unsupported("fillet: solid with cavities");
-        if (e.type!="MANIFOLD_SOLID_BREP") continue;
-        ++shells;
-        auto& shell=b.at(e.a.at(1));
+    auto reversed=[](std::vector<int>& l) {
+        std::reverse(l.begin(),l.end());
+        for (int& i:l) i=-i;
+    };
+    auto read_shell=[&](int id,bool turned) {
+        const Ent shell=b.at(id);
         require(shell.type=="CLOSED_SHELL","STEP: closed shell expected");
         for (auto& f:shell.a.at(1).l) {
-            auto& v=b.at(f);
+            const Ent v=b.at(f);
             require(v.type=="ADVANCED_FACE","STEP: face expected");
             Face w;
             w.d=surface(b,v.a.at(2));
-            w.sense=v.a.at(3).s=="T";
+            w.sense=(v.a.at(3).s=="T")!=turned;
             for (auto& g:v.a.at(1).l) {
-                auto& bound=b.at(g);
+                const Ent bound=b.at(g);
                 require(bound.type=="FACE_BOUND" || bound.type=="FACE_OUTER_BOUND","STEP: bound expected");
                 bool sense=bound.a.at(2).s=="T";
-                auto& loop=b.at(bound.a.at(1));
+                const Ent loop=b.at(bound.a.at(1));
                 require(loop.type=="EDGE_LOOP","STEP: edge loop expected");
                 std::vector<int> l;
                 for (auto& o:loop.a.at(1).l) {
-                    auto& oe=b.at(o);
+                    const Ent oe=b.at(o);
                     require(oe.type=="ORIENTED_EDGE","STEP: oriented edge expected");
                     int i=hull_edge(oe.a.at(3).r);
                     l.push_back(oe.a.at(4).s=="T"?i:-i);
                 }
-                if (!sense) {
-                    std::reverse(l.begin(),l.end());
-                    for (int& i:l) i=-i;
-                }
+                if (sense==turned) reversed(l);
                 if (bound.type=="FACE_OUTER_BOUND") w.loops.insert(w.loops.begin(),l);
                 else w.loops.push_back(l);
             }
-            r.faces.push_back(std::move(w));
+            if (whole_sphere(w)) halve(r,w);
+            else r.faces.push_back(std::move(w));
+        }
+    };
+    int shells=0;
+    for (std::size_t id=0;id<b.place.size();++id) {
+        if (b.place[id]==text.npos) continue;
+        const auto type=b.reader(int(id)).name();
+        const bool hollow=type=="BREP_WITH_VOIDS";
+        if (hollow && !voids) throw Unsupported("fillet: solid with cavities");
+        if (!hollow && type!="MANIFOLD_SOLID_BREP") continue;
+        ++shells;
+        const Ent e=b.at(int(id));
+        read_shell(e.a.at(1).r,false);
+        if (hollow) for (auto& h:e.a.at(2).l) {
+            // The shell under .F. is the cavity as a solid of its own, normals outward: turned round here.
+            const Ent inner=b.at(h);
+            require(inner.type=="ORIENTED_CLOSED_SHELL","STEP: a cavity needs an oriented closed shell");
+            read_shell(inner.a.at(2).r,inner.a.at(3).s!="T");
+            r.hollow=true;
         }
     }
     require(multiple?shells>=1:shells==1,"fillet: exactly one closed shell expected");

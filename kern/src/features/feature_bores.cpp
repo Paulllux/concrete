@@ -163,7 +163,7 @@ bool grow(const Ops& ops,Model& m) {
     std::size_t first=1;
     P ka=a,kb=b;
     R s=0;
-    if (ops.size()>3 && ops[1].kind=="afrond") {
+    if (ops.size()>3 && ops[1].kind=="fillet") {
         const auto& f=ops[1];
         if (!f.course.empty() || !(f.d>0) || !all_twelve(a,b,f)) return false;
         s=f.d;
@@ -173,7 +173,7 @@ bool grow(const Ops& ops,Model& m) {
     std::vector<Loop> lower,upper;
     for (std::size_t j=first;j+1<ops.size();++j) {
         const auto& g=ops[j];
-        if (g.kind!="min" || g.shape!="cyl" || g.axis!=2 ||
+        if (g.kind!="subtract" || g.shape!="cyl" || g.axis!=2 ||
             !past(ka,kb,g.angle,g.radius) || g.angle[2]>=b[2] || g.angle[2]+g.length<b[2]) return false;
         for (std::size_t k=first;k<j;++k)
             if (distance2(g.angle,ops[k].angle)<=kw(g.radius+ops[k].radius)) return false;
@@ -192,21 +192,21 @@ bool grow(const Ops& ops,Model& m) {
 
 bool plate(const Ops& ops,Model& m) {
     const auto& o=ops.back();
-    if (o.kind!="verdik" || o.points.empty()) return false;
+    if (o.kind!="thicken" || o.points.empty()) return false;
     const P a=ops.front().angle,b=a+ops.front().sizes;
     const R z=o.points[0][2];
     if (z!=b[2] && z!=a[2]) return false;
     for (auto p:o.points) if (p[2]!=z || !past(a,b,p,0)) return false;
     for (std::size_t j=1;j+1<ops.size();++j) {
         const auto& g=ops[j];
-        if (g.kind!="min" || g.shape!="cyl" || g.axis!=2 || !past(a,b,g.angle,g.radius) ||
+        if (g.kind!="subtract" || g.shape!="cyl" || g.axis!=2 || !past(a,b,g.angle,g.radius) ||
             g.angle[2]>a[2] || g.angle[2]+g.length<b[2]) return false;
         for (auto p:o.points) if (distance2(p,g.angle)<=kw(g.radius)) return false;
         for (std::size_t k=1;k<j;++k)
             if (distance2(g.angle,ops[k].angle)<=kw(g.radius+ops[k].radius)) return false;
     }
-    const R lo=o.side==(z==b[2]?"buiten":"binnen")?z:z-o.d;
-    const R hi=o.side==(z==b[2]?"binnen":"buiten")?z:z+o.d;
+    const R lo=o.side==(z==b[2]?"outside":"inside")?z:z-o.d;
+    const R hi=o.side==(z==b[2]?"inside":"outside")?z:z+o.d;
     std::vector<Loop> lower,upper;
     for (std::size_t j=1;j+1<ops.size();++j) {
         const auto& g=ops[j];
@@ -254,7 +254,7 @@ void incised(Model& m,P a,P b,P c,R r,Loop& cap) {
 bool cavity(const Ops& ops,Model& m) {
     const auto& o=ops.back();
     const auto& g=ops[1];
-    if (o.kind!="schil" || o.side!="binnen" || o.points.empty() || g.kind!="min") return false;
+    if (o.kind!="shell" || o.side!="inside" || o.points.empty() || g.kind!="subtract") return false;
     const P a=ops.front().angle,b=a+ops.front().sizes,c=g.angle;
     const R r=g.radius,t=o.d;
     if (!past(a,b,c,r) || c[2]>a[2] || c[2]+g.length<b[2]) return false;
@@ -307,13 +307,13 @@ bool vertical_lateral(const Ops& ops,Model& m) {
     const auto& g=ops[1];
     const P a=ops.front().angle,b=a+ops.front().sizes,c=g.angle;
     const R r=g.radius,d=o.d;
-    const bool ridge=g.kind=="plus";
+    const bool ridge=g.kind=="add";
     if (!past(a,b,c,r)) return false;
-    if (ridge ? c[2]!=b[2] : (g.kind!="min" || c[2]>a[2] || c[2]+g.length<b[2])) return false;
+    if (ridge ? c[2]!=b[2] : (g.kind!="subtract" || c[2]>a[2] || c[2]+g.length<b[2])) return false;
     const R z=ridge?b[2]:a[2],w=ridge?c[2]+g.length:b[2];
     const Circuit wall{m,c};
     R low,high;
-    if (o.kind=="lossing") {
+    if (o.kind=="draft") {
         if (o.points.empty() || o.separation || o.direction[0]!=0 || o.direction[1]!=0 ||
             o.direction[2]==0 || abs(o.angle_degrees)>=90) return false;
         for (auto p:o.points) if (!on_lateral(p,c,r,z,w)) return false;
@@ -324,14 +324,14 @@ bool vertical_lateral(const Ops& ops,Model& m) {
         if (ridge) wall.straight(low,z,high,w);
         else wall.straight(high,w,low,z);
     } else {
-        if ((o.kind!="afrond" && o.kind!="afschuin") || o.edges.size()!=2 || !ring_choice(o,wall.center(z),r) ||
+        if ((o.kind!="fillet" && o.kind!="chamfer") || o.edges.size()!=2 || !ring_choice(o,wall.center(z),r) ||
             !ring_choice(o,wall.center(w),r) || !o.course.empty() ||
             o.with_angle || o.d2!=d || !o.points.empty() || 2*d>w-z ||
             !past(a,b,c,r+d) || (ridge && r<=d)) return false;
         low=r+d;
         high=ridge?r-d:r+d;
         auto edge=[&](R rr,R zz,R ss,R ww,R level,R large,int sense) {
-            if (o.kind=="afrond") wall.round(large,d,level,rr,zz,ss,ww,pi()*sense/2);
+            if (o.kind=="fillet") wall.round(large,d,level,rr,zz,ss,ww,pi()*sense/2);
             else wall.straight(rr,zz,ss,ww);
         };
         if (ridge) {
@@ -361,7 +361,7 @@ bool vertical_lateral(const Ops& ops,Model& m) {
 bool transverse(const Ops& ops,Model& m) {
     const auto& g=ops[1];
     const auto& o=ops.back();
-    if (o.kind!="lossing" || g.kind!="min" || o.points.empty() || o.separation ||
+    if (o.kind!="draft" || g.kind!="subtract" || o.points.empty() || o.separation ||
         o.direction[0]!=0 || o.direction[1]!=0 || o.direction[2]==0 ||
         abs(o.angle_degrees)>=90 || o.angle_degrees==0) return false;
     const P a=ops.front().angle,b=a+ops.front().sizes,c=g.angle,d=b-a;
@@ -410,13 +410,13 @@ bool half_tube(const Ops& ops,Model& m) {
     const auto& g=ops[0];
     const auto& x=ops[1];
     const auto& o=ops[2];
-    if (g.axis!=2 || x.kind!="snij" || x.shape!="box" || o.kind!="verdik" || o.points.empty()) return false;
+    if (g.axis!=2 || x.kind!="intersect" || x.shape!="box" || o.kind!="thicken" || o.points.empty()) return false;
     const P c=g.angle,a=x.angle,b=a+x.sizes;
     const R z=c[2],w=z+g.length,r=g.radius;
     if (a[0]>c[0]-r || b[0]<c[0]+r || a[1]!=c[1] || b[1]<c[1]+r ||
         a[2]>z || b[2]<w) return false;
     for (auto p:o.points) if (p[1]<=c[1] || !on_lateral(p,c,r,z,w)) return false;
-    R s=o.side=="buiten"?r:r-o.d,t=o.side=="binnen"?r:r+o.d;
+    R s=o.side=="outside"?r:r-o.d,t=o.side=="inside"?r:r+o.d;
     if (s<=0) return false;
     Circuit lateral{m,c};
     lateral.straight(s,w,s,z,2);
@@ -436,7 +436,7 @@ bool half_tube(const Ops& ops,Model& m) {
 bool half_ring(const Ops& ops,Model& m) {
     const auto& g=ops.front();
     const auto& o=ops.back();
-    if (o.kind!="schil" || g.begin!=0 || g.end!=180 || o.side!="binnen") return false;
+    if (o.kind!="shell" || g.begin!=0 || g.end!=180 || o.side!="inside") return false;
     const P c=g.angle;
     const R R0=g.radius,r=g.end_radius,s=r-o.d;
     if (s<=0 || R0<=r) return false;
@@ -510,17 +510,17 @@ bool cross_profile(const Ops& ops,Model& m) {
     const auto& o=ops.back();
     const P a=ops.front().angle,b=a+ops.front().sizes,c=op(g.angle,1,b[1]);
     const R r=g.radius,t=o.d;
-    if ((o.kind!="afrond" && o.kind!="afschuin") || !o.points.empty() ||
+    if ((o.kind!="fillet" && o.kind!="chamfer") || !o.points.empty() ||
         !o.course.empty() || g.angle[1]>a[1] || g.angle[1]+g.length<b[1]) return false;
     auto edge=[&](P p){return chosen(o,op(p,1,a[1]),op(p,1,b[1]));};
     P left=op(a,1,b[1]),right=op(left,0,b[0]);
     Loop l;
-    if (g.kind=="min" && o.edges.size()==2) {
+    if (g.kind=="subtract" && o.edges.size()==2) {
         if (c[0]-r!=a[0] || c[0]+r!=b[0] || c[2]!=b[2] || c[2]-r<=a[2] ||
             !edge(c-r*axis(0)) || !edge(c+r*axis(0))) return false;
         // The arc centers lie at distance r+t from the center of the groove. For the chamfer the chord gives
         // the angle.
-        const bool round=o.kind=="afrond";
+        const bool round=o.kind=="fillet";
         if (t>=(round?r:root(2)*r)) return false;
         R h=round?2*root(r*t):t;
         if (c[2]-h<=a[2]) return false;
@@ -529,7 +529,7 @@ bool cross_profile(const Ops& ops,Model& m) {
         R z=round?r*h/(r+t):root(kw(r)-kw(x));
         l={left,right,round?arc(p,u):LoopEdge(p),arc(c+P{x,0,-z},c),
            round?arc(c+P{-x,0,-z},v):LoopEdge(c+P{-x,0,-z}),q};
-    } else if (g.kind=="plus" && o.kind=="afrond" && o.edges.size()==4) {
+    } else if (g.kind=="add" && o.kind=="fillet" && o.edges.size()==4) {
         if (g.angle[1]!=a[1] || g.length!=b[1]-a[1] || c[2]<=a[2] || c[2]>=b[2] ||
             c[0]-r<a[0] || c[0]+r>b[0]) return false;
         l={left};
@@ -558,7 +558,7 @@ bool hemisphere(const Ops& ops,Model& m) {
     const auto& g=ops[0];
     const auto& x=ops[1];
     const auto& o=ops[2];
-    if (g.axis!=2 || x.kind!="snij" || x.shape!="box" || o.kind!="afrond" ||
+    if (g.axis!=2 || x.kind!="intersect" || x.shape!="box" || o.kind!="fillet" ||
         o.edges.size()!=6 || !o.course.empty()) return false;
     const P c=g.angle,a=x.angle,b=a+x.sizes,X=axis(0),Y=axis(1),ZAxis=axis(2),high=g.length*ZAxis;
     const R r=g.radius,t=o.d;
@@ -710,11 +710,11 @@ struct Chamber {
 bool chamber(const Ops& ops,Model& m) {
     const auto& g=ops[1];
     const auto& o=ops.back();
-    if (g.shape!="box" || g.kind!="plus") return false;
+    if (g.shape!="box" || g.kind!="add") return false;
     const P a=ops.front().angle,b=a+ops.front().sizes;
     P lower=g.angle,upper=g.angle+g.sizes;
     const R z=lower[2],w=upper[2];
-    if (ops.size()!=4 || lower[2]!=b[2] || ops[2].kind!="afrond" ||
+    if (ops.size()!=4 || lower[2]!=b[2] || ops[2].kind!="fillet" ||
         ops[2].edges.size()!=4 || !ops[2].course.empty()) return false;
     const R r=ops[2].d;
     if (r<=0) return false;
@@ -726,7 +726,7 @@ bool chamber(const Ops& ops,Model& m) {
         if (!chosen(ops[2],k.angle(i,z)+r*n,k.angle(i,w)+r*n)) return false;
     }
     if (k.through) return false;
-    if (o.kind=="afrond" && k.chosen_floor(o)) {
+    if (o.kind=="fillet" && k.chosen_floor(o)) {
         if (!o.course.empty()) return false;
         if (o.d>=w-z || !past(a,b,u,r+o.d) || !past(a,b,v,r+o.d)) return false;
         k.floor_slab(o.d);
@@ -740,7 +740,7 @@ bool chamber(const Ops& ops,Model& m) {
 // The same chamber wall with reversed sense serves as a filleted box. At t ≥ r the arc leaves the inner wall
 // and the two straight sides intersect at the shifted corner.
 bool rounded_box(const Ops& ops,Model& m) {
-    if (ops.size()!=3 || ops[1].kind!="afrond" || ops[1].edges.size()!=4 ||
+    if (ops.size()!=3 || ops[1].kind!="fillet" || ops[1].edges.size()!=4 ||
         !ops[1].course.empty()) return false;
     const auto& g=ops[0];
     const auto& o=ops.back();
@@ -753,7 +753,7 @@ bool rounded_box(const Ops& ops,Model& m) {
         P d=r*(radius(i)+radius(i+1));
         if (!chosen(ops[1],k.angle(i,z)+d,k.angle(i,w)+d)) return false;
     }
-    if (o.kind=="lossing") {
+    if (o.kind=="draft") {
         if (o.separation || o.direction[0]!=0 || o.direction[1]!=0 ||
             o.direction[2]==0 || !k.chosen_sides(o)) return false;
         R slope=-sign(o.direction[2])*tan(o.angle_degrees*pi()/180);
@@ -765,7 +765,7 @@ bool rounded_box(const Ops& ops,Model& m) {
         m.area=m.area+k.section(s)+k.section(t);
         return true;
     }
-    if (o.kind!="schil" || o.side!="binnen" || o.points.empty()) return false;
+    if (o.kind!="shell" || o.side!="inside" || o.points.empty()) return false;
     for (auto p:o.points) {
         R rest;
         for (int j:{0,1}) rest=rest+kw(p[j]-std::clamp(p[j],v[j],u[j]));
@@ -881,7 +881,7 @@ bool modify_holes(const Ops& ops,Model& m,int k) {
     bool open=false;
     for (std::size_t i=1;i+1<ops.size();++i) {
         const auto& g=ops[i];
-        if (g.kind!="min" || g.shape!="cyl" || g.axis!=k ||
+        if (g.kind!="subtract" || g.shape!="cyl" || g.axis!=k ||
             g.angle[k]>a[k] || g.angle[k]+g.length<b[k]) return false;
         Hole hole{op(g.angle,k,a[k]),g.radius};
         for (auto& h:holes) {
@@ -906,25 +906,25 @@ bool modify_holes(const Ops& ops,Model& m,int k) {
             P d=op(p-g.c,k,0);
             R rest=dot(d,d)-kw(g.r);
             if (rest>0) continue;
-            if (rest<0 || f!=-1 || o.kind=="verplaats" || found || wall[j]) return false;
+            if (rest<0 || f!=-1 || o.kind=="move_faces" || found || wall[j]) return false;
             found=wall[j]=true;
         }
         if (!found) {
-            if (f<0 || open || face[f] || o.kind=="verwijder") return false;
+            if (f<0 || open || face[f] || o.kind=="delete_faces") return false;
             face[f]=true;
         }
     }
     for (int f=0;f<6;++f) if (face[f]) {
         int j=f/2;
         R& x=(f%2?b:a)[j];
-        x=x+(o.kind=="verplaats"?o.shift[j]:(f%2?o.d:-o.d));
+        x=x+(o.kind=="move_faces"?o.shift[j]:(f%2?o.d:-o.d));
     }
     for (int j=0;j<3;++j) if (a[j]>=b[j]) return false;
     std::vector<Hole> over;
     for (std::size_t i=0;i<holes.size();++i) {
         auto g=holes[i];
         if (wall[i]) {
-            if (o.kind=="verwijder") continue;
+            if (o.kind=="delete_faces") continue;
             g.r=g.r-o.d;
             if (g.r<=0) return false;
         }
@@ -938,8 +938,8 @@ bool modify_holes(const Ops& ops,Model& m,int k) {
 // puts both ends back on (r,z). Another edge keeps its profile.
 bool modify_drill_edge(const Ops& ops,Model& m,int k) {
     const auto &g=ops[1],&edge=ops[2],&o=ops.back();
-    if (g.kind!="min" || g.shape!="cyl" || o.kind!="verwijder" ||
-        (edge.kind!="afrond" && edge.kind!="afschuin") || edge.with_angle ||
+    if (g.kind!="subtract" || g.shape!="cyl" || o.kind!="delete_faces" ||
+        (edge.kind!="fillet" && edge.kind!="chamfer") || edge.with_angle ||
         !edge.course.empty() || !edge.points.empty() || edge.d!=edge.d2) return false;
     const P a=ops.front().angle,b=a+ops.front().sizes,c=g.angle;
     const R r=g.radius,d=edge.d;
@@ -968,7 +968,7 @@ bool modify_drill_edge(const Ops& ops,Model& m,int k) {
         P v=op(p-c,k,0);
         R u=(freeform[i]?1:-1)*(norm(v)-r);
         if (u<=0 || u>=d) return false;
-        if (edge.kind=="afrond" ? kw(d-t)+kw(d-u)!=kw(d) : t+u!=d) return false;
+        if (edge.kind=="fillet" ? kw(d-t)+kw(d-u)!=kw(d) : t+u!=d) return false;
         on[i]=false;
     }
     auto ground=frame(a,b,k);
@@ -983,7 +983,7 @@ bool modify_drill_edge(const Ops& ops,Model& m,int k) {
             s=r+sense*d;
             R w=z[i]+(i?-d:d);
             R r0=i?s:r,r1=i?r:s,z0=i?z[i]:w,z1=i?w:z[i];
-            if (edge.kind=="afrond") hole.round(s,d,w,r0,z0,r1,z1,sense*pi()/2);
+            if (edge.kind=="fillet") hole.round(s,d,w,r0,z0,r1,z1,sense*pi()/2);
             else hole.straight(r0,z0,r1,z1);
         }
         Loop l=hole.ring(s,z[i]);
@@ -1002,8 +1002,8 @@ bool modify_drill_edge(const Ops& ops,Model& m,int k) {
 bool close_slot(const Ops& ops,Model& m,int k) {
     const auto &g=ops[1].shape=="cyl"?ops[1]:ops[2],&f=ops[1].shape=="box"?ops[1]:ops[2];
     const auto& o=ops.back();
-    if (g.shape!="cyl" || f.shape!="box" || g.kind!="min" || f.kind!="min" ||
-        o.kind!="verwijder" || o.points.size()!=3) return false;
+    if (g.shape!="cyl" || f.shape!="box" || g.kind!="subtract" || f.kind!="subtract" ||
+        o.kind!="delete_faces" || o.points.size()!=3) return false;
     const P a=ops.front().angle,b=a+ops.front().sizes,c=g.angle,v=f.angle,w=v+f.sizes;
     R r=g.radius;
     if (v[k]>a[k] || w[k]<b[k] || c[k]>a[k] || c[k]+g.length<b[k] ||
@@ -1061,16 +1061,16 @@ bool edit_axis9(const Ops& ops,Model& m) {
     if (ops.size()!=3 && ops.size()!=4) return false;
     for (auto& o:ops) if (o.rotate) return false;
     const auto &g=ops.front(),&f=ops[ops.size()-2],&o=ops.back();
-    if (g.kind!="basis" || (g.shape!="cyl" && g.shape!="kegel") || g.axis<0 ||
-        f.shape!="box" || (f.kind!="min" && f.kind!="snij") ||
-        o.kind!="verwijder" || o.points.empty()) return false;
+    if (g.kind!="base" || (g.shape!="cyl" && g.shape!="cone") || g.axis<0 ||
+        f.shape!="box" || (f.kind!="subtract" && f.kind!="intersect") ||
+        o.kind!="delete_faces" || o.points.empty()) return false;
     const int k=g.axis,x=(k+1)%3,y=(k+2)%3;
     const P c=g.angle,a=f.angle-c,b=a+f.sizes;
     const R h=g.length,r=g.radius,s=g.end_radius,small=std::min(r,s),large=std::max(r,s);
     R hole=0;
     if (ops.size()==4) {
         const auto& d=ops[1];
-        if (d.kind!="min" || d.shape!="cyl" || d.axis!=k ||
+        if (d.kind!="subtract" || d.shape!="cyl" || d.axis!=k ||
             d.angle[x]!=c[x] || d.angle[y]!=c[y] || d.angle[k]>c[k] ||
             d.angle[k]+d.length<c[k]+h) return false;
         hole=d.radius;
@@ -1081,7 +1081,7 @@ bool edit_axis9(const Ops& ops,Model& m) {
     // bore. From inside one end lies entirely in the bore and the other entirely in the material. So every
     // strip connects to that last end, also on an intermediate end face of the cutter.
     auto farthest=[&](int i){return std::max(kw(a[i]),kw(b[i]));};
-    if (f.kind=="snij") {
+    if (f.kind=="intersect") {
         if (a[k]>0 || b[k]<h || farthest(x)+farthest(y)<=kw(large)) return false;
         for (int i:{x,y}) if (a[i]>=-hole || b[i]<=hole) return false;
     } else {

@@ -80,7 +80,7 @@ int square(const Ring& p, const P& middle, const P& axis_line) {
 void bend_wall(Model& m, const Ring& a, const Ring& b, R angle) {
     auto spiral=[](P p) {
         LoopEdge r(p);
-        r.kind="spiraal";
+        r.kind="spiral";
         return r;
     };
     // The existing STEP writer approximates the spirals per 11.25°.
@@ -96,7 +96,7 @@ void bend_wall(Model& m, const Ring& a, const Ring& b, R angle) {
         for (int j=0; j<4; ++j) {
             int k=(j+1)%4;
             Loop l{spiral(lower[k]),upper[k],spiral(upper[j]),lower[j]};
-            m.pieces.push_back({"schroefvlak",{},axis(2),0,0,{std::move(l)},m.part});
+            m.pieces.push_back({"helicoid",{},axis(2),0,0,{std::move(l)},m.part});
         }
         lower=std::move(upper);
     }
@@ -104,9 +104,9 @@ void bend_wall(Model& m, const Ring& a, const Ring& b, R angle) {
 }
 
 void varying(const Recipe& o, Model& m) {
-    const bool bend=o.kind=="boog";
+    const bool bend=o.kind=="arc";
     const auto count=o.profile.size();
-    require((bend || o.kind=="lijn") && o.path.size()==2 && (count==1 || count==2)
+    require((bend || o.kind=="line") && o.path.size()==2 && (count==1 || count==2)
         && count==o.end_profile.size(),"expected square with optionally one square hole");
     P begin=o.path[0], end=o.path[1];
     if (bend) {
@@ -170,7 +170,7 @@ void varying(const Recipe& o, Model& m) {
                 int k=(j+1)%4;
                 Loop l{a[j],a[k],b[k],b[j]};
                 if (straight) m.face(std::move(l));
-                else m.pieces.push_back({"bilineair",{},{},0,0,{std::move(l)},m.part});
+                else m.pieces.push_back({"bilinear",{},{},0,0,{std::move(l)},m.part});
             }
         }
         if (!i) {

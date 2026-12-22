@@ -3,6 +3,7 @@
 //
 //   wkern_wisrij <function> <in.bin> <out.bin> [std]   in: n (or 2n, 3n) doubles, out: n doubles
 //   wkern_wisrij time <function> <in.bin> [std]        nanoseconds per call
+// For sin and cos the first form also checks that dmath::sincos gives the same bits (exit code 3 if not).
 //
 // Functions: sin cos tan asin acos atan atan2 hypot hypot3 exp exp2 log log2 log1p pow cbrt asinh atanh.
 // Functions of two and three arguments read the arguments one after another per case.
@@ -11,6 +12,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 #include <fstream>
 #include <string>
 #include <vector>
@@ -99,6 +101,14 @@ int main(int argc, char** argv) {
     const auto in = read(argv[2]);
     std::vector<double> out;
     calc(*f, platform, in, out);
+    if (!platform && (f == find("sin") || f == find("cos")))
+        for (size_t i = 0; i < in.size(); ++i) {
+            const auto both = dmath::sincos(in[i]);
+            if (std::memcmp(f == find("sin") ? &both.s : &both.c, &out[i], sizeof(double)) != 0) {
+                std::fprintf(stderr, "sincos(%.17g) differs from %s\n", in[i], f->name);
+                return 3;
+            }
+        }
     std::ofstream o(argv[3], std::ios::binary);
     o.write(reinterpret_cast<const char*>(out.data()), std::streamsize(out.size() * sizeof(double)));
     return o ? 0 : 1;

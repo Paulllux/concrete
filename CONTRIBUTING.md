@@ -6,7 +6,7 @@ too: a small recipe or script that the kernel refuses or gets wrong is worth a l
 ## Build and test
 
 ```
-cmake -S kern -B build -DCMAKE_BUILD_TYPE=Release -DKERN_NAAM=Concrete -DKERN_BINAIR=brep-bench-concrete
+cmake -S kern -B build -DCMAKE_BUILD_TYPE=Release -DKERNEL_NAME=Concrete -DKERNEL_BINARY=brep-bench-concrete
 cmake --build build -j
 ```
 
@@ -31,4 +31,4 @@ bit for bit. Run its harness (`harness/run.py --kernel Concrete`) before and aft
 
 ## Code
 
-The source and comments are in English. The recipe keywords are still Dutch; `kern/src/route/recipe.cpp` lists them.
+The source, the comments and the recipe keywords are in English; `kern/src/route/recipe.cpp` lists the keywords.

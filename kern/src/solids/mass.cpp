@@ -530,7 +530,7 @@ MassMeasurement compute(const BRep& bound,const Fraction* vol_exact) {
     if (!bound.freeform) {
         BRep freeform;
         freeform.freeform=std::make_shared<Geo>();
-        freeform::adopt_bound(freeform,bound,{});
+        freeform::adopt_bound(freeform,bound,{},false); // the integrals follow from the surfaces and vertices
         return compute(freeform,vol_exact);
     }
     const auto& g=*bound.freeform;
@@ -583,11 +583,11 @@ MassMeasurement measure(const BRep& b) try {
     struct Back { ~Back() { freeform::boundary::work_bound=0; } } back;
     auto vol_exact=volume(b);
     auto m=measurement::compute(b,&vol_exact);
-    if (environment_set("WKERN_KWAD_TEL")) std::fprintf(stderr,"quadratures %zu\n",freeform::boundary::work);
+    if (environment_set("WKERN_QUADRATURE_COUNT")) std::fprintf(stderr,"quadratures %zu\n",freeform::boundary::work);
     return m;
 } catch (const freeform::boundary::Split&) { throw Unsupported("undecided moment interval"); }
   catch (const Unsupported&) {
-    if (environment_set("WKERN_KWAD_TEL")) std::fprintf(stderr,"quadratures %zu (refused)\n",freeform::boundary::work);
+    if (environment_set("WKERN_QUADRATURE_COUNT")) std::fprintf(stderr,"quadratures %zu (refused)\n",freeform::boundary::work);
     throw;
 }
 

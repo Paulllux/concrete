@@ -3,11 +3,12 @@
 #include <optional>
 #include <vector>
 
-// Offset, shell and draft of a 2.5D hull (route "rond").
+// Offset, shell and draft of a 2.5D hull (route "round").
 //
 //   ["offset", d]                                               grow (d > 0) or shrink (d < 0)
-//   ["schil", {"soort": "vlakken", "punten": [p, ...]}, t]      hollow out, wall thickness t, open faces
-//   ["lossing", {"soort": "vlakken", "punten": [p, ...]}, pull direction, neutral point, degrees]
+//   ["offset", [a, b, c]]                                       grow by an ellipsoid with these half axes
+//   ["shell", {"kind": "faces", "points": [p, ...]}, t]      hollow out, wall thickness t, open faces
+//   ["draft", {"kind": "faces", "points": [p, ...]}, pull direction, neutral point, degrees]
 //
 // A 2.5D solid has an axis a: every face is a plane perpendicular to a (a "cap") or a wall parallel to a (plane
 // or cylinder about an axis parallel to a). It is then a stack of layers [z_i, z_i+1] x R_i with R_i a planar
@@ -28,6 +29,10 @@
 // a cylinder a cone), the vertices cut again with the neighbors.
 namespace wkern::noffset {
 rolling_ball::Hull offset(const rolling_ball::Hull&,double distance);
+// Grown by an ellipsoid with these half axes along x, y and z (offset/offset_ellipsoid.cpp); planar faces only.
+nurbs::Solid ellipsoid_offset(const rolling_ball::Hull&,free11::P half_axes);
+// The Minkowski sum of convex polyhedra with rational vertices, each possibly grown by a ball (offset/minkowski.cpp).
+rolling_ball::Hull minkowski(const parameters::W& bodies);
 // x minus b grown by t, where the grown b meets the boundary of x only inside one planar face of x and b is a 2.5D body along
 // the normal of that face: a pocket in it, composed without an intersection. No value where that does not hold.
 std::optional<rolling_ball::Hull> subtract_grown(const rolling_ball::Hull& x,const rolling_ball::Hull& b,double t);
@@ -43,6 +48,15 @@ rolling_ball::Hull general_shell(const rolling_ball::Hull&,const std::vector<fre
 rolling_ball::Hull shell(const rolling_ball::Hull&,const std::vector<free11::P>& open,double thickness);
 rolling_ball::Hull draft(const rolling_ball::Hull&,const std::vector<free11::P>& faces,free11::P pull,
                      free11::P neutral,double degrees);
+// Draft of chosen faces of any body (offset/draft_faces.cpp): planes, and cylinders and cones along the pull direction. Every
+// face has its own angle and neutral plane; its outward normal n gets n . pull = sin(degrees) (positive: narrower along the
+// pull) and its section with the neutral plane stays. Faces tangent to a chosen face take the same draft. The topology stays: a
+// draft that makes an edge or face disappear is refused.
+struct FaceDraft { int face; double degrees; free11::P point,normal; }; // face of the hull; the neutral plane
+// Faces on one surface are first joined (their seams mean nothing for the shape): those of the kinds in `join`. Which seams can go
+// depends on how the result can be cut into patches again; the shape is the same for each.
+enum class Join { straight, all, none }; // straight: planes, cylinders and cones
+rolling_ball::Hull draft_faces(const rolling_ball::Hull&,const std::vector<FaceDraft>& faces,free11::P pull,Join join=Join::straight);
 // Direct face operations on a 2.5D solid (the API's FaceOffset and DeleteFace):
 // translate_faces: chosen walls parallel by d outward (a plane stays a plane, a cylinder gets radius r +- d),
 //   the neighbors cut again; chosen caps shift along the axis (the walls follow);
@@ -57,4 +71,7 @@ std::vector<char> choose_faces(const rolling_ball::Hull&,const std::vector<free1
 // drops out and the free face continues over its own surface. If neighbors have to be extended and cut again,
 // remove_faces (2.5D). Otherwise a refusal with the reason.
 rolling_ball::Hull remove_general(const rolling_ball::Hull&,const std::vector<free11::P>& faces);
+// The chosen faces moved over a vector, the faces beside them on their own surfaces (offset/move_faces.cpp): a hole or boss as a
+// whole, or planar faces. The topology may change. Refused where a face beside them does not slide in itself along the shift.
+nurbs::Solid move_faces(const rolling_ball::Hull&,const std::vector<free11::P>& faces,free11::P shift);
 }

@@ -92,7 +92,7 @@ struct Solid {
                 a=b;
             }
         }
-        for (auto& e:r) require(e.j!=none,"open veelvlak");
+        for (auto& e:r) require(e.j!=none,"open polyhedron");
         require(!r.empty() && p.size()+z.size()==r.size()+2,"degenerate convex polyhedron");
     }
 
@@ -649,8 +649,8 @@ void pleat(Model& m,const Solid& l,const Op& o,int k,const R& h) {
         require(in(y-p,x-a).sign()>0 && in(q-y,b-x).sign()>0,"bend past the plate edge");
         return Row{p,y,q};
     };
-    auto outer=shifted(o.side=="binnen"?D(0):exact(o.d));
-    auto inner=shifted(o.side=="buiten"?D(0):-exact(o.d));
+    auto outer=shifted(o.side=="inside"?D(0):exact(o.d));
+    auto inner=shifted(o.side=="outside"?D(0):-exact(o.d));
     outer.insert(outer.end(),inner.rbegin(),inner.rend());
     Strip s{m,k,h,{},{},{}};
     for (std::size_t i=0;i<outer.size();++i) s.line(outer[i],outer[(i+1)%outer.size()]);
@@ -676,25 +676,25 @@ bool angle9(const Ops& ops,Model& m) {
     if (ops.size()<2 || !polyhedron(ops.front()) || hollow_profile(ops.front())) return false;
     auto& last=ops.back();
     auto& kind=last.kind;
-    if (kind!="offset" && kind!="schil" && kind!="afrond" && kind!="afschuin" && kind!="verdik") return false;
-    if (kind=="schil" && (last.side!="binnen" || (ops.size()==2 && ops[0].shape=="box"))) return false;
-    if (kind=="verdik" && (ops.size()!=2 || ops[0].rotate || ops[0].shape=="box" || !last.cut)) return false;
+    if (kind!="offset" && kind!="shell" && kind!="fillet" && kind!="chamfer" && kind!="thicken") return false;
+    if (kind=="shell" && (last.side!="inside" || (ops.size()==2 && ops[0].shape=="box"))) return false;
+    if (kind=="thicken" && (ops.size()!=2 || ops[0].rotate || ops[0].shape=="box" || !last.cut)) return false;
     for (std::size_t j=1;j<ops.size();++j) {
         if (!ops[j].course.empty()) return false;
-        if (j+1<ops.size() && ops[j].kind!="afschuin" &&
-            (ops[j].kind!="snij" || !polyhedron(ops[j]))) return false;
+        if (j+1<ops.size() && ops[j].kind!="chamfer" &&
+            (ops[j].kind!="intersect" || !polyhedron(ops[j]))) return false;
     }
     auto l=base_shape(ops.front());
     auto margin=l.size()/1000000000;
     for (std::size_t j=1;j<ops.size();++j) {
         const auto& o=ops[j];
-        if (o.kind=="snij") {
+        if (o.kind=="intersect") {
             int k=0,a=0;
             if (o.shape=="box" && !quarter_turn(o,k,a)) cut_box(l,o,margin);
             else for (auto& z:base_shape(o).z) l.cut(z.f);
-        } else if (o.kind=="afschuin") {
+        } else if (o.kind=="chamfer") {
             chamfer(l,o,l.choose(o,margin));
-        } else if (o.kind=="afrond") {
+        } else if (o.kind=="fillet") {
             auto choice=l.choose(o,margin);
             if (choice.size()==l.r.size()) grow(m,shrink(l,exact(o.d)),o.d);
             else if (ops.size()==2) round_parallel(m,l,choice,o.d);
@@ -705,10 +705,10 @@ bool angle9(const Ops& ops,Model& m) {
             else if (o.cut) grow(m,sharp(l,exact(o.d)),0);
             else grow(m,l,o.d);
             return true;
-        } else if (o.kind=="schil") {
+        } else if (o.kind=="shell") {
             hollow(m,l,o);
             return true;
-        } else if (o.kind=="verdik") {
+        } else if (o.kind=="thicken") {
             pleat(m,l,o,ops[0].axis,ops[0].length);
             return true;
         } else return false;

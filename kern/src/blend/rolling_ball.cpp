@@ -151,47 +151,6 @@ P start_sphere(const std::array<const Face*,3>& f,double r,double s,P v) {
     return v+(cross(n[1],n[2])+cross(n[2],n[0])+cross(n[0],n[1]))*(s*r/det);
 }
 
-// Kind of curve from samples: point, line or circular arc (exact), otherwise not.
-struct Shape { int kind=-1; P c,n; double R=0; }; // 0 point, 1 line, 2 circle
-Shape recognize(const std::vector<P>& m,double tol) {
-    Shape v;
-    bool point=true;
-    for (P p:m) point=point && norm(p-m.front())<=tol;
-    if (point) { v.kind=0; v.c=m.front(); return v; }
-    P a=m.front(),b=m.back();
-    if (norm(b-a)>tol) {
-        P u=one(b-a);
-        bool line=true;
-        for (P p:m) line=line && norm(cross(p-a,u))<=tol;
-        if (line) { v.kind=1; return v; }
-    }
-    P p=m.front(),q=m[m.size()/3],s=m[2*m.size()/3];
-    P n=cross(q-p,s-p);
-    if (norm(n)<1e-300) return v;
-    n=one(n);
-    P u=q-p,w=s-p;
-    double uu=dot(u,u),ww=dot(w,w),uw=dot(u,w),det=uu*ww-uw*uw;
-    if (std::abs(det)<1e-300) return v;
-    double al=(ww*uu-uw*ww)/(2*det),be=(uu*ww-uw*uu)/(2*det);
-    P c=p+u*al+w*be;
-    double R=norm(p-c);
-    for (P x:m) if (std::abs(norm(x-c)-R)>tol || std::abs(dot(x-c,n))>tol) return v;
-    v.kind=2; v.c=c; v.n=n; v.R=R;
-    return v;
-}
-// Line or circular arc from a to b, the sense of rotation from an intermediate point.
-Curve make(const Shape& v,P a,P b,P mid) {
-    if (v.kind==1) return nurbs::line(a,b);
-    P n=v.n;
-    P ex=one(a-v.c),ey=cross(n,ex);
-    double hm=dmath::atan2(dot(mid-v.c,ey),dot(mid-v.c,ex));
-    double hb=dmath::atan2(dot(b-v.c,ey),dot(b-v.c,ex));
-    if (hm<0) hm+=2*pi;
-    if (hb<=1e-14) hb+=2*pi;
-    if (hm>hb) n=n*-1.;
-    return arc(v.c,n,a,b);
-}
-
 // Rational Bézier also outside [0,1]: de Casteljau in homogeneous coordinates, with the exact derivative to s (the
 // difference of the two points at the penultimate level).
 P casteljau(const Curve& b,double s,P* derivative=nullptr) {
@@ -582,6 +541,7 @@ struct Blend {
     }
     bool mid(double t,P& c) const {
         P e=g->point(t),T=g->touch(t);
+        if (direct) { c=e; return true; }
         if (!warm.empty()) {
             auto it=std::lower_bound(warm.begin(),warm.end(),t,[](const std::pair<double,P>& x,double y) { return x.first<y; });
             if (it==warm.end()) --it;
@@ -595,7 +555,7 @@ struct Blend {
     P mid(double t) const {
         P c;
         if (!mid(t,c)) {
-            if (environment_set("WKERN_ROND_SPOOR")) {
+            if (environment_set("WKERN_ROUND_TRACE")) {
                 P e=g->point(t),x=start(t);
                 auto fa=exterior(*A,x,e),fb=exterior(*B,x,e);
                 std::fprintf(stderr,"no ball: edge %d t %.9g guide (%g,%g,%g) start (%g,%g,%g) foot L (%g,%g,%g) R (%g,%g,%g)\n",edge,t,e.x,e.y,e.z,x.x,x.y,x.z,
@@ -607,6 +567,7 @@ struct Blend {
     }
     void row(double t,P& c,P& qL,P& qR) const {
         c=mid(t);
+        if (direct) { contacts(t,qL,qR); return; }
         P e=g->point(t);
         qL=exterior(*A,c,e).q;
         qR=exterior(*B,c,e).q;
@@ -615,6 +576,57 @@ struct Blend {
     // chamfer (chord) the segment between both contact points. Both lie in the plane perpendicular to the spine
     // through the center (the characteristic circle of a tube surface lies in that normal plane).
     bool chord=false;
+    // Chamfer with a distance per side face (rolling_ball.h, Setback): no ball. The contact on a side face lies in the plane
+    // perpendicular to the edge, at the straight distance d[side] from it; with an angle (degrees > 0) the contact on the
+    // other face is where the line from the contact on face ref, at that angle to the face, meets it. The point of the edge
+    // takes the place of the centre of the ball.
+    bool direct=false;
+    double d[2]={0,0},degrees=0;
+    int ref=0;
+    const Face& side(int s) const { return s?*B:*A; }
+    // The direction into side face s in the plane perpendicular to T at the point e of the edge.
+    P inward(int s,P e,P T) const { return s?cross(T,exterior(*B,e,e).n):cross(exterior(*A,e,e).n,T); }
+    P at_distance(int s,P e,P T) const {
+        const Face& F=side(s);
+        const P n=exterior(F,e,e).n,w=one(inward(s,e,T));
+        if (F.d.kind==Surface::plane) return e+w*d[s];
+        // e + d (w cos x + n sin x) on the face: x = 0 when the face is straight across the edge.
+        auto on=[&](double x) { return e+(w*dmath::cos(x)+n*dmath::sin(x))*d[s]; };
+        auto h=[&](double x) { return distance_until(F,on(x)); };
+        if (std::abs(h(0))<=1e-15*scale) return on(0);
+        double x=0;
+        if (!root(h,0,1e-6,x,1e-13*scale) || std::abs(x)>1.2)
+            throw Unsupported("chamfer: no point of the side face at the given distance from the edge");
+        return on(x);
+    }
+    P at_angle(P q,P e,P T) const {
+        const Face &F=side(ref),&G=side(1-ref);
+        const P n=exterior(F,q,q).n;
+        P back=ref?cross(n,T):cross(T,n); // from the contact towards the edge
+        back=one(back);
+        const double x=degrees*pi/180;
+        const P r=back*dmath::cos(x)+n*(sigma*dmath::sin(x));
+        const auto g=exterior(G,e,e);
+        const double nr=dot(g.n,r);
+        if (!(std::abs(nr)>1e-9)) throw Unsupported("chamfer: the line at the given angle does not meet the other face");
+        double l=dot(g.q-q,g.n)/nr;
+        if (G.d.kind!=Surface::plane) {
+            auto h=[&](double y) { return distance_until(G,q+r*y); };
+            if (!(std::abs(h(l))<=1e-15*scale) && !root(h,l,1e-6*std::max(1e-9*scale,std::abs(l)),l,1e-13*scale))
+                throw Unsupported("chamfer: the line at the given angle does not meet the other face");
+        }
+        if (!(l>0)) throw Unsupported("chamfer: the line at the given angle does not meet the other face");
+        return q+r*l;
+    }
+    void contacts(double t,P& qL,P& qR) const {
+        const P e=g->point(t),T=g->touch(t);
+        P q[2];
+        if (degrees>0) { q[ref]=at_distance(ref,e,T); q[1-ref]=at_angle(q[ref],e,T); }
+        else for (int s=0;s<2;++s) q[s]=at_distance(s,e,T);
+        qL=q[0]; qR=q[1];
+    }
+    // Outward at a point p of the cross-section at t, seen from the centre of the ball or from the edge.
+    P outward(double t,P p) const { const P c=mid(t); return (sigma<0)!=direct?p-c:c-p; }
     P point(double t,double s) const {
         P c,qL,qR;
         row(t,c,qL,qR);
@@ -623,6 +635,7 @@ struct Blend {
     }
     // Tangent of the spine: perpendicular to both normals at the touch points.
     P touch(double t,P c) const {
+        if (direct) return g->touch(t);
         P e=g->point(t);
         P x=cross(exterior(*A,c,e).n,exterior(*B,c,e).n);
         x=one(x);
@@ -653,7 +666,7 @@ bool project(const Blend& a,P x,double t0,double& t,double& s,double& d) {
         const P w=qL-c,n=w-u*(dot(w,u)/uu);
         if (!(norm(n)>0)) return false;
         s=dot(x-qL,u)/uu;
-        d=dot(x-qL,one(n));
+        d=dot(x-qL,one(n))*(a.direct?-1:1);
         return true;
     }
     d=norm(x-c)-a.r;
@@ -688,7 +701,7 @@ struct Trace {
     double at(double p) {
         double u;
         if (!loose(p,u)) {
-            if (environment_set("WKERN_ROND_SPOOR")) {
+            if (environment_set("WKERN_ROUND_TRACE")) {
                 double g0=guess(p);
                 std::fprintf(stderr,"trace: p %.17g guess %.17g h(guess) %g valid %d tol %g\n",p,g0,h(p,g0),int(valid(p)),tol);
                 double a=g0,fa=h(p,a),b=g0+dt,fb=h(p,b);
@@ -733,136 +746,6 @@ bool search(Trace& sp,double p,double lo,double hi,double preference,double& out
     return true;
 }
 
-// Curve through a parametrized row of points, refined until the measured error is within tol.
-Curve fit_curve(const std::function<P(double)>& f,double tol,P begin,P end,double& error) {
-    auto pv=fit_degree([&](double u) { P p=f(u); return std::vector<double>{p.x,p.y,p.z}; },
-                        [](const std::vector<double>& a,const std::vector<double>& b) {
-                            return norm(P{a[0]-b[0],a[1]-b[1],a[2]-b[2]});
-                        },tol,7,2,512);
-    if (!(pv.error<=tol)) {
-        if (environment_set("WKERN_ROND_SPOOR")) {
-            std::fprintf(stderr,"intersection line (%g,%g,%g)-(%g,%g,%g) error %g:\n",begin.x,begin.y,begin.z,end.x,end.y,end.z,pv.error);
-            for (int i=0;i<=16;++i) { P q=f(i/16.); std::fprintf(stderr,"   u %g (%.12g,%.12g,%.12g)\n",i/16.,q.x,q.y,q.z); }
-        }
-        throw Unsupported("fillet: intersection line not approximated within the bound ("+number(pv.error)+" mm)");
-    }
-    error=pv.error;
-    Curve k;
-    k.g=pv.g; k.k=pv.knots;
-    for (auto& v:pv.poles) k.p.push_back({v[0],v[1],v[2]});
-    k.w.assign(k.p.size(),1.);
-    k.p.front()=begin; k.p.back()=end;
-    return k;
-}
-
-// Determinant of an n x n matrix (n <= 6) with partial pivoting.
-double det_n(double (*m)[6],int n) {
-    double a[6][6];
-    for (int i=0;i<n;++i) for (int j=0;j<n;++j) a[i][j]=m[i][j];
-    double d=1;
-    for (int k=0;k<n;++k) {
-        int sp=k;
-        for (int i=k+1;i<n;++i) if (std::abs(a[i][k])>std::abs(a[sp][k])) sp=i;
-        if (!(std::abs(a[sp][k])>0)) return 0;
-        if (sp!=k) { for (int j=0;j<n;++j) std::swap(a[k][j],a[sp][j]); d=-d; }
-        d*=a[k][k];
-        for (int i=k+1;i<n;++i) {
-            const double f=a[i][k]/a[k][k];
-            for (int j=k;j<n;++j) a[i][j]-=f*a[k][j];
-        }
-    }
-    return d;
-}
-
-// An intersection curve that lies in one plane, exact: a line or circular arc (recognize), otherwise a conic as one
-// rational quadratic piece. A planar section of a quadric (plane, cylinder, cone) is a conic: in the coordinates of
-// the plane one equation of degree two remains. The conic goes through five points of the curve (the null vector of
-// the 5 x 6 system, from the minors); the tangents at the end points come from its gradient, the middle pole is the
-// intersection of those tangents, and the weight follows from the barycentric coordinates (b0, b1, b2) of a point of
-// the curve in the triangle of the poles: w² = b1² / (4 b0 b2) (the implicit form of the rational quadratic Bézier,
-// Farin). f(u) gives points of the curve (u in [0, 1], p0 and p1 the end points), res(x) the distance of x to the
-// surfaces. Accepted if every sample of the curve is within ok of the piece and every point of the piece within ok of
-// the surfaces; error is the largest measured distance.
-bool planar_slice(const std::function<P(double)>& f,P p0,P p1,const std::function<double(P)>& res,double tol,double ok,
-                  Curve& out,double& error) {
-    const int N=32;
-    std::vector<P> m;
-    for (int j=0;j<=N;++j) m.push_back(j==0?p0:j==N?p1:f(double(j)/N));
-    auto check=[&](const Curve& k) {
-        double g=0;
-        for (int j=1;j<N;++j) {
-            const double x=std::abs(res(k(double(j)/N)));
-            if (!(x<=ok)) return false;
-            g=std::max(g,x);
-        }
-        for (int j=1;j<N;++j) {
-            const double x=norm(k(closest(k,m[j]))-m[j]);
-            if (!(x<=ok)) return false;
-            g=std::max(g,x);
-        }
-        error=g;
-        return true;
-    };
-    const Shape v=recognize(m,tol);
-    if (v.kind==0) return false;
-    if (v.kind==1 || v.kind==2) {
-        const Curve k=make(v,p0,p1,m[N/2]);
-        if (!check(k)) return false;
-        out=k;
-        return true;
-    }
-    const double lu=norm(p1-p0);
-    if (!(lu>tol)) return false;
-    const P e1=(p1-p0)/lu;
-    int jv=-1;
-    double far=0;
-    for (int j=1;j<N;++j) { const double d=norm(cross(m[j]-p0,e1)); if (d>far) { far=d; jv=j; } }
-    if (jv<0 || !(far>tol)) return false;
-    const P nv=one(cross(e1,m[jv]-p0)),e2=cross(nv,e1);
-    for (P q:m) if (std::abs(dot(q-p0,nv))>tol) return false;
-    // Coordinates in the plane, scaled to the chord.
-    auto xy=[&](P q) { return std::array<double,2>{dot(q-p0,e1)/lu,dot(q-p0,e2)/lu}; };
-    const int sel[5]={0,N/4,N/2,3*N/4,N};
-    double row[5][6];
-    for (int r=0;r<5;++r) {
-        const auto c=xy(m[sel[r]]);
-        const double w[6]={c[0]*c[0],c[0]*c[1],c[1]*c[1],c[0],c[1],1};
-        for (int j=0;j<6;++j) row[r][j]=w[j];
-    }
-    double k6[6];
-    for (int col=0;col<6;++col) {
-        double sub[6][6];
-        for (int r=0;r<5;++r) for (int j=0,jj=0;j<6;++j) if (j!=col) sub[r][jj++]=row[r][j];
-        k6[col]=((col%2)?-1.:1.)*det_n(sub,5);
-    }
-    // G(x, y) = A x² + B x y + C y² + D x + E y + F; tangent (-G_y, G_x).
-    auto touch=[&](std::array<double,2> c) {
-        const double gx=2*k6[0]*c[0]+k6[1]*c[1]+k6[3],gy=k6[1]*c[0]+2*k6[2]*c[1]+k6[4];
-        return std::array<double,2>{-gy,gx};
-    };
-    const auto a0=xy(p0),a2=xy(p1),t0=touch(a0),t2=touch(a2);
-    const double dn=t0[0]*t2[1]-t0[1]*t2[0];
-    if (!(std::abs(dn)>1e-12*dmath::hypot(t0[0],t0[1])*dmath::hypot(t2[0],t2[1]))) return false;
-    const double sp=((a2[0]-a0[0])*t2[1]-(a2[1]-a0[1])*t2[0])/dn;
-    const std::array<double,2> a1{a0[0]+sp*t0[0],a0[1]+sp*t0[1]};
-    // The middle of the curve, barycentric in the triangle a0, a1, a2.
-    const auto mc=xy(m[N/2]);
-    auto area=[](std::array<double,2> x,std::array<double,2> y,std::array<double,2> z) {
-        return (y[0]-x[0])*(z[1]-x[1])-(y[1]-x[1])*(z[0]-x[0]);
-    };
-    const double T=area(a0,a1,a2);
-    if (!(std::abs(T)>0)) return false;
-    const double b0=area(mc,a1,a2)/T,b1=area(a0,mc,a2)/T,b2=area(a0,a1,mc)/T;
-    if (!(b0>0 && b1>0 && b2>0)) return false;
-    const double w=b1/(2*std::sqrt(b0*b2));
-    if (!(w>1e-3 && w<1e3)) return false;
-    const P P1=p0+e1*(a1[0]*lu)+e2*(a1[1]*lu);
-    const Curve k=nurbs::bezier({p0,P1,p1},{1,w,1});
-    if (!check(k)) return false;
-    out=k;
-    return true;
-}
-
 struct Weld { Curve k; int f1,f2; };
 
 // Two curves that join tangentially at an ordinary vertex as one curve: a line or circular arc exactly, otherwise two
@@ -895,9 +778,11 @@ bool add_to(const Curve& a,const Curve& b,double tol,Curve& out) {
     return out.k.size()==out.p.size()+out.g+1;
 }
 
+} // namespace
+
 // Vertices with exactly two edges between the same two faces that continue tangentially (as the boolean operations
 // leave them where another solid touched an edge) are removed: the fillet then sees one edge.
-Hull simplify(const Hull& r,double tol) {
+Hull simplify(const Hull& r,double tol,bool closed) {
     const int nr=int(r.edges.size());
     std::vector<int> left(nr,-1),right(nr,-1);
     for (int f=0;f<int(r.faces.size());++f) for (auto& l:r.faces[f].loops) for (int id:l)
@@ -930,6 +815,10 @@ Hull simplify(const Hull& r,double tol) {
             // Start at a vertex that stays.
             int s0=-1;
             for (int k=0;k<n && s0<0;++k) if (!away[begin(k)]) s0=k;
+            if (s0<0 && closed) { // the lowest number: the same vertex in the loop on the other side
+                s0=0;
+                for (int k=1;k<n;++k) if (begin(k)<begin(s0)) s0=k;
+            }
             if (s0<0) { st.loops.push_back(piece[f].loops[li]); continue; }
             nurbs::Loop loop;
             for (int k=0;k<n;) {
@@ -961,6 +850,7 @@ Hull simplify(const Hull& r,double tol) {
     return created;
 }
 
+namespace {
 Curve end_arc(P c,P p,P q,double tol,bool& zero) {
     zero=norm(p-q)<=tol;
     if (zero) return {};
@@ -1087,7 +977,7 @@ int split_parts(const Hull& r,const std::vector<std::vector<int>>& at,const Choi
         const Box& d=boxes[i];
         inner[i]=d.lo.x>=k.low.x-t && d.lo.y>=k.low.y-t && d.lo.z>=k.low.z-t &&
                   d.hi.x<=k.high.x+t && d.hi.y<=k.high.y+t && d.hi.z<=k.high.z+t;
-        if (environment_set("WKERN_ROND_SPOOR") && !(d.lo.x>k.high.x+t || d.hi.x<k.low.x-t || d.lo.y>k.high.y+t || d.hi.y<k.low.y-t || d.lo.z>k.high.z+t || d.hi.z<k.low.z-t))
+        if (environment_set("WKERN_ROUND_TRACE") && !(d.lo.x>k.high.x+t || d.hi.x<k.low.x-t || d.lo.y>k.high.y+t || d.hi.y<k.low.y-t || d.lo.z>k.high.z+t || d.hi.z<k.low.z-t))
             std::fprintf(stderr,"choice: edge %d %d-%d inside %d box (%g,%g,%g)-(%g,%g,%g)\n",i,r.edges[i].a,r.edges[i].b,int(inner[i]),d.lo.x,d.lo.y,d.lo.z,d.hi.x,d.hi.y,d.hi.z);
     }
     auto direction=[&](int i,int v) { // unit direction away from vertex v
@@ -1117,13 +1007,42 @@ int split_parts(const Hull& r,const std::vector<std::vector<int>>& at,const Choi
     return n;
 }
 
+// Chamfers with own distances that end in vertex v: on every side face two of them share, they end where their contact curves
+// on that face meet (in a tangent chain in the vertex itself). Newton on the parameters of both curves.
+void meet_contacts(const Hull& r,int v,const std::vector<int>& edges,std::map<int,Blend>& blends) {
+    for (std::size_t i=0;i<edges.size();++i) for (std::size_t j=i+1;j<edges.size();++j) {
+        auto &a=blends.at(edges[i]),&b=blends.at(edges[j]);
+        const int za=r.edges[a.edge].a==v?0:1,zb=r.edges[b.edge].a==v?0:1;
+        for (int sa=0;sa<2;++sa) for (int sb=0;sb<2;++sb) {
+            if ((sa?a.R:a.L)!=(sb?b.R:b.L)) continue;
+            auto on=[](const Blend& x,int s,double t) { P q[2]; x.contacts(t,q[0],q[1]); return q[s]; };
+            double ta=za,tb=zb;
+            P qa=on(a,sa,ta),qb=on(b,sb,tb);
+            const double step=1e-6;
+            for (int it=0;it<40 && norm(qa-qb)>1e-15*a.scale;++it) {
+                const P da=(on(a,sa,ta+step)-on(a,sa,ta-step))/(2*step),db=(on(b,sb,tb+step)-on(b,sb,tb-step))/(2*step),w=qb-qa;
+                const double aa=dot(da,da),bb=dot(db,db),ab=dot(da,db),det=aa*bb-ab*ab;
+                if (!(det>1e-14*aa*bb)) break;
+                const double xa=(dot(w,da)*bb-dot(w,db)*ab)/det,xb=(dot(w,da)*ab-dot(w,db)*aa)/det;
+                ta+=xa; tb+=xb;
+                qa=on(a,sa,ta); qb=on(b,sb,tb);
+                if (std::abs(xa)+std::abs(xb)<1e-16) break;
+            }
+            if (!(norm(qa-qb)<=1e-9*a.scale))
+                throw Unsupported("chamfer: the contact curves of two chamfers with own distances do not meet at their common vertex");
+            a.tz[za][sa]=ta; b.tz[zb][sb]=tb;
+            a.pz[za][sa]=b.pz[zb][sb]=qa;
+        }
+    }
+}
+
 Hull edit(const Hull& r0,const std::vector<Choice>& choices,double size_in,bool chamfer,bool first=true,const Plan* plan=nullptr,
             const std::vector<std::pair<P,double>>* course=nullptr,bool open=true) {
     require(size_in>0,chamfer?"chamfer: distance must be positive":"fillet: radius must be positive");
     double radius=size_in;
     const double size=r0.size(),tol=1e-9*std::max(1.,size),bound=1e-11*std::max(1.,size);
     const Hull r=first?simplify(r0,tol):r0;
-    const bool trace=environment_set("WKERN_ROND_SPOOR");
+    const bool trace=environment_set("WKERN_ROUND_TRACE");
     const int nr=int(r.edges.size()),nf=int(r.faces.size());
     double deviation=r.deviation;
     std::vector<int> left(nr,-1),right(nr,-1);
@@ -1148,8 +1067,16 @@ Hull edit(const Hull& r0,const std::vector<Choice>& choices,double size_in,bool 
     };
     std::vector<bool> chosen(nr,false);
     std::vector<double> radius_of(nr,size_in);
+    // Chamfer with own distances per edge: d[0] on the face left of the edge, d[1] on the face right of it.
+    const bool direct=chamfer && std::any_of(choices.begin(),choices.end(),[](const Choice& k) { return k.setback.has_value(); });
+    struct Sides { double d[2]={0,0},degrees=0; int ref=0; Sides swapped() const { return {{d[1],d[0]},degrees,1-ref}; } };
+    std::vector<Sides> sides(nr);
+    auto same_sides=[](const Sides& a,const Sides& b) {
+        return a.degrees==b.degrees && (a.degrees>0?a.ref==b.ref && a.d[a.ref]==b.d[b.ref]:a.d[0]==b.d[0] && a.d[1]==b.d[1]);
+    };
     for (auto& k:choices) {
         require(!(chamfer && k.radius>0),"chamfer: one distance for all edges");
+        require(!direct || (k.point && k.setback),"chamfer: every edge needs its own distances");
         int n=0;
         double t=std::max(1e-6,1e-7*size);
         if (k.point) {
@@ -1164,6 +1091,14 @@ Hull edit(const Hull& r0,const std::vector<Choice>& choices,double size_in,bool 
             if (!(best>=0 && d<=1e-6*std::max(1.,size)))
                 throw Unsupported("fillet: no edge through the point ("+number(k.low.x)+", "+number(k.low.y)+", "+
                                       number(k.low.z)+"), closest at "+number(d));
+            if (direct) {
+                const auto& b=*k.setback;
+                require(b.degrees>0?b.left>0!=b.right>0:b.left>0 && b.right>0,"chamfer: the distances must be positive");
+                Sides s{{b.left,b.right},b.degrees,b.left>0?0:1};
+                if (dot(direction(best,closest(r.edges[best].k,k.low)),b.along)<0) s=s.swapped();
+                require(!chosen[best] || same_sides(sides[best],s),"chamfer: one edge with two different distances");
+                sides[best]=s;
+            }
             chosen[best]=true;
             radius_of[best]=k.radius>0?k.radius:size_in;
             continue;
@@ -1208,7 +1143,10 @@ Hull edit(const Hull& r0,const std::vector<Choice>& choices,double size_in,bool 
                 const double ci=dot(cross(a1,b1),di),cj=dot(cross(a2,b2),dj);
                 if (trace) std::fprintf(stderr,"chain %d -> %d at (%g,%g,%g): normals %g %g, sense %g\n",i,j,p.x,p.y,p.z,
                                         std::min(norm(a1-a2),norm(a1-b2)),std::min(norm(b1-b2),norm(b1-a2)),ci*cj);
-                if (same && ci*cj>0) { chosen[j]=true; radius_of[j]=radius_of[i]; further=true; }
+                if (same && ci*cj>0) {
+                    chosen[j]=true; radius_of[j]=radius_of[i]; further=true;
+                    sides[j]=norm(a1-a2)<bound && norm(b1-b2)<bound?sides[i]:sides[i].swapped();
+                }
             }
         }
     }
@@ -1233,7 +1171,7 @@ Hull edit(const Hull& r0,const std::vector<Choice>& choices,double size_in,bool 
             }
         }
     }
-    if (chamfer) {
+    if (chamfer && !direct) {
         // Angle psi between the outward normals; the ball lies in the wedge of pi - psi, its contact points at r /
         // tan((pi - psi) / 2) from the edge. So one distance requires the same angle everywhere.
         double psi=-1;
@@ -1309,6 +1247,7 @@ Hull edit(const Hull& r0,const std::vector<Choice>& choices,double size_in,bool 
         P nL=normal(a.L,p),nR=normal(a.R,p);
         a.sigma=dot(nR,cross(nL,T))<0?-1:1;
         a.r=chamfer?radius:radius_of[i]; a.scale=std::max(1.,size); a.chord=chamfer;
+        if (direct) { a.direct=true; a.d[0]=sides[i].d[0]; a.d[1]=sides[i].d[1]; a.degrees=sides[i].degrees; a.ref=sides[i].ref; }
         if (auto w=law_of.find(i);w!=law_of.end()) {
             a.law=true; a.w0=w->second.first; a.w1=w->second.second;
             a.wa=r.points[r.edges[i].a]; a.wb=r.points[r.edges[i].b];
@@ -1325,6 +1264,11 @@ Hull edit(const Hull& r0,const std::vector<Choice>& choices,double size_in,bool 
             P c=x;
             return roll(*fL,*fR,0,1,x,T,c,sch)?c:x;
         },4*largest,[fL,fR,sch](P e,P T,P& c) { return roll(*fL,*fR,0,1,e,T,c,sch); },axes);
+        if (direct) {
+            P qL,qR;
+            a.contacts(.5,qL,qR);
+            a.r=std::max(norm(qL-p),norm(qR-p));
+        }
         roll_of[i]=a;
     }
     // Chamfering at equal distance measures the distance along each side face, across the edge. The chord of the
@@ -1332,7 +1276,7 @@ Hull edit(const Hull& r0,const std::vector<Choice>& choices,double size_in,bool 
     // (plane, or a cylinder or cone along a parallel circle): then the segment from the edge to the contact point lies
     // in the face and has that length. If a side face is curved there (a cylinder along its generator, a sphere, torus
     // or patch), the contact falls elsewhere: refuse.
-    if (chamfer) for (auto& [i,a]:roll_of) for (double t:{.25,.5,.75}) {
+    if (chamfer && !direct) for (auto& [i,a]:roll_of) for (double t:{.25,.5,.75}) {
         P c,qL,qR;
         a.row(t,c,qL,qR);
         const P e=a.g->point(t);
@@ -1770,6 +1714,7 @@ Hull edit(const Hull& r0,const std::vector<Choice>& choices,double size_in,bool 
                 h.B=B; h.A=p.L==B?p.R:p.L; h.C=q.L==B?q.R:q.L;
                 if (side_faces(h.freeform[0])!=std::set<int>{h.A,h.C})
                     throw Unsupported("fillet: miter with a free edge outside the two side faces");
+                if (direct) { h.kind=4; h.c=r.points[v]; angles[v]=h; continue; }
                 std::array<const Face*,3> f{&r.faces[h.A],&r.faces[h.B],&r.faces[h.C]};
                 if (p.r!=q.r) throw Unsupported("fillet: miter between fillets of different radius");
                 h.R=p.r;
@@ -1783,6 +1728,7 @@ Hull edit(const Hull& r0,const std::vector<Choice>& choices,double size_in,bool 
             require(faces.size()==3,"fillet: corner of three fillets between more than three faces");
             double s=roll_of[h.chosen[0]].sigma;
             for (int j:h.chosen) if (roll_of[j].sigma!=s) throw Unsupported("fillet: mixed corner (convex and concave)");
+            if (direct) { h.kind=2; h.c=r.points[v]; angles[v]=h; continue; }
             std::array<const Face*,3> f;
             int k=0;
             for (int x:faces) f[k++]=&r.faces[x];
@@ -1829,7 +1775,7 @@ Hull edit(const Hull& r0,const std::vector<Choice>& choices,double size_in,bool 
             }
         } else throw Unsupported("fillet: corner with "+std::to_string(h.chosen.size())+
                                      " fillets and "+std::to_string(h.freeform.size())+" other edges");
-        if (h.kind==1) for (int j:h.chosen) if (radius_at(j,v)!=radius_at(h.chosen[0],v))
+        if (h.kind==1 && !direct) for (int j:h.chosen) if (radius_at(j,v)!=radius_at(h.chosen[0],v))
             throw Unsupported("fillet: tangent chain with different radii");
         // Chamfering: the same corners as the rolling ball, with the chord as section (tangent chain, ball corner,
         // perpendicular and slanted end face, miter). An end face across a vertex with more faces not yet.
@@ -1868,7 +1814,7 @@ Hull edit(const Hull& r0,const std::vector<Choice>& choices,double size_in,bool 
     for (auto& [i,a]:roll_of) for (int z=0;z<2;++z) {
         int v=z==0?r.edges[i].a:r.edges[i].b;
         auto& h=angles[v];
-        if (h.kind!=2 || h.R==a.r) continue;
+        if (direct || h.kind!=2 || h.R==a.r) continue;
         require(r.edges[i].a!=r.edges[i].b,"fillet: setback on a closed edge");
         auto f=[&](double t) { return dot(a.g->touch(t),h.c-a.g->point(t)); };
         double tc;
@@ -1919,8 +1865,9 @@ Hull edit(const Hull& r0,const std::vector<Choice>& choices,double size_in,bool 
         const int n=std::clamp(32*span,32,512);
         for (int j=0;j<=n;++j) {
             double t=double(j)/n;
-            P c=a.start(t);
+            P c=direct?P{}:a.start(t);
             P p=a.g->point(t),T=a.g->touch(t);
+            if (direct) { a.warm.push_back({t,p}); continue; }
             if (!roll(*a.A,*a.B,a.radius(t),a.sigma,p,T,c,a.scale)) {
                 if (trace) {
                     auto x=exterior(*a.A,c,p),y=exterior(*a.B,c,p);
@@ -1948,7 +1895,7 @@ Hull edit(const Hull& r0,const std::vector<Choice>& choices,double size_in,bool 
                 if (root(f,double(z),1e-6,t,1e-13*a.scale)) a.T[z]=t;
             }
             const double t_angle=a.T[z];
-            if (h.kind==2 || h.kind==4 || h.kind==7) {
+            if (!direct && (h.kind==2 || h.kind==4 || h.kind==7)) {
                 // The transverse plane through the corner center.
                 auto f=[&](double t) { return dot(a.g->touch(t),h.c-a.g->point(t)); };
                 double t;
@@ -1998,6 +1945,7 @@ Hull edit(const Hull& r0,const std::vector<Choice>& choices,double size_in,bool 
             }
             P p=a.g->point(a.T[z]);
             a.tz[z][0]=a.tz[z][1]=a.T[z];
+            if (direct) { a.contacts(a.T[z],a.pz[z][0],a.pz[z][1]); continue; }
             a.pz[z][0]=exterior(*a.A,c,p).q;
             a.pz[z][1]=exterior(*a.B,c,p).q;
             if (h.kind==7) {
@@ -2084,7 +2032,15 @@ Hull edit(const Hull& r0,const std::vector<Choice>& choices,double size_in,bool 
     // point lies slightly beside it and the chain would otherwise keep a gap. The touch point: where the ball of b
     // touches the side face of a, so where the distance of its center to that side face is minimal (a simple root of
     // the derivative); then the transverse plane of a through that center.
-    for (auto& [v,h]:angles) if (h.kind==1 && h.chosen.size()==2) {
+    if (direct) for (auto& [v,h]:angles) if (h.kind==1 || h.kind==2 || h.kind==4) meet_contacts(r,v,h.chosen,roll_of);
+    if (direct) for (auto& [v,h]:angles) if (h.kind==2) {
+        // The corner plane goes through the three points where the contact curves meet two by two; h.c: the mirror image
+        // of the corner in their centroid, on the other side of that plane.
+        P m{};
+        for (int j:h.chosen) { const int z=ending(j,v); m=m+roll_of[j].pz[z][0]+roll_of[j].pz[z][1]; }
+        h.c=m*(1./3)-r.points[v];
+    }
+    if (!direct) for (auto& [v,h]:angles) if (h.kind==1 && h.chosen.size()==2) {
         auto& a=roll_of[h.chosen[0]];
         auto& b=roll_of[h.chosen[1]];
         if (a.variable() || b.variable() || a.edge==b.edge) continue;
@@ -2320,8 +2276,8 @@ Hull edit(const Hull& r0,const std::vector<Choice>& choices,double size_in,bool 
         auto& b=roll_of[h.chosen[1]];
         int z1=ending(a.edge,v),z2=ending(b.edge,v);
         int sB1=a.L==h.B?0:1,sA1=1-sB1,sB2=b.L==h.B?0:1,sC2=1-sB2;
-        double t1s=a.T[z1],t2s=b.T[z2];
-        P footB=exterior(r.faces[h.B],h.c,h.c).q;
+        double t1s=direct?a.tz[z1][sB1]:a.T[z1],t2s=direct?b.tz[z2][sB2]:b.T[z2];
+        P footB=direct?a.pz[z1][sB1]:exterior(r.faces[h.B],h.c,h.c).q;
         double t2guess=t2s,s2=sB2;
         std::map<double,double> t2at{{0.,t2s}}; // t2 along the miter, as starting value
         auto inner=[&](double s) { return (s-sB2)*(sC2-sB2)>0; };
@@ -2464,11 +2420,9 @@ Hull edit(const Hull& r0,const std::vector<Choice>& choices,double size_in,bool 
                                 h.c.x,h.c.y,h.c.z,Q.x,Q.y,Q.z,opC?"C":"A",X.x,X.y,X.z);
     }
 
-    // Slanted end face G: the fillet ends on its intersection with G.
-    for (auto& [v,h]:angles) if (h.kind==5) {
-        auto& a=roll_of[h.chosen[0]];
-        int z=ending(a.edge,v);
-        auto& G=r.faces[h.G];
+    // Slanted end face G: the fillet ends on its intersection with G (from p[0] on the left side face to p[1] on the right one).
+    struct EndSlice { Curve k; P p[2]; double t[2]; };
+    auto end_slice=[&](const Blend& a,int z,int v,const Face& G)->EndSlice {
         // The intersection is followed from the side where it crosses the end face normally (if the end face touches a
         // side face, that end is a double root); p runs from there to the other side, s = p or 1 - p.
         bool around=false;
@@ -2498,8 +2452,8 @@ Hull edit(const Hull& r0,const std::vector<Choice>& choices,double size_in,bool 
         if (!found) { around=true; found=begin(); }
         if (!found && trace) {
             auto& e=r.edges[a.edge];
-            std::fprintf(stderr,"end face %d edge %d (%g,%g,%g)-(%g,%g,%g) z %d: no intersection with face %d (kind %d), L %d R %d\n",v,a.edge,
-                         e.k(0).x,e.k(0).y,e.k(0).z,e.k(1).x,e.k(1).y,e.k(1).z,z,h.G,int(G.d.kind),a.L,a.R);
+            std::fprintf(stderr,"end face %d edge %d (%g,%g,%g)-(%g,%g,%g) z %d: no intersection with a face of kind %d, L %d R %d\n",v,a.edge,
+                         e.k(0).x,e.k(0).y,e.k(0).z,e.k(1).x,e.k(1).y,e.k(1).z,z,int(G.d.kind),a.L,a.R);
         }
         if (!found && trace) {
             around=false;
@@ -2585,14 +2539,19 @@ Hull edit(const Hull& r0,const std::vector<Choice>& choices,double size_in,bool 
         }
         if (!exact) k=fit_curve([&](double u) { return a.point(t_at(u),u); },bound,p0,p1,error);
         deviation=std::max(deviation,error);
-        welds.push_back({k,face_id(a.edge),h.G});
-        if (trace) std::fprintf(stderr,"end face %d edge %d z %d T %g W %g rev %d t0 %g t1 %g p0 (%g,%g,%g) p1 (%g,%g,%g) L %d R %d G %d\n",v,a.edge,z,a.T[z],W,int(around),
-                                t_at(0),t_at(1),p0.x,p0.y,p0.z,p1.x,p1.y,p1.z,a.L,a.R,h.G);
-        a.tz[z][0]=t_at(0); a.pz[z][0]=p0;
-        a.tz[z][1]=t_at(1); a.pz[z][1]=p1;
+        if (trace) std::fprintf(stderr,"end face %d edge %d z %d T %g W %g rev %d t0 %g t1 %g p0 (%g,%g,%g) p1 (%g,%g,%g) L %d R %d\n",v,a.edge,z,a.T[z],W,int(around),
+                                t_at(0),t_at(1),p0.x,p0.y,p0.z,p1.x,p1.y,p1.z,a.L,a.R);
+        return {k,{p0,p1},{t_at(0),t_at(1)}};
+    };
+    for (auto& [v,h]:angles) if (h.kind==5) {
+        auto& a=roll_of[h.chosen[0]];
+        const int z=ending(a.edge,v);
+        const EndSlice end=end_slice(a,z,v,r.faces[h.G]);
+        welds.push_back({end.k,face_id(a.edge),h.G});
+        for (int s=0;s<2;++s) { a.tz[z][s]=end.t[s]; a.pz[z][s]=end.p[s]; }
         for (int j:h.freeform) {
             int other=left[j]==h.G?right[j]:left[j];
-            end_free[{j,v}]=other==a.L?p0:p1;
+            end_free[{j,v}]=end.p[other==a.L?0:1];
         }
     }
 
@@ -2617,7 +2576,7 @@ Hull edit(const Hull& r0,const std::vector<Choice>& choices,double size_in,bool 
         }
         for (int z=0;z<2;++z) {
             auto& h=angles[z==0?e.a:e.b];
-            if (h.kind==2 && a.T[z]==(z==0?a.Ta:a.Tb)) (z==0?c.front():c.back())=h.c;
+            if (!direct && h.kind==2 && a.T[z]==(z==0?a.Ta:a.Tb)) (z==0?c.front():c.back())=h.c;
         }
         double vt=1e-9*std::max(1.,size);
         Shape spine=recognize(c,vt);
@@ -2625,6 +2584,9 @@ Hull edit(const Hull& r0,const std::vector<Choice>& choices,double size_in,bool 
         // A short piece between two switches along a vanishing face: over such a length a line or a circle cannot be
         // told from the real spine by direction (only by position).
         if ((a.A0 || a.B0) && spine.kind>0 && vt>1e-7*norm(c.back()-c.front())) spine.kind=-1;
+        // Own distances: an analytic face only when both contact curves are of the kind of the edge (a straight or circular edge
+        // between faces whose angle changes along it gives a ruled surface).
+        if (direct) for (auto& row:q) if (const int k=recognize(row,vt).kind;k!=0 && k!=spine.kind) spine.kind=-1;
         a.sense=a.sigma<0;
         bool exact=true;
         if (chamfer && spine.kind>=0 && spine.kind<=2) {
@@ -2653,7 +2615,7 @@ Hull edit(const Hull& r0,const std::vector<Choice>& choices,double size_in,bool 
             }
             P nn;
             a.face.foot(m,nn,m);
-            a.sense=dot(nn,a.sigma<0?m-x0:x0-m)>0;
+            a.sense=dot(nn,(a.sigma<0)!=direct?m-x0:x0-m)>0;
         } else if (spine.kind==0) {
             a.face.kind=Surface::sphere; a.face.o=c.front(); a.face.r=a.r;
             P z;
@@ -2790,8 +2752,7 @@ Hull edit(const Hull& r0,const std::vector<Choice>& choices,double size_in,bool 
             patch.check();
             a.face.kind=Surface::spline; a.face.patch=patch; a.face.grid.reset(); a.face.checked=nullptr;
             auto j=patch(.5,.5);
-            P x=a.mid(a.Ta+(a.Tb-a.Ta)*.5);
-            P out=a.sigma<0?j.p-x:x-j.p;
+            const P out=a.outward(a.Ta+(a.Tb-a.Ta)*.5,j.p);
             a.sense=dot(cross(j.du,j.dv),out)>0;
             for (int s=0;s<2;++s) {
                 Curve rail;
@@ -3112,6 +3073,16 @@ Hull edit(const Hull& r0,const std::vector<Choice>& choices,double size_in,bool 
         if (trace) std::fprintf(stderr,"pinch face edge %d: %zu x 3 poles, error %g mm, angle %g\n",i,patch.p.size(),pv.error,Phi);
     }
 
+    // The plane through the three points where the contact curves of a corner of three chamfers meet two by two.
+    auto corner_plane=[&](int v,const Angle& h) {
+        std::vector<P> p;
+        for (int j:h.chosen) for (P q:roll_of[j].pz[ending(j,v)])
+            if (std::none_of(p.begin(),p.end(),[&](P x) { return norm(x-q)<=tol; })) p.push_back(q);
+        require(p.size()==3 && norm(cross(p[1]-p[0],p[2]-p[0]))>tol*tol,"chamfer: a corner of three chamfers without a plane");
+        Face G;
+        G.d.kind=Surface::plane; G.d.o=p[0]; G.d.x=one(p[1]-p[0]); G.d.z=one(cross(p[1]-p[0],p[2]-p[0]));
+        return G;
+    };
     // End arcs: tangent chains, ball corners and perpendicular end faces.
     for (auto& [i,a]:roll_of) for (int z=0;z<2;++z) {
         int v=z==0?r.edges[i].a:r.edges[i].b;
@@ -3125,6 +3096,14 @@ Hull edit(const Hull& r0,const std::vector<Choice>& choices,double size_in,bool 
             P b=z==1?a.pz[1][1]:a.pz[0][0],e=z==1?a.pz[1][0]:a.pz[0][1];
             zero=norm(e-b)<=tol;
             if (!zero) k=nurbs::line(b,e);
+            if (direct && h.kind==2 && !zero && a.face.kind!=Surface::plane) {
+                // A curved chamfer ends on its intersection with the plane of the corner.
+                const EndSlice end=end_slice(a,z,v,corner_plane(v,h));
+                for (int s=0;s<2;++s) if (!(norm(end.p[s]-a.pz[z][s])<=1e-9*a.scale))
+                    throw Unsupported("chamfer: a curved chamfer does not end in one arc on the plane of its corner");
+                k=z==1?nurbs::times(end.k):end.k;
+                k.p.front()=b; k.p.back()=e;
+            }
         } else k=z==1?end_arc(c,a.pz[1][1],a.pz[1][0],tol,zero):end_arc(c,a.pz[0][0],a.pz[0][1],tol,zero);
         if (zero) { require(h.kind!=2,"fillet: end arc of zero length at a ball corner"); continue; }
         int other=-1;
@@ -3208,6 +3187,19 @@ Hull edit(const Hull& r0,const std::vector<Choice>& choices,double size_in,bool 
                     double t=closest(k,q);
                     if (norm(k(t)-q)<=1e-7*std::max(1.,size)) { p=q; return true; }
                 }
+            }
+        }
+        // A concave edge: the contact lies beyond the vertex, on the edge continued (the intersection of the same two faces).
+        const bool begin=r.edges[j].a==v;
+        if (it->second.kind==3 && r.edges[j].a!=r.edges[j].b) for (int i:it->second.chosen) for (int z=0;z<2;++z) {
+            if ((z==0?r.edges[i].a:r.edges[i].b)!=v) continue;
+            const auto [end,T]=k.touch(begin?0.:1.);
+            for (P q:roll_of[i].pz[z]) {
+                if (!(dot(q-end,T)*(begin?-1:1)>1e-7*std::max(1.,size)*norm(T))) continue;
+                try {
+                    const Curve longer=extend_begin(begin?k:nurbs::times(k),q);
+                    if (norm(longer(closest(longer,q))-q)<=1e-7*std::max(1.,size)) { p=q; return true; }
+                } catch (const Unsupported&) {} // no continuation up to q: not this edge
             }
         }
         if (it->second.kind==6) return false; // edge of another face at the vertex: stays
@@ -3349,6 +3341,8 @@ Hull edit(const Hull& r0,const std::vector<Choice>& choices,double size_in,bool 
                     if (trace && !(t0<t1))
                         std::fprintf(stderr,"face %d edge %d (%g,%g,%g)-(%g,%g,%g): t0 %g t1 %g pa (%g,%g,%g) pb (%g,%g,%g)\n",f,i,k(0).x,k(0).y,k(0).z,k(1).x,k(1).y,k(1).z,
                                      t0,t1,pa.x,pa.y,pa.z,pb.x,pb.y,pb.z);
+                    // The contact curves pass exactly through the other vertex: nothing is left of the edge.
+                    if (!(t0<t1) && norm((after?pa:k(0))-(nb?pb:k(1)))<=1e-9*std::max(1.,size)) continue;
                     k=subcurve(k,t0,t1);
                     if (after) k.p.front()=pa;
                     if (nb) k.p.back()=pb;
@@ -3422,6 +3416,19 @@ Hull edit(const Hull& r0,const std::vector<Choice>& choices,double size_in,bool 
         if (!chamfer && !a.variable() && analytic(a.face))
             for (const Face* F:{a.A,a.B}) if (analytic(F->d)) facts.push_back(Touch{a.face,F->d});
     }
+    // Two fillets of one radius in a tangent chain touch along the section they share where the faces under them go on
+    // smoothly: the moved faces then have one tangent plane there, so their intersection (the spine) one direction.
+    auto goes_on=[&](const Face* F,const Blend& b) {
+        auto of=[](const Face* f) { return rolling_ball::analytic(f->d,f->sense); };
+        for (const Face* G:{b.A,b.B}) if (F==G || (analytic(F->d) && analytic(G->d) && tangent(r,of(F),of(G)))) return true;
+        return false;
+    };
+    if (!chamfer) for (auto& [v,h]:angles) if (h.kind==1 && h.chosen.size()==2) {
+        const auto a=roll_of.find(h.chosen[0]),b=roll_of.find(h.chosen[1]);
+        if (a==roll_of.end() || b==roll_of.end() || a->second.variable() || b->second.variable()) continue;
+        const auto &x=a->second,&y=b->second;
+        if (analytic(x.face) && analytic(y.face) && goes_on(x.A,y) && goes_on(x.B,y)) facts.push_back(Touch{x.face,y.face});
+    }
     for (auto& s:pinch_pieces) out.push_back(s);
     // Ball corners.
     for (auto& [v,h]:angles) if (h.kind==2) {
@@ -3480,6 +3487,13 @@ Hull fillet_edges(const Hull& r,const std::vector<Choice>& choices,const std::ve
     double largest=0;
     for (auto& v:course) largest=std::max(largest,v.second);
     return edit(r,choices,largest,false,true,nullptr,&course);
+}
+Hull chamfer_edges(const Hull& r,const std::vector<Choice>& choices) {
+    double largest=0;
+    for (auto& k:choices) if (k.setback) largest=std::max({largest,k.setback->left,k.setback->right});
+    Hull u=edit(r,choices,largest,true);
+    inherit_touch(u,r);
+    return u;
 }
 Hull chamfer_edges(const Hull& r,const std::vector<Choice>& choices,double distance) {
     Hull u=edit(r,choices,distance,true);

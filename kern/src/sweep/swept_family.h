@@ -12,6 +12,7 @@ struct Motion {
     V3 d{};            // translation
     V3 p{}, axis{};      // rotation/screw: a point of the axis and the unit direction
     double from = 0, until = 0;   // radians, right-handed about axis
+    double given[2]{};            // the same in degrees, as given (for exact comparisons)
     double grow = 0, runout = 0; // quadratic rise term and radial retraction
     double pitch = 0;  // screw: rise along axis per full turn
 };
@@ -42,7 +43,7 @@ Torus read_torus(const Json& j);
 // Tool as a sum of simple solids (union of parts).
 struct Part {
     enum OpKind { rev, torus, ellipsoid, box } kind = rev;
-    // omw: solid of revolution about the axis through p along a of a polygon (α, ρ), ρ >= 0
+    // revolved: solid of revolution about the axis through p along a of a polygon (α, ρ), ρ >= 0
     V3 p{}, a{0,0,1};
     std::vector<V2> profile;
     Torus t;

@@ -168,13 +168,13 @@ P normal(const Solid& l,P q) {
     });
 }
 
-Hit radius(const Solid& l,P o,P r,bool negative_first) {
+Hit cast_ray(const Solid& l,P o,P r,bool negative_first) {
     require(!l.empty(),"ray: empty solid");
     const P d=unit(r,"ray");
     return capture("ray",[&]{
         const auto& g=shape(l,"ray");
         const Display w=fine_mesh(l);
-        const auto per=w.face_per_triangle();
+        const auto per=w.triangle_faces();
         // All intersections with the mesh (Möller-Trumbore), then refined on the surface.
         struct Cand { double t; int face; };
         std::vector<Cand> k;
@@ -213,7 +213,7 @@ Hit radius(const Solid& l,P o,P r,bool negative_first) {
                 if (dr.patch()) { a=std::clamp(a,0.,1.); bb=std::clamp(bb,0.,1.); }
                 if (std::abs(xa)+std::abs(xb)<1e-16 && std::abs(xt)<1e-15*(1+std::abs(t))) break;
             }
-            out.touch=true; out.t=t; out.face=b->face;
+            out.hit=true; out.t=t; out.face=b->face;
             out.point=cp(dr.op(a,bb).p);
             out.normal=dr.normal(a,bb);
             return true;
@@ -223,40 +223,40 @@ Hit radius(const Solid& l,P o,P r,bool negative_first) {
     });
 }
 
-std::vector<EdgeChoice> choose_edges(const Solid& l,P o,P r,double search_radius) {
+std::vector<EdgePick> pick_edges(const Solid& l,P o,P r,double search_radius) {
     require(!l.empty(),"pick edges: empty solid");
     require(search_radius>=0,"pick edges: negative search radius");
     const P d=unit(r,"pick edges");
     return capture("pick edges",[&]{
         const auto& g=shape(l,"pick edges");
         auto until_line=[&](NP p){ const P x=min(cp(p),o); return length(min(x,mul(d,inp(x,d)))); };
-        std::vector<EdgeChoice> out;
+        std::vector<EdgePick> out;
         for (std::size_t i=0;i<g.edges.size();++i) {
             const auto& k=g.edges[i].curve;
             const double t=minimize(k,until_line);
             const double a=until_line(k(t));
             if (a<=search_radius) out.push_back({int(i),a,cp(k(t))});
         }
-        std::stable_sort(out.begin(),out.end(),[](const EdgeChoice& a,const EdgeChoice& b){ return a.distance<b.distance; });
+        std::stable_sort(out.begin(),out.end(),[](const EdgePick& a,const EdgePick& b){ return a.distance<b.distance; });
         return out;
     });
 }
 
-std::vector<AngleChoice> choose_vertices(const Solid& l,P o,P r,double search_radius) {
+std::vector<VertexPick> pick_vertices(const Solid& l,P o,P r,double search_radius) {
     require(!l.empty(),"pick vertices: empty solid");
     const P d=unit(r,"pick vertices");
     const auto& g=shape(l,"pick vertices");
-    std::vector<AngleChoice> out;
+    std::vector<VertexPick> out;
     for (std::size_t i=0;i<g.points.size();++i) {
         const P x=min(cp(g.points[i]),o);
         const double a=length(min(x,mul(d,inp(x,d))));
         if (a<=search_radius) out.push_back({int(i),a,cp(g.points[i])});
     }
-    std::stable_sort(out.begin(),out.end(),[](const AngleChoice& a,const AngleChoice& b){ return a.distance<b.distance; });
+    std::stable_sort(out.begin(),out.end(),[](const VertexPick& a,const VertexPick& b){ return a.distance<b.distance; });
     return out;
 }
 
-int location(const Solid& l,P q,double tol) {
+int classify(const Solid& l,P q,double tol) {
     require(!l.empty() && !is_open(l),"position: not a closed solid");
     const auto v=closest_point(l,q);
     if (v.distance<=tol) return 0;
@@ -327,9 +327,9 @@ Box bounds(const Solid& l,P ex,P ey,P ez) {
 }
 Box bounds(const Solid& l) { return bounds(l,{1,0,0},{0,1,0},{0,0,1}); }
 
-bool collide(const Solid& a,const Solid& b) {
-    require(!a.empty() && !b.empty(),"collide: empty solid");
-    require(!is_open(a) && !is_open(b),"collide: open sheet solid");
+bool overlaps(const Solid& a,const Solid& b) {
+    require(!a.empty() && !b.empty(),"overlaps: empty solid");
+    require(!is_open(a) && !is_open(b),"overlaps: open sheet solid");
     const Box da=bounds(a),db=bounds(b);
     const double scale=std::max(length(min(da.high,da.low)),length(min(db.high,db.low)));
     const double tol=1e-9*scale;
@@ -337,7 +337,7 @@ bool collide(const Solid& a,const Solid& b) {
         da.low.z>=db.high.z-tol || db.low.z>=da.high.z-tol) return false;
     // The intersection (exact kernel or general boolean): a volume greater than zero is a collision.
     try {
-        const Solid c=a.section(b);
+        const Solid c=a.intersection(b);
         return c.mass().volume>1e-12*scale*scale*scale;
     } catch (const Error& f) {
         if (mentions(f.what(),{"empty","no free shell"})) return false;
@@ -351,18 +351,18 @@ bool collide(const Solid& a,const Solid& b) {
         const Display w=x.display(1e-3*scale);
         for (std::size_t t=0;t+2<w.triangles.size();t+=3) {
             const P m=mul(plus(angle(w,w.triangles[t]),plus(angle(w,w.triangles[t+1]),angle(w,w.triangles[t+2]))),1./3);
-            const Hit h=radius(y,m,{0.5773502691896258,0.5773502691896258,0.5773502691896258});
+            const Hit h=cast_ray(y,m,{0.5773502691896258,0.5773502691896258,0.5773502691896258});
             const auto v=closest_point(y,m);
             if (v.distance<=1e-6*scale) continue;
             // Inside: the first hit along the ray comes from inside (the normal points along).
-            if (h.touch && inp(h.normal,P{1,1,1})>0) return true;
+            if (h.hit && inp(h.normal,P{1,1,1})>0) return true;
         }
     }
     return false;
 }
 
-bool cutting(const Solid& a,const Solid& b) {
-    if (collide(a,b)) return true;
+bool intersects(const Solid& a,const Solid& b) {
+    if (overlaps(a,b)) return true;
     const Box da=bounds(a),db=bounds(b);
     const double scale=std::max(length(min(da.high,da.low)),length(min(db.high,db.low)));
     const double tol=1e-9*scale;

@@ -97,6 +97,8 @@ void along_path(Shell&,const Json&);
 void shift(Shell&,const Recipe&);
 void rotate(Shell&,const Recipe&);
 void screw(Shell&,const Recipe&);
+// A ring sector (as a workpiece: ["ring_sector", [r0, r1], [z0, z1], [a0, a1]], degrees) screwed about its own axis.
+void free_sector(Shell&,const Motion&,const Json& tool);
 // Planar profile along an unbounded screw, with profiles of revolution and prisms.
 void wire_sweep(Shell&,const Json&);
 // Slanted tracks of an upright ball-nose cutter: lower envelope, subtracted from a box.

@@ -56,7 +56,7 @@ P one(const P&);
 P axis(int);
 struct Node {P p; R d1,d2;};
 struct Op {
-    std::string kind,shape; // basis, snij, etc. and box, prism_y, cyl, ...
+    std::string kind,shape; // base, intersect, etc. and box, prism_y, cyl, ...
     P angle,sizes,direction,neutral;
     R radius,end_radius,length,begin,end; // torus: degrees
     int axis=2;
@@ -85,8 +85,8 @@ struct LoopEdge {
     int stretches=0; // equal stretches of the track's spline, 0: as the tolerance asks
     LoopEdge(P a):p(a){}
 };
-inline LoopEdge arc(P a,P c){LoopEdge r(a);r.kind="boog";r.c=c;return r;}
-inline LoopEdge ellipse(P a,P c){LoopEdge r(a);r.kind="ellips";r.c=c;return r;}
+inline LoopEdge arc(P a,P c){LoopEdge r(a);r.kind="arc";r.c=c;return r;}
+inline LoopEdge ellipse(P a,P c){LoopEdge r(a);r.kind="ellipse";r.c=c;return r;}
 using Loop=std::vector<LoopEdge>;
 Loop times(Loop);
 Loop polygon(const std::vector<P>&);

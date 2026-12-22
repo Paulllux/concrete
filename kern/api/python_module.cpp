@@ -81,17 +81,17 @@ std::string call(Model& m,const std::string& method,const W& a) {
     };
     const std::string& f=method;
     if (f=="json") return text(m.json());
-    if (f=="recept") return text(m.recipe());
-    if (f=="lichaam") { m.solid(); m.face_names(); return "null"; }
-    if (f=="voeg_toe") return text(m.add(str(arg(0)),str(arg(1)),strs(arg(2))));
-    if (f=="verwijder_bewerking") { m.remove_operation(str(arg(0))); return "null"; }
+    if (f=="recipe") return text(m.recipe());
+    if (f=="solid") { m.solid(); m.face_names(); return "null"; }
+    if (f=="add") return text(m.add(str(arg(0)),str(arg(1)),strs(arg(2))));
+    if (f=="remove_operation") { m.remove_operation(str(arg(0))); return "null"; }
     if (f=="parameter") {
         const double lo=arg(2).kind=='#'?num(arg(2)):-1e300,hi=arg(3).kind=='#'?num(arg(3)):1e300;
         m.parameter(str(arg(0)),num(arg(1)),lo,hi);
         return "null";
     }
-    if (f=="zet_variabele") { m.set_variable(str(arg(0)),num(arg(1))); return "null"; }
-    if (f=="variabelen") {
+    if (f=="set_variable") { m.set_variable(str(arg(0)),num(arg(1))); return "null"; }
+    if (f=="variables") {
         std::string u="[";
         bool first=true;
         for (auto& [k,v]:m.variables()) {
@@ -102,67 +102,67 @@ std::string call(Model& m,const std::string& method,const W& a) {
         }
         return u+"]";
     }
-    if (f=="zet_parameter") {
+    if (f=="set_parameter") {
         const W& w=arg(2);
         if (w.kind=='#') m.set_parameter(str(arg(0)),str(arg(1)),num(w));
         else if (w.kind=='[') m.set_parameter(str(arg(0)),str(arg(1)),pnt(w));
         else m.set_parameter(str(arg(0)),str(arg(1)),str(w));
         return "null";
     }
-    if (f=="vlaknamen") return row(m.face_names());
-    if (f=="ribbenamen") return row(m.edge_names());
-    if (f=="vlakken") {
+    if (f=="face_names") return row(m.face_names());
+    if (f=="edge_names") return row(m.edge_names());
+    if (f=="faces") {
         std::string u="[";
         bool first=true;
         for (auto& v:m.faces_info()) {
-            u+=std::string(first?"":",")+"{\"naam\":"+text(v.name)+",\"soort\":"+text(concrete::name(v.kind))+
-               ",\"midden\":"+point(v.middle)+",\"normaal\":"+point(v.normal)+",\"punt\":"+point(v.point)+
-               ",\"oppervlakte\":"+number(v.total_area)+"}";
+            u+=std::string(first?"":",")+"{\"name\":"+text(v.name)+",\"kind\":"+text(concrete::name(v.kind))+
+               ",\"middle\":"+point(v.middle)+",\"normal\":"+point(v.normal)+",\"point\":"+point(v.point)+
+               ",\"area\":"+number(v.area)+"}";
             first=false;
         }
         return u+"]";
     }
-    if (f=="ribben") {
+    if (f=="edges") {
         std::string u="[";
         bool first=true;
         for (auto& r:m.edges_info()) {
-            u+=std::string(first?"":",")+"{\"naam\":"+text(r.name)+",\"soort\":"+text(r.kind)+",\"begin\":"+point(r.begin)+
-               ",\"eind\":"+point(r.end)+",\"midden\":"+point(r.middle)+",\"lengte\":"+number(r.length)+
-               ",\"straal\":"+number(r.radius)+"}";
+            u+=std::string(first?"":",")+"{\"name\":"+text(r.name)+",\"kind\":"+text(r.kind)+",\"begin\":"+point(r.begin)+
+               ",\"end\":"+point(r.end)+",\"middle\":"+point(r.middle)+",\"length\":"+number(r.length)+
+               ",\"radius\":"+number(r.radius)+"}";
             first=false;
         }
         return u+"]";
     }
-    if (f=="massa") {
+    if (f=="mass") {
         const auto x=m.solid().mass();
-        return "{\"volume\":"+number(x.volume)+",\"oppervlakte\":"+number(x.total_area)+",\"zwaartepunt\":"+
+        return "{\"volume\":"+number(x.volume)+",\"area\":"+number(x.area)+",\"centroid\":"+
                point(x.centroid)+",\"exact\":"+(x.exact?"true":"false")+"}";
     }
-    if (f=="schrijf_step") { m.solid().write_step(str(arg(0))); return "null"; }
-    if (f=="schrijf_stl") { m.solid().write_stl(str(arg(0))); return "null"; }
-    if (f=="duw") { m.push(str(arg(0)),num(arg(1))); return "null"; }
-    if (f=="verplaats") { m.displace(str(arg(0)),pnt(arg(1))); return "null"; }
-    if (f=="draai") { m.rotate(str(arg(0)),pnt(arg(1)),pnt(arg(2)),num(arg(3))); return "null"; }
-    if (f=="verwijder") { m.remove(str(arg(0))); return "null"; }
-    if (f=="zet_straal") { m.set_radius(str(arg(0)),num(arg(1))); return "null"; }
-    if (f=="zet_maat") { m.set_size(str(arg(0)),num(arg(1))); return "null"; }
-    if (f=="herkomst") {
+    if (f=="write_step") { m.solid().write_step(str(arg(0))); return "null"; }
+    if (f=="write_stl") { m.solid().write_stl(str(arg(0))); return "null"; }
+    if (f=="push") { m.push(str(arg(0)),num(arg(1))); return "null"; }
+    if (f=="displace") { m.displace(str(arg(0)),pnt(arg(1))); return "null"; }
+    if (f=="rotate") { m.rotate(str(arg(0)),pnt(arg(1)),pnt(arg(2)),num(arg(3))); return "null"; }
+    if (f=="remove") { m.remove(str(arg(0))); return "null"; }
+    if (f=="set_radius") { m.set_radius(str(arg(0)),num(arg(1))); return "null"; }
+    if (f=="set_size") { m.set_size(str(arg(0)),num(arg(1))); return "null"; }
+    if (f=="provenance") {
         const auto h=m.provenance(str(arg(0)));
-        return "{\"vlak\":"+text(h.face)+",\"bewerking\":"+text(h.operation)+",\"element\":"+text(h.element)+
-               ",\"soort\":"+text(h.kind)+",\"greep\":"+text(h.grip)+",\"waarde\":"+number(h.value)+"}";
+        return "{\"face\":"+text(h.face)+",\"operation\":"+text(h.operation)+",\"element\":"+text(h.element)+
+               ",\"kind\":"+text(h.kind)+",\"grip\":"+text(h.grip)+",\"value\":"+number(h.value)+"}";
     }
-    if (f=="melding") return text(m.message());
-    if (f=="meting") {
+    if (f=="message") return text(m.message());
+    if (f=="measurement") {
         const auto x=m.measurement();
-        return "{\"ms\":"+number(x.ms)+",\"gebouwd\":"+std::to_string(x.built)+",\"hergebruikt\":"+
-               std::to_string(x.reused)+",\"benoemd\":"+std::to_string(x.named)+"}";
+        return "{\"ms\":"+number(x.ms)+",\"built\":"+std::to_string(x.built)+",\"reused\":"+
+               std::to_string(x.reused)+",\"named\":"+std::to_string(x.named)+"}";
     }
-    if (f=="bewerkingen") {
+    if (f=="operations") {
         std::string u="[";
         for (int i=0;i<m.num_operations();++i) {
             const auto b=m.operation(i);
-            u+=std::string(i?",":"")+"{\"naam\":"+text(b.name)+",\"soort\":"+text(b.kind)+",\"vorm\":"+text(b.shape)+
-               ",\"verwijzingen\":"+row(b.references)+"}";
+            u+=std::string(i?",":"")+"{\"name\":"+text(b.name)+",\"kind\":"+text(b.kind)+",\"shape\":"+text(b.shape)+
+               ",\"references\":"+row(b.references)+"}";
         }
         return u+"]";
     }

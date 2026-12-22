@@ -313,19 +313,27 @@ Mesh triangulate_stl(const BRep& bound) {
     return triangulate(bound);
 }
 
-// The body of an STL file: binary with binary32 coordinates, or text with the doubles themselves.
-struct StlBody {
+// Writes an STL file in blocks: binary with binary32 coordinates, or text with the doubles themselves.
+class StlFile {
+    static constexpr std::size_t block = 1 << 16;
+    std::ofstream out;
     bool text;
     std::string bytes = KERNEL_NAME " (mm)";
-    StlBody(bool text, Id count) : text(text) {
+    void write() {
+        out.write(bytes.data(), std::streamsize(bytes.size()));
+        bytes.clear();
+    }
+public:
+    StlFile(const std::string& path, bool text, Id count)
+        : out(std::filesystem::u8path(path), std::ios::binary), text(text) {
         if (text) bytes = "solid " KERNEL_NAME "\n";
         else {
             bytes.resize(84);
             word(bytes.data()+80, std::uint32_t(count));
         }
-        bytes.reserve(bytes.size() + (text ? 280 : 50)*std::size_t(count));
     }
     void triangle(const std::array<Vec,4>& row) {
+        if (bytes.size() >= block) write();
         if (!text) {
             char s[50]{};
             for (int i = 0; i < 4; ++i) vector3(s+12*i,row[i]);
@@ -344,9 +352,11 @@ struct StlBody {
         }
         bytes += "endloop\nendfacet\n";
     }
-    const std::string& close() {
+    void close() {
         if (text) bytes += "endsolid " KERNEL_NAME "\n";
-        return bytes;
+        write();
+        out.close();
+        if (!out) throw std::runtime_error("cannot write STL");
     }
 };
 
@@ -392,7 +402,6 @@ static void write_stl_mesh(const Mesh& mesh, const std::string& path, std::optio
     check_contacts(stl);
 
     const auto count = stl.triangles.size();
-    StlBody body(text, Id(count));
     double sum = 0, rest = 0;
     for (Id nr = 0; nr < count; ++nr) {
         auto [i,j,k] = stl.triangles[nr];
@@ -400,9 +409,6 @@ static void write_stl_mesh(const Mesh& mesh, const std::string& path, std::optio
         const auto v = normal(p[i],p[j],p[k]);
         if (!(dot(v,normal(point(a),point(b),point(c))) > 0))
             throw Flipped("reversed STL triangle after rounding");
-        const double l = dmath::hypot(v[0],v[1],v[2]);
-        body.triangle({{{v[0]/l,v[1]/l,v[2]/l},p[i],p[j],p[k]}});
-
         const double term = dot(difference(p[i],p.front()),v) - rest;
         const double created = sum + term;
         rest = (created - sum) - term;
@@ -412,11 +418,14 @@ static void write_stl_mesh(const Mesh& mesh, const std::string& path, std::optio
     if (volume && !(*volume > 0 && std::abs(sum/6 / *volume - 1) <= 0.02))
         throw Unsupported("STL volume deviates more than 2% from the B-rep");
 
-    std::ofstream out(std::filesystem::u8path(path), std::ios::binary);
-    const auto& bytes = body.close();
-    out.write(bytes.data(), std::streamsize(bytes.size()));
-    out.close();
-    if (!out) throw std::runtime_error("cannot write STL");
+    // Only now, after every check: a refusal leaves an existing file as it was.
+    StlFile file(path, text, Id(count));
+    for (const auto& [i,j,k] : stl.triangles) {
+        const auto v = normal(p[i],p[j],p[k]);
+        const double l = dmath::hypot(v[0],v[1],v[2]);
+        file.triangle({{{v[0]/l,v[1]/l,v[2]/l},p[i],p[j],p[k]}});
+    }
+    file.close();
 }
 
 void write_stl(const Mesh& mesh, const std::string& path, std::optional<double> volume) {

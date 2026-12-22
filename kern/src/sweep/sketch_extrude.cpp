@@ -3,18 +3,19 @@
 #include "sweep/sketch_arc.h"
 #include <cmath>
 #include "core/libm.h"
+#include "core/instr.h"
 
-// Extrusion of a planar sketch with draft, as a closed B-rep (route rond, tool for the boolean operations):
+// Extrusion of a planar sketch with draft, as a closed B-rep (route round, tool for the boolean operations):
 //
-//   ["extrusie", {"o": point, "u": direction, "v": direction, "schets": [node, ...], "diepte": d,
-//                 "lossing": degrees}]
-//   ["extrusie", {"o", "u", "v", "ellips": [cx, cy, a, b], "diepte", "lossing"}]
+//   ["extrusion", {"o": point, "u": direction, "v": direction, "sketch": [node, ...], "depth": d,
+//                 "draft": degrees}]
+//   ["extrusion", {"o", "u", "v", "ellipse": [cx, cy, a, b], "depth", "draft"}]
 //
 // The sketch lies in the plane through o with axes u and v (perpendicular, unit); the extrusion goes over d along -(u
 // x v). Nodes as for the chamber: [x, y] line to the next, [x, y, r] arc to the next (r > 0 counter-clockwise), [x, y,
-// r, "groot"] arc larger than a half circle. The sketch runs counter-clockwise around u x v. A node [x, y, {"graad":
-// g, "polen": [[x, y], ...], "knopen": [...]}] starts a B-spline to the next node with those intermediate poles
-// (knopen: the full clamped knot vector on [0, 1], without it: uniform); the wall above it is the ruled surface of the
+// r, "large"] arc larger than a half circle. The sketch runs counter-clockwise around u x v. A node [x, y, {"degree":
+// g, "poles": [[x, y], ...], "knots": [...]}] starts a B-spline to the next node with those intermediate poles
+// (knots: the full clamped knot vector on [0, 1], without it: uniform); the wall above it is the ruled surface of the
 // curve and its translation (a planar outline, such as a letter). Draft: every section at depth s is the sketch offset
 // outward by s tan(draft) (negative: inward); a line gives a plane at that angle, an arc a cone, an ellipse the ruled
 // surface of the offset ellipse (rational B-spline, fitted to 1e-11 of the size; exact without draft). With draft the
@@ -42,23 +43,23 @@ nurbs::Solid extrusion(const parameters::W& w,bool labels) {
     P u=point(field(w,"u")),v=point(field(w,"v"));
     require(norm(u)>0 && norm(v)>0,"extrude: direction of length zero");
     u=u/norm(u); v=v/norm(v);
-    require(std::abs(dot(u,v))<1e-12,"extrude: u and v not perpendicular");
+    require(instr::abs(dot(u,v))<1e-12,"extrude: u and v not perpendicular");
     const P e=cross(u,v)*-1.;
-    const double d=number(field(w,"diepte"));
+    const double d=number(field(w,"depth"));
     require(d>0,"extrude: depth must be positive");
-    const double degrees=w.field("lossing")?number(field(w,"lossing")):0;
-    require(std::abs(degrees)<60,"extrude: draft out of range");
+    const double degrees=w.field("draft")?number(field(w,"draft")):0;
+    require(instr::abs(degrees)<60,"extrude: draft out of range");
     const double t=dmath::tan(degrees*3.141592653589793/180);
     auto place=[&](double x,double y,double s) { return o+u*x+v*y+e*s; };
     std::vector<Patch> laps;
     double size=d;
 
-    if (const auto* el=w.field("ellips")) {
+    if (const auto* el=w.field("ellipse")) {
         require(el->kind=='[' && el->a.size()==4,"extrude: ellipse as [cx, cy, a, b]");
         const double cx=number(el->a[0]),cy=number(el->a[1]),a=number(el->a[2]),b=number(el->a[3]);
         require(a>0 && b>0,"extrude: ellipse with positive half axes");
         size=std::max({size,a,b});
-        require(a-d*std::abs(t)>0 || t>=0,"extrude: draft makes the ellipse vanish");
+        require(a-d*instr::abs(t)>0 || t>=0,"extrude: draft makes the ellipse vanish");
         const double tau=6.283185307179586;
         // Boundary at height 0 and at depth d for piece k (of N), fraction x; the normal in the plane outward. The
         // seams on the axes exact.
@@ -84,7 +85,7 @@ nurbs::Solid extrusion(const parameters::W& w,bool labels) {
                     const double c0=C[k],s0=S[k],c1=C[k+1],s1=S[k+1];
                     const P p0=place(cx+a*c0,cy+b*s0,z),p2=place(cx+a*c1,cy+b*s1,z);
                     const P p1=place(cx+a*(c0+c1),cy+b*(s0+s1),z);
-                    return nurbs::bezier({p0,p1,p2},{1,std::sqrt(.5),1});
+                    return nurbs::bezier({p0,p1,p2},{1,instr::sqrt(.5),1});
                 };
                 laps.push_back(nurbs::ruled(quarter(false),quarter(true)));
                 continue;
@@ -115,7 +116,7 @@ nurbs::Solid extrusion(const parameters::W& w,bool labels) {
         return patches::sew_patches(laps);
     }
 
-    const auto& sch=field(w,"schets");
+    const auto& sch=field(w,"sketch");
     require(sch.kind=='[' && sch.a.size()>=2,"extrude: sketch as a list of nodes");
     struct Kn { double x,y,r=0; bool large=false; int degree=0; std::vector<std::pair<double,double>> poles; std::vector<double> knots; };
     std::vector<Kn> kn;
@@ -124,16 +125,16 @@ nurbs::Solid extrusion(const parameters::W& w,bool labels) {
         Kn k{number(q.a[0]),number(q.a[1])};
         if (q.a.size()==3 && q.a[2].kind=='{') {
             const auto& sp=q.a[2];
-            k.degree=int(number(field(sp,"graad")));
+            k.degree=int(number(field(sp,"degree")));
             require(k.degree>=1 && k.degree<=9,"extrude: degree of a B-spline 1..9");
-            for (auto& p:field(sp,"polen").a) {
+            for (auto& p:field(sp,"poles").a) {
                 require(p.kind=='[' && p.a.size()==2,"extrude: pole as [x, y]");
                 k.poles.push_back({number(p.a[0]),number(p.a[1])});
-                size=std::max({size,std::abs(k.poles.back().first),std::abs(k.poles.back().second)});
+                size=std::max({size,instr::abs(k.poles.back().first),instr::abs(k.poles.back().second)});
             }
             const std::size_t n=k.poles.size()+2;
             require(n>=std::size_t(k.degree+1),"extrude: too few poles for the degree");
-            if (const auto* kk=sp.field("knopen")) for (auto& x:kk->a) k.knots.push_back(number(x));
+            if (const auto* kk=sp.field("knots")) for (auto& x:kk->a) k.knots.push_back(number(x));
             else {
                 k.knots.assign(k.degree+1,0.);
                 const std::size_t inner=n-k.degree-1;
@@ -145,10 +146,10 @@ nurbs::Solid extrusion(const parameters::W& w,bool labels) {
             for (std::size_t i=1;i<k.knots.size();++i) require(k.knots[i]>=k.knots[i-1],"extrude: decreasing knots");
         } else {
             if (q.a.size()>=3) k.r=number(q.a[2]);
-            if (q.a.size()==4) { require(q.a[3].s=="groot","extrude: the fourth field of a node is \"groot\""); k.large=true; }
+            if (q.a.size()==4) { require(q.a[3].s=="large","extrude: the fourth field of a node is \"large\""); k.large=true; }
         }
         kn.push_back(k);
-        size=std::max({size,std::abs(k.x),std::abs(k.y)});
+        size=std::max({size,instr::abs(k.x),instr::abs(k.y)});
     }
     const std::size_t n=kn.size();
     // First per element the directions (G1 test) and the outward normal at begin and end; then the vertices at depth d
@@ -174,7 +175,7 @@ nurbs::Solid extrusion(const parameters::W& w,bool labels) {
         }
         require(L>1e-12*size,"extrude: two equal nodes");
         if (a.r==0) { el[i].rb=el[i].re={dx/L,dy/L}; continue; }
-        const double r=std::abs(a.r);
+        const double r=instr::abs(a.r);
         require(L<=2*r*(1+1e-12),"extrude: arc shorter than its chord");
         // Center left of the chord for a counter-clockwise arc smaller than a half circle; exact on the input where it
         // is rational (sweep/sketch_arc.h), so that the surface (cylinder) lies exactly on the intended axis.
@@ -192,7 +193,7 @@ nurbs::Solid extrusion(const parameters::W& w,bool labels) {
     if (t!=0) for (std::size_t i=0;i<n;++i) {
         auto [x0,y0]=el[i].re;
         auto [x1,y1]=el[(i+1)%n].rb;
-        require(std::abs(x0*y1-x1*y0)<1e-9 && x0*x1+y0*y1>0,"extrude: sketch with draft must be smooth (G1)");
+        require(instr::abs(x0*y1-x1*y0)<1e-9 && x0*x1+y0*y1>0,"extrude: sketch with draft must be smooth (G1)");
     }
     std::vector<P> J0(n),J1(n);
     for (std::size_t k=0;k<n;++k) {

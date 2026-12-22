@@ -25,6 +25,7 @@
 #include <map>
 #include <unordered_map>
 #include "core/libm.h"
+#include "core/instr.h"
 
 namespace wkern::body_sweep {
 namespace {
@@ -48,10 +49,10 @@ template<class F> double root(F f,double a,double b,double fa,double fb) {
     double c=a,fc=fa,d=b-a,e=d;
     for(int i=0;i<200;++i) {
         if((fb>0)==(fc>0)) {c=a;fc=fa;d=e=b-a;}
-        if(std::abs(fc)<std::abs(fb)) {a=b;b=c;c=a;fa=fb;fb=fc;fc=fa;}
-        double tol=4e-16*std::abs(b)+1e-300,m=.5*(c-b);
-        if(std::abs(m)<=tol || fb==0) return b;
-        if(std::abs(e)>=tol && std::abs(fa)>std::abs(fb)) {
+        if(instr::abs(fc)<instr::abs(fb)) {a=b;b=c;c=a;fa=fb;fb=fc;fc=fa;}
+        double tol=4e-16*instr::abs(b)+1e-300,m=.5*(c-b);
+        if(instr::abs(m)<=tol || fb==0) return b;
+        if(instr::abs(e)>=tol && instr::abs(fa)>instr::abs(fb)) {
             double s=fb/fa,p,q;
             if(a==c) {p=2*m*s;q=1-s;}
             else {
@@ -61,11 +62,11 @@ template<class F> double root(F f,double a,double b,double fa,double fb) {
                 q=(q-1)*(r-1)*(s-1);
             }
             if(p>0) q=-q; else p=-p;
-            if(2*p<std::min(3*m*q-std::abs(tol*q),std::abs(e*q))) {e=d;d=p/q;}
+            if(2*p<std::min(3*m*q-instr::abs(tol*q),instr::abs(e*q))) {e=d;d=p/q;}
             else {d=m;e=d;}
         } else {d=m;e=d;}
         a=b;fa=fb;
-        b+=std::abs(d)>tol?d:(m>0?tol:-tol);
+        b+=instr::abs(d)>tol?d:(m>0?tol:-tol);
         fb=f(b);
         if(!std::isfinite(fb)) refuse("tracks: root outside the domain");
     }
@@ -86,21 +87,21 @@ struct Piece {
     double h(P2 q) const {
         if(kind==2) return c[2];
         double x=q[0]-c[0],y=q[1]-c[1];
-        if(kind==0) {double k=r*r-x*x-y*y; return k>0?c[2]-std::sqrt(k):NaN;}
+        if(kind==0) {double k=r*r-x*x-y*y; return k>0?c[2]-instr::sqrt(k):NaN;}
         double a=x*ux+y*uy,l=-x*uy+y*ux,k=r*r-l*l;
-        return k>0?c[2]+a*tb-std::sqrt(k)/cb:NaN;
+        return k>0?c[2]+a*tb-instr::sqrt(k)/cb:NaN;
     }
     double edge(P2 q) const {
         if(kind==2) return 1;
         double x=q[0]-c[0],y=q[1]-c[1];
         if(kind==0) return r-dmath::hypot(x,y);
-        return r-std::abs(-x*uy+y*ux);
+        return r-instr::abs(-x*uy+y*ux);
     }
     // Cylinder: place of the lowest point along the axis.
     double axis(P2 q) const {
         double x=q[0]-c[0],y=q[1]-c[1];
         double a=x*ux+y*uy,l=-x*uy+y*ux,k=std::max(0.,r*r-l*l);
-        return a/cb-std::sqrt(k)*tb;
+        return a/cb-instr::sqrt(k)*tb;
     }
     bool inner(P2 q) const {
         if(kind==2) return true;
@@ -234,7 +235,7 @@ void Envelope::grid() {
                 double dx=std::max({ax-S.c[0],0.,S.c[0]-bx}),dy=std::max({ay-S.c[1],0.,S.c[1]-by});
                 double rho=dmath::hypot(dx,dy);
                 if(rho>=S.r) continue;
-                lower=S.c[2]-std::sqrt(S.r*S.r-rho*rho);
+                lower=S.c[2]-instr::sqrt(S.r*S.r-rho*rho);
             } else {
                 double amin=1e300,amax=-1e300,lmin=1e300,lmax=-1e300;
                 for(int q=0;q<4;++q) {
@@ -242,11 +243,11 @@ void Envelope::grid() {
                     double a=x*S.ux+y*S.uy,l=-x*S.uy+y*S.ux;
                     amin=std::min(amin,a);amax=std::max(amax,a);lmin=std::min(lmin,l);lmax=std::max(lmax,l);
                 }
-                double l=lmin<=0 && lmax>=0?0:std::min(std::abs(lmin),std::abs(lmax));
+                double l=lmin<=0 && lmax>=0?0:std::min(instr::abs(lmin),instr::abs(lmax));
                 if(l>=S.r) continue;
                 double smin=amin/S.cb-S.r*std::max(S.tb,0.),smax=amax/S.cb+S.r*std::max(-S.tb,0.);
                 if(smax<0 || smin>S.L) continue;
-                lower=S.c[2]+std::min(amin*S.tb,amax*S.tb)-std::sqrt(S.r*S.r-l*l)/S.cb;
+                lower=S.c[2]+std::min(amin*S.tb,amax*S.tb)-instr::sqrt(S.r*S.r-l*l)/S.cb;
             }
             if(lower<=upper[k]+1e-9) over[k].push_back(s);
         }
@@ -637,32 +638,32 @@ struct LocalEdge {
 
 void tracks(Shell& s,const Json& o) {
     auto t0=std::chrono::steady_clock::now();
-    const bool check=environment_set("WKERN_VEEGTOETS");
-    auto& j=*o.field("gereedschap");
-    auto& m=*o.field("beweging");
-    auto work=o.field("werkstuk");
-    if(!work || !is_kind(*work,"doos") || work->size()!=3) refuse("tracks: workpiece must be a box along the axes");
-    if(!is_kind(j,"cilinder_met_voetronding")) refuse("tracks: only an upright cylinder with root fillet");
+    const bool check=environment_set("WKERN_SWEEP_CHECK");
+    auto& j=*o.field("tool");
+    auto& m=*o.field("motion");
+    auto work=o.field("workpiece");
+    if(!work || !is_kind(*work,"cuboid") || work->size()!=3) refuse("tracks: workpiece must be a box along the axes");
+    if(!is_kind(j,"cylinder_with_root_fillet")) refuse("tracks: only an upright cylinder with root fillet");
     const V3 tp=j[1].v3(),tq=j[2].v3();
     const double R=j[3].num(),rc=j[4].num();
     if(tp[0]!=0 || tp[1]!=0 || tq[0]!=0 || tq[1]!=0 || !(tq[2]>tp[2]))
         refuse("tracks: cutter must be upright");
-    if(std::abs(rc-R)>1e-12*R)
+    if(instr::abs(rc-R)>1e-12*R)
         refuse("tracks: slanted translations require a ball-nose cutter (root fillet equal to the radius)");
     const double H=tq[2]-tp[2];
     Box b=read_box(*work);
     Envelope omh;
     omh.check=check;
     omh.x0=b.lo[0];omh.x1=b.hi[0];omh.y0=b.lo[1];omh.y1=b.hi[1];omh.zbot=b.lo[2];omh.ztop=b.hi[2];
-    const double scale=std::max({1.,std::abs(b.lo[0]),std::abs(b.hi[0]),std::abs(b.lo[1]),std::abs(b.hi[1]),
-                                  std::abs(b.lo[2]),std::abs(b.hi[2])});
+    const double scale=std::max({1.,instr::abs(b.lo[0]),instr::abs(b.hi[0]),instr::abs(b.lo[1]),instr::abs(b.hi[1]),
+                                  instr::abs(b.lo[2]),instr::abs(b.hi[2])});
     omh.l_size=scale/100;
     omh.eps=1e-11*omh.l_size;
     // Ball centers along the path.
-    if(!is_kind(m,"pad") || m.size()<3) refuse("tracks: path expected");
+    if(!is_kind(m,"path") || m.size()<3) refuse("tracks: path expected");
     std::vector<V3> c{m[1].v3()+tp+V3{0,0,rc}};
     for(size_t i=2;i<m.size();++i) {
-        if(!is_kind(m[i],"schuif")) refuse("tracks: only translations");
+        if(!is_kind(m[i],"translate")) refuse("tracks: only translations");
         c.push_back(c.back()+m[i][1].v3());
     }
     // In every motion that touches the box the cutter must reach above the box.
@@ -741,7 +742,7 @@ void tracks(Shell& s,const Json& o) {
         double hz=dmath::hypot(d[0],d[1]);
         p.ux=d[0]/hz;p.uy=d[1]/hz;
         p.cb=hz/p.L;p.tb=d[2]/hz;
-        if(std::abs(p.d[2])>=.7) refuse("tracks: slanted motion too steep");
+        if(instr::abs(p.d[2])>=.7) refuse("tracks: slanted motion too steep");
         for(int k=0;k<2;++k) {
             p.lo[k]=std::min(x.a[k],x.e[k])-R;p.hi[k]=std::max(x.a[k],x.e[k])+R;
         }
@@ -819,7 +820,7 @@ void tracks(Shell& s,const Json& o) {
         std::vector<std::pair<double,int>> op{{0.,hv[side]},{l,hv[(side+1)%4]}};
         for(size_t v=0;v<kn.size();++v) {
             if(int(v)==hv[side] || int(v)==hv[(side+1)%4]) continue;
-            double t=in2(kn[v].p-A,d)/l,dist=std::abs(kr2(d,kn[v].p-A))/l;
+            double t=in2(kn[v].p-A,d)/l,dist=instr::abs(kr2(d,kn[v].p-A))/l;
             if(dist<1e-9*scale && t>0 && t<l) op.push_back({t,int(v)});
         }
         std::stable_sort(op.begin(),op.end());
@@ -991,7 +992,7 @@ void tracks(Shell& s,const Json& o) {
             }
             P2 a=p[i0],e=p[j2],d=e-a;
             double l=length(d),dev=0;
-            for(size_t q=i0+1;q<j2;++q) dev=std::max(dev,std::abs(kr2(d,p[q]-a))/l);
+            for(size_t q=i0+1;q<j2;++q) dev=std::max(dev,instr::abs(kr2(d,p[q]-a))/l);
             double w=2*dev+.02*l+1e-9;
             P2 nrm{-d[1]/l,d[0]/l};
             uitk.push_back([A,B,a,d,nrm,w](double t) {
@@ -1036,7 +1037,7 @@ void tracks(Shell& s,const Json& o) {
             P2 d=angle[B]-angle[A];
             P2 a=kn[size_t(bg[e2].va)].p,e=kn[size_t(bg[e2].vb)].p;
             double l2=length(d);
-            if(std::abs(kr2(d,a-angle[A]))/l2<1e-9*scale && std::abs(kr2(d,e-angle[A]))/l2<1e-9*scale &&
+            if(instr::abs(kr2(d,a-angle[A]))/l2<1e-9*scale && instr::abs(kr2(d,e-angle[A]))/l2<1e-9*scale &&
                in2(e-a,d)>0) chain.push_back(e2);
         }
         std::stable_sort(chain.begin(),chain.end(),[&](size_t x,size_t y) {

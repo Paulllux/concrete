@@ -38,8 +38,8 @@ std::vector<Path> perimeters(const Ops& ops,Index n,int k) {
             auto& o=ops[a];
             bool in=o.angle[x]<=u[i] && o.angle[x]+o.sizes[x]>=u[i+1] &&
                     o.angle[y]<=v[j] && o.angle[y]+o.sizes[y]>=v[j+1];
-            if (o.kind=="snij") b=b && in;
-            else if (in) b=o.kind!="min";
+            if (o.kind=="intersect") b=b && in;
+            else if (in) b=o.kind!="subtract";
         }
         occupied[j*w+i]=b;
     }
@@ -280,7 +280,7 @@ struct Base {
 bool project(Base& b,const Ops& ops,Index n) {
     if (!n || n>32) return false;
     auto& a=ops.front();
-    if (a.kind!="basis" || a.rotate) return false;
+    if (a.kind!="base" || a.rotate) return false;
     if (n==1 && a.shape.compare(0,6,"prism_")==0) {
         b.k=a.axis;
         b.e=axis(b.k);
@@ -299,19 +299,19 @@ bool project(Base& b,const Ops& ops,Index n) {
     if (n<2) return false;
     for (Index i=0;i<n;++i) {
         auto& o=ops[i];
-        if (o.shape!="box" || o.rotate || (i && o.kind!="plus" && o.kind!="min" && o.kind!="snij")) return false;
+        if (o.shape!="box" || o.rotate || (i && o.kind!="add" && o.kind!="subtract" && o.kind!="intersect")) return false;
     }
     for (int k:{2,1,0}) {
         b.z=a.angle[k]; b.h=a.sizes[k]; b.floor_slab=b.z;
         bool past=true;
         for (Index i=1;i<n;++i) {
             const auto& o=ops[i];
-            if (o.kind=="plus") {
+            if (o.kind=="add") {
                 if (o.angle[k]!=b.z || o.sizes[k]!=b.h) past=false;
             } else {
                 if (o.angle[k]+o.sizes[k]<b.z+b.h) past=false;
                 if (o.angle[k]>b.z) {
-                    if (o.kind!="min" || n!=2 || o.angle[k]>=b.z+b.h) past=false;
+                    if (o.kind!="subtract" || n!=2 || o.angle[k]>=b.z+b.h) past=false;
                     b.floor_slab=o.angle[k];
                 }
             }
@@ -610,7 +610,7 @@ bool step_wall(Model& m,const Base& b,const Profile& p,const Op& o) {
     for (auto& x:o.points) if (side_face(b.p,x,b.k,b.z,b.h)!=i) return false;
     Index j=p.after(i);
     if (p.h[i].q==p.h[j].q) return false;
-    bool outer=o.side=="buiten";
+    bool outer=o.side=="outside";
     auto d=o.d;
     auto set=[&](R s) {
         Path v;
@@ -692,15 +692,15 @@ Loop slanted_band(Model& m,const Profile& p,R z,int k,R d) {
 }
 
 bool sheet(Model& m,const Ops& ops) {
-    bool open=ops.back().kind=="schil";
+    bool open=ops.back().kind=="shell";
     if (ops.size()<Index(open?4:3)) return false;
     Index n=ops.size()-(open?3:2);
     const Op &first=ops[n],&second=ops[n+1],&o=ops.back();
-    bool slanted=second.kind=="afschuin";
-    if (first.kind!="afrond" || !first.course.empty() || !second.course.empty() ||
-        (slanted?(open || second.with_angle || second.d!=second.d2):second.kind!="afrond")) return false;
+    bool slanted=second.kind=="chamfer";
+    if (first.kind!="fillet" || !first.course.empty() || !second.course.empty() ||
+        (slanted?(open || second.with_angle || second.d!=second.d2):second.kind!="fillet")) return false;
     const R r=first.d,d=second.d;
-    if (d>=r || (open && (o.side!="binnen" || o.cut || o.d>=d))) return false;
+    if (d>=r || (open && (o.side!="inside" || o.cut || o.d>=d))) return false;
     Base b;
     if (n==1 && ops[0].shape=="box" && !ops[0].rotate) {
         b.p=perimeters(ops,1,2).front(); b.e=axis(2); b.z=ops[0].angle[2]; b.h=ops[0].sizes[2];
@@ -737,7 +737,7 @@ bool sheet(Model& m,const Ops& ops) {
 // give exactly a quarter arc.
 bool rounded_pocket(Model& m,const Ops& ops) {
     if (ops.size()<5 || ops.front().shape!="box" || ops.front().rotate ||
-        ops.back().kind!="afrond" || !ops.back().course.empty()) return false;
+        ops.back().kind!="fillet" || !ops.back().course.empty()) return false;
     auto& block=ops.front();
     auto& o=ops.back();
     R z=block.angle[2]+block.sizes[2],floor_slab=ops[1].angle[2],d=o.d;
@@ -746,12 +746,12 @@ bool rounded_pocket(Model& m,const Ops& ops) {
     Index i=1;
     for (;i+1<ops.size();++i) {
         auto& a=ops[i];
-        if (a.shape!="box" || a.kind!="min" || a.rotate || ops[i+1].shape=="cyl") break;
+        if (a.shape!="box" || a.kind!="subtract" || a.rotate || ops[i+1].shape=="cyl") break;
         if (a.angle[2]!=floor_slab || a.angle[2]+a.sizes[2]<z) return false;
         for (int k:{0,1}) if (a.angle[k]<=block.angle[k] ||
             a.angle[k]+a.sizes[k]>=block.angle[k]+block.sizes[k]) return false;
         slice.push_back(a);
-        slice.back().kind="plus";
+        slice.back().kind="add";
     }
     if (slice.empty() || slice.size()>16 || i+1>=ops.size() || ops[i+1].shape!="cyl") return false;
     auto l=perimeters(slice,slice.size(),2);
@@ -765,9 +765,9 @@ bool rounded_pocket(Model& m,const Ops& ops) {
         if (a.shape!="box" || a.rotate || c.shape!="cyl" || c.rotate || c.axis!=2 ||
             a.sizes[0]!=r || a.sizes[1]!=r || a.angle[2]!=floor_slab || c.angle[2]!=floor_slab ||
             c.length<z-floor_slab || a.sizes[2]<z-floor_slab ||
-            (a.kind=="plus" && a.sizes[2]!=z-floor_slab) || (c.kind=="plus" && c.length!=z-floor_slab)) return false;
-        int q=a.kind=="plus"?1:-1;
-        if ((q>0 && c.kind!="min") || (q<0 && (a.kind!="min" || c.kind!="plus"))) return false;
+            (a.kind=="add" && a.sizes[2]!=z-floor_slab) || (c.kind=="add" && c.length!=z-floor_slab)) return false;
+        int q=a.kind=="add"?1:-1;
+        if ((q>0 && c.kind!="subtract") || (q<0 && (a.kind!="subtract" || c.kind!="add"))) return false;
         P angle=c.angle-floor_slab*e;
         auto it=std::find_if(p.h.begin(),p.h.end(),[&](auto& f){
             if (f.q!=q || f.r!=0 || f.p-q*r*f.m!=angle) return false;
@@ -845,7 +845,7 @@ Profile modify_walls(const Base& b,const Profile& p,const Op& o) {
         require(i<p.n() && !chosen[i],"unknown or double prism wall");
         chosen[i]=true;
     }
-    const bool dmath=o.kind=="verwijder";
+    const bool dmath=o.kind=="delete_faces";
     // On both sides of a notch the same plane can continue. The two pieces must lie in the same sense and
     // order.
     auto continuous=[&](const Segment& a,const Segment& c) {
@@ -858,7 +858,7 @@ Profile modify_walls(const Base& b,const Profile& p,const Op& o) {
         P d{};
         if (chosen[i]) {
             if (dmath) continue;
-            d=o.kind=="verschuif"?o.d*p.h[i].v:o.shift;
+            d=o.kind=="offset_faces"?o.d*p.h[i].v:o.shift;
             d[b.k]=0;
         }
         Segment line{b.p[i]+d,b.p[p.after(i)]+d};
@@ -893,13 +893,13 @@ Profile modify_walls(const Base& b,const Profile& p,const Op& o) {
 bool edit_profile9(const Ops& ops,Model& m) {
     if (ops.size()<2 || ops.size()>3 || ops.front().shape.compare(0,6,"prism_")!=0) return false;
     const auto& o=ops.back();
-    if (o.kind!="verwijder" && o.kind!="verplaats" && o.kind!="verschuif") return false;
+    if (o.kind!="delete_faces" && o.kind!="move_faces" && o.kind!="offset_faces") return false;
     Base b;
     if (!project(b,ops,1)) return false;
     require(!o.points.empty(),"no prism walls chosen");
     Profile p(b.p,b.e);
     if (ops.size()==3) {
-        if (ops[1].kind!="afrond" || !ops[1].course.empty() || o.kind!="verwijder") return false;
+        if (ops[1].kind!="fillet" || !ops[1].course.empty() || o.kind!="delete_faces") return false;
         remove_arcs(p,b,ops[1],o);
     } else {
         space(b.p,b.e,0,false);
@@ -917,7 +917,7 @@ bool prism9(const Ops& ops,Model& m) {
     if (sheet(m,ops) || rounded_pocket(m,ops)) return true;
     auto& o=ops.back();
     const auto n=ops.size()-1;
-    const bool open=o.kind=="schil",round=o.kind=="afrond",do_draft=o.kind=="lossing";
+    const bool open=o.kind=="shell",round=o.kind=="fillet",do_draft=o.kind=="draft";
     if (!(open || round || do_draft || o.kind=="offset")) return false;
     Base b;
     if (!project(b,ops,n)) return false;
@@ -947,7 +947,7 @@ bool prism9(const Ops& ops,Model& m) {
     if (open) {
         if (!b.hole.empty()) return false;
         if (boxes && step_wall(m,b,p,o)) return true;
-        if (o.side!="binnen" || !open_top(b,o)) return false;
+        if (o.side!="inside" || !open_top(b,o)) return false;
         tray(m,b,p,o);
         return true;
     }

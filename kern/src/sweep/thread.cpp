@@ -12,6 +12,7 @@
 #include <algorithm>
 #include <map>
 #include "core/libm.h"
+#include "core/instr.h"
 
 namespace wkern::body_sweep {
 namespace {
@@ -106,12 +107,12 @@ struct Thread {
         if(!(n>0)) refuse("thread: edge without length");
         l.nr/=n;l.nz/=n;l.d0/=n;l.d1/=n;
         if(l.nr<0 || (l.nr==0 && l.nz<0)) {l.nr=-l.nr;l.nz=-l.nz;l.d0=-l.d0;l.d1=-l.d1;}
-        if(std::abs(l.nr)<1e-15) l.nr=0;
-        if(std::abs(l.nz)<1e-15) l.nz=0;
+        if(instr::abs(l.nr)<1e-15) l.nr=0;
+        if(instr::abs(l.nz)<1e-15) l.nz=0;
         for(size_t i=0;i<lines.size();++i) {
             auto& m=lines[i];
-            if(m.prism || std::abs(m.nr-l.nr)>1e-12 || std::abs(m.nz-l.nz)>1e-12) continue;
-            if(std::abs(m.d0-l.d0)<=1e-12*scale && std::abs(m.d1-l.d1)<=1e-12*scale) return int(i);
+            if(m.prism || instr::abs(m.nr-l.nr)>1e-12 || instr::abs(m.nz-l.nz)>1e-12) continue;
+            if(instr::abs(m.d0-l.d0)<=1e-12*scale && instr::abs(m.d1-l.d1)<=1e-12*scale) return int(i);
         }
         lines.push_back(l);
         return int(lines.size())-1;
@@ -127,7 +128,7 @@ struct Thread {
     Point cut(int a,int b,double f) const {
         auto& p=lines[a];auto& q=lines[b];
         double det=p.nr*q.nz-p.nz*q.nr;
-        if(std::abs(det)<1e-12) refuse("thread: parallel neighboring edges");
+        if(instr::abs(det)<1e-12) refuse("thread: parallel neighboring edges");
         double x=p.d(f),y=q.d(f);
         return {(x*q.nz-y*p.nz)/det,(p.nr*y-q.nr*x)/det};
     }
@@ -150,21 +151,21 @@ struct Thread {
         if(j.kind!=Json::list || j.size()<2 || j[0].kind!=Json::text) refuse("thread: invalid subshape");
         const auto& s=j[0].s;
         Node k;
-        if(s=="unie" || s=="verschil" || s=="doorsnede") {
-            k.op=s=="unie"?1:s=="verschil"?2:3;
+        if(s=="union" || s=="difference" || s=="intersection") {
+            k.op=s=="union"?1:s=="difference"?2:3;
             for(size_t i=1;i<j.size();++i) k.k.push_back(read(j[i]));
             if(k.k.size()<2) refuse("thread: operation with at least two parts");
             return k;
         }
         Sheet b;
-        if(s=="draaiing") {
+        if(s=="turned") {
             b.kind=0;
             b.p=points(j[1]);
             for(auto& q:b.p) {
                 if(q.r<0) refuse("thread: revolved profile beyond the axis");
                 rmax=std::max(rmax,q.r);zlo=std::min(zlo,q.z);zhi=std::max(zhi,q.z);
             }
-        } else if(s=="prisma") {
+        } else if(s=="prism") {
             if(j.size()!=4) refuse("thread: prism with base face, bottom and top expected");
             b.kind=2;
             b.p=points(j[1]);
@@ -213,7 +214,7 @@ struct Thread {
             if(q.r<0) refuse("thread: profile beyond the axis");
             lo=std::min(lo,q.z);hi=std::max(hi,q.z);
         }
-        const double P=std::abs(pitch);
+        const double P=instr::abs(pitch);
         Sheet b;
         b.kind=1;
         b.p=profile;
@@ -245,7 +246,7 @@ struct Thread {
             } else if(b.kind==1) {
                 const double s=pitch*f/TWO_PI;
                 for(size_t k=0;k<b.copy.size();++k) {
-                    const double h=std::abs(pitch)*(b.kmin+int(k))+s;
+                    const double h=instr::abs(pitch)*(b.kmin+int(k))+s;
                     Polygon v;
                     for(size_t i=0;i<n;++i) {
                         Point p=b.p[i],q=b.p[(i+1)%n];
@@ -261,7 +262,7 @@ struct Thread {
                     Point p=b.p[i],q=b.p[(i+1)%n];
                     if((p.z>0)!=(q.z>0) && p.r+(0-p.z)*(q.r-p.r)/(q.z-p.z)>0) inner^=1;
                     double ex=q.r-p.r,ey=q.z-p.z,nm=cx*ey-cy*ex;
-                    if(std::abs(nm)<1e-14*dmath::hypot(ex,ey)) continue;
+                    if(instr::abs(nm)<1e-14*dmath::hypot(ex,ey)) continue;
                     double s=-(cx*p.z-cy*p.r)/nm,tt=(p.r*ey-p.z*ex)/nm;
                     if(s>=0 && s<1 && tt>0) t.push_back({tt,b.line[i]});
                 }
@@ -300,7 +301,7 @@ struct Thread {
             if(s.line==t.line) continue;
             auto& p=lines[s.line];auto& q=lines[t.line];
             double det=p.nr*q.nz-p.nz*q.nr;
-            if(std::abs(det)<1e-12) continue;
+            if(instr::abs(det)<1e-12) continue;
             double z=(p.nr*q.d(f)-q.nr*p.d(f))/det;
             double lo=std::max(std::min(s.a.z,s.b.z),std::min(t.a.z,t.b.z));
             double hi=std::min(std::max(s.a.z,s.b.z),std::max(t.a.z,t.b.z));
@@ -338,7 +339,7 @@ struct Thread {
         }
         auto horizontal=[&](double h,double r) {
             for(auto& b:segs) for(auto& v:b) for(auto& s:v)
-                if(s.a.z==s.b.z && std::abs(s.a.z-h)<=eps &&
+                if(s.a.z==s.b.z && instr::abs(s.a.z-h)<=eps &&
                    r>std::min(s.a.r,s.b.r)-eps && r<std::max(s.a.r,s.b.r)+eps) return s.line;
             refuse("thread: horizontal edge without a surface");
         };
@@ -373,7 +374,7 @@ struct Thread {
                     for(auto it=std::lower_bound(key.begin(),key.end(),e.z-tol);
                         it!=key.end() && *it<=e.z+tol;++it) {
                         int j=order[it-key.begin()];
-                        if(!used[j] && std::abs(edges[j].a.r-e.r)<=tol) other=true;
+                        if(!used[j] && instr::abs(edges[j].a.r-e.r)<=tol) other=true;
                     }
                     if(other) refuse("thread: section touches itself at a point");
                     break;
@@ -382,7 +383,7 @@ struct Thread {
                 for(auto it=std::lower_bound(key.begin(),key.end(),e.z-tol);
                     it!=key.end() && *it<=e.z+tol;++it) {
                     int j=order[it-key.begin()];
-                    if(!used[j] && std::abs(edges[j].a.r-e.r)<=tol) {next=j;++count;}
+                    if(!used[j] && instr::abs(edges[j].a.r-e.r)<=tol) {next=j;++count;}
                 }
                 if(count!=1) refuse(count?"thread: section touches itself at a point":"thread: open loop in the section");
                 i=size_t(next);
@@ -412,18 +413,18 @@ struct Thread {
         for(double x:fixed_angles) h.push_back(x);
         std::vector<int> affine;
         for(size_t i=0;i<lines.size();++i) if(!lines[i].prism) affine.push_back(int(i));
-        const double s=std::abs(pitch)/TWO_PI;
+        const double s=instr::abs(pitch)/TWO_PI;
         for(size_t a=0;a<affine.size();++a) for(size_t b=a+1;b<affine.size();++b) {
             auto& p=lines[affine[a]];auto& q=lines[affine[b]];
             double det=p.nr*q.nz-p.nz*q.nr;
-            if(std::abs(det)<1e-12) continue;
+            if(instr::abs(det)<1e-12) continue;
             for(size_t c=b+1;c<affine.size();++c) {
                 auto& r=lines[affine[c]];
                 auto three=[&](double x,double y,double z) {
                     return x*(q.nr*r.nz-q.nz*r.nr)-y*(p.nr*r.nz-p.nz*r.nr)+z*det;
                 };
                 double v0=three(p.d0,q.d0,r.d0),v1=three(p.d1,q.d1,r.d1);
-                if(std::abs(v1)<=1e-12*s) continue;
+                if(instr::abs(v1)<=1e-12*s) continue;
                 double f=-v0/v1;
                 if(!(f>1e-12 && f<TWO_PI-1e-12)) continue;
                 Point x=cut(affine[a],affine[b],f);
@@ -439,7 +440,7 @@ struct Thread {
         for(size_t a=0;a<affine.size();++a) for(size_t b=a+1;b<affine.size();++b) {
             auto& p=lines[affine[a]];auto& q=lines[affine[b]];
             double det=p.nr*q.nz-p.nz*q.nr;
-            if(std::abs(det)<1e-12 || std::abs(p.d1*q.nz-q.d1*p.nz)>1e-12*s) continue;
+            if(instr::abs(det)<1e-12 || instr::abs(p.d1*q.nz-q.d1*p.nz)>1e-12*s) continue;
             fixed.push_back({affine[a],affine[b],cut(affine[a],affine[b],0).r});
         }
         auto round=[](double x){x=std::fmod(x,TWO_PI);return x<0?x+TWO_PI:x;};
@@ -478,13 +479,13 @@ Surface surface_of(const Line& l,double z) {
 
 void wire_sweep(Shell& s,const Json& o) {
     Thread d;
-    auto g=o.field("gereedschap"),bw=o.field("beweging"),w=o.field("werkstuk"),op=o.field("bewerking");
-    if(!is_kind(*g,"profiel") || g->size()!=2) refuse("thread: tool [\"profiel\", points] expected");
-    if(!bw || !is_kind(*bw,"schroef") || bw->size()!=2) refuse("thread: screw motion expected");
+    auto g=o.field("tool"),bw=o.field("motion"),w=o.field("workpiece"),op=o.field("operation");
+    if(!is_kind(*g,"profile") || g->size()!=2) refuse("thread: tool [\"profile\", points] expected");
+    if(!bw || !is_kind(*bw,"screw") || bw->size()!=2) refuse("thread: screw motion expected");
     auto& b=(*bw)[1];
-    auto axis=b.field("as"),sp=b.field("spoed");
+    auto axis=b.field("axis"),sp=b.field("pitch");
     if(!axis || !sp) refuse("thread: axis and pitch expected");
-    if(b.field("van") || b.field("tot")) refuse("thread: a profile sweeps here only along an unbounded screw");
+    if(b.field("from") || b.field("to")) refuse("thread: a profile sweeps here only along an unbounded screw");
     V3 o0=(*axis)[0].v3(),o1=(*axis)[1].v3();
     if(norm(o0)!=0 || o1[0]!=0 || o1[1]!=0 || !(o1[2]>0)) refuse("thread: screw axis is not the z axis");
     d.pitch=sp->num();
@@ -495,10 +496,10 @@ void wire_sweep(Shell& s,const Json& o) {
     std::vector<std::pair<int,Node>> afterwards;
     Node window;
     bool with_window=false;
-    if(auto v=o.field("venster")) {window=d.read(*v);with_window=true;}
-    if(auto n=o.field("daarna")) for(auto& x:n->a) {
+    if(auto v=o.field("window")) {window=d.read(*v);with_window=true;}
+    if(auto n=o.field("then")) for(auto& x:n->a) {
         if(x.kind!=Json::list || x.size()!=2 || x[0].kind!=Json::text) refuse("thread: [operation, shape] expected");
-        int k=x[0].s=="unie"?1:x[0].s=="verschil"?2:x[0].s=="doorsnede"?3:0;
+        int k=x[0].s=="union"?1:x[0].s=="difference"?2:x[0].s=="intersection"?3:0;
         if(!k) refuse("thread: unknown operation "+x[0].s);
         afterwards.push_back({k,d.read(x[1])});
     }
@@ -506,7 +507,7 @@ void wire_sweep(Shell& s,const Json& o) {
     d.lines_make(profile);
     sweep.sheet=int(d.sheets.size())-1;
     if(with_window) {Node k;k.op=3;k.k={sweep,window};sweep=k;}
-    int feat=op->s=="unie"?1:op->s=="verschil"?2:op->s=="doorsnede"?3:0;
+    int feat=op->s=="union"?1:op->s=="difference"?2:op->s=="intersection"?3:0;
     if(!feat) refuse("thread: unknown operation "+op->s);
     d.tree.op=feat;
     d.tree.k={work,sweep};
@@ -636,7 +637,8 @@ void wire_sweep(Shell& s,const Json& o) {
                     double ph=fa+(fb-fa)*v;
                     Point A=cut(L0,L1,ph),B=cut(L1,L2,ph);
                     double r=A.r+u*(B.r-A.r),z=A.z+u*(B.z-A.z);
-                    return V3{r*dmath::cos(ph),r*dmath::sin(ph),z};
+                    const auto h=dmath::sincos(ph);
+                    return V3{r*h.c,r*h.s,z};
                 };
                 Point m=d.cut(l[i-1],l[i],(fa+fb)/2),m2=d.cut(l[i],l[i+1],(fa+fb)/2);
                 Surface dr=surface_of(L1,(m.z+m2.z)/2);
@@ -646,7 +648,7 @@ void wire_sweep(Shell& s,const Json& o) {
                     size_t a2=a,c2=c;
                     if(a+1==bu.size()) ++c2;
                     else if(c+1==tu.size()) ++a2;
-                    else if(std::abs(bu[a+1]-tu[c+1])<1e-12) {++a2;++c2;}
+                    else if(instr::abs(bu[a+1]-tu[c+1])<1e-12) {++a2;++c2;}
                     else if(bu[a+1]<tu[c+1]) ++a2;
                     else ++c2;
                     const double b0=bu[a],b1=bu[a2],t0=tu[c],t1=tu[c2];
@@ -684,7 +686,8 @@ void wire_sweep(Shell& s,const Json& o) {
                     double ph=fa+(fb-fa)*t;
                     double det=p.nr*q.nz-p.nz*q.nr,u=p.d(ph),v=q.d(ph);
                     double r=(u*q.nz-v*p.nz)/det,z=(p.nr*v-q.nr*u)/det;
-                    return V3{r*dmath::cos(ph),r*dmath::sin(ph),z};
+                    const auto h=dmath::sincos(ph);
+                    return V3{r*h.c,r*h.s,z};
                 });
             }
             if(rising) return Loop(k.begin(),k.end());

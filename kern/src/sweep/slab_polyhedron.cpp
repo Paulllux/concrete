@@ -5,12 +5,10 @@
 #include <algorithm>
 #include <memory>
 #include "core/libm.h"
+#include "core/instr.h"
 
 namespace wkern::body_sweep {
 namespace {
-V3 roll(V3 p,V3 n,double h) {
-    return dmath::cos(h)*p+dmath::sin(h)*cross(n,p)+((1-dmath::cos(h))*dot(n,p))*n;
-}
 double direction(V2 p) {
     double h=dmath::atan2(p[1],p[0]);
     return h<-PI/2?h+2*PI:h;
@@ -21,7 +19,7 @@ struct Perimeter {
     V3 O,Z,X,Y;
     double C,H,low,high,head,foot;
     V3 place(double s,V2 p) const {
-        return O+(s*(C-H*p[1]))*(dmath::cos(p[0])*X+dmath::sin(p[0])*Y)+(s*(H+C*p[1]))*Z;
+        return O+(s*(C-H*p[1]))*on_circle(p[0],X,Y)+(s*(H+C*p[1]))*Z;
     }
     V2 normalize(V3 x) const {
         double a=dot(x,X),b=dot(x,Y),h=dot(x,Z),r=dmath::hypot(a,b);
@@ -84,11 +82,11 @@ struct Pyramid {
         double t=(a+b)/2,h=(b-a)/2;
         auto q=roll(roll(x,track.B,-track.l*t),track.A,-track.k*t);
         auto dq=cross(q,track.speed(t));
-        double m=(std::abs(track.k)+std::abs(track.l))*h;
+        double m=(instr::abs(track.k)+instr::abs(track.l))*h;
         bool inner=true;
         for(auto v:n) {
             double r=dot(v,q);
-            if(r>std::abs(dot(v,dq))*h+.5*m*m+1e-14) return false;
+            if(r>instr::abs(dot(v,dq))*h+.5*m*m+1e-14) return false;
             if(r>0) inner=false;
         }
         return inner || h<1e-12 || contains(x,a,t) || contains(x,t,b);
@@ -144,7 +142,7 @@ std::vector<Branch> enveloping(std::shared_ptr<const Pyramid> p,double a,double 
                     all.push_back({start,end,f});
                     for(double h:{start,end}) {
                         V2 q=f(h);
-                        if(std::abs(q[1]-p->w.foot)<1e-9) {
+                        if(instr::abs(q[1]-p->w.foot)<1e-9) {
                             left=std::min(left,q[0]);
                             right=std::max(right,q[0]);
                         }
@@ -229,7 +227,7 @@ void close(Shell& s,Perimeter w,const std::vector<Branch>& branches) {
     double wide=0,high=0;
     for(auto& t:branches) for(int j=0;j<=32;++j) {
         auto p=t.f(t.a+(t.b-t.a)*j/32);
-        wide=std::max(wide,std::abs(p[0]));
+        wide=std::max(wide,instr::abs(p[0]));
         high=std::max(high,p[1]);
     }
     if(!(high<w.head/w.high && wide<PI/4))
@@ -294,7 +292,7 @@ Coord cone_size(const Shell& s,const Face& v,int n,V3 origin) {
     auto topterm=[&](const std::vector<int>& l) {
         double wind=0,ht=-d.r/k;
         for(int id:l) {
-            auto& f=s.edges[std::abs(id)-1].f;
+            auto& f=s.edges[instr::abs(id)-1].f;
             wind+=(id>0?1:-1)*gl([&](double t) {
                 double dt=std::min({1e-4,t/3,(1-t)/3});
                 V3 df=(1/(12*dt))*(8*(f(t+dt)-f(t-dt))-(f(t+2*dt)-f(t-2*dt)));
@@ -308,10 +306,10 @@ Coord cone_size(const Shell& s,const Face& v,int n,V3 origin) {
         V3 ein{},eut{};
         for(size_t i=0;i<l.size();++i) {
             int id=l[i],jd=l[(i+1)%l.size()];
-            auto& f=s.edges[std::abs(id)-1].f;
-            auto& g=s.edges[std::abs(jd)-1].f;
+            auto& f=s.edges[instr::abs(id)-1].f;
+            auto& g=s.edges[instr::abs(jd)-1].f;
             V3 x=f(id>0?1.:0.)-d.c;
-            if(std::abs(d.r+k*dot(d.axis,x))>1e-9*d.r) continue;
+            if(instr::abs(d.r+k*dot(d.axis,x))>1e-9*d.r) continue;
             V3 a=f(id>0?1-1e-6:1e-6)-d.c,b=g(jd>0?1e-6:1-1e-6)-d.c;
             ein=unit(a-dot(a,d.axis)*d.axis);
             eut=unit(b-dot(b,d.axis)*d.axis);
@@ -325,14 +323,14 @@ Coord cone_size(const Shell& s,const Face& v,int n,V3 origin) {
     for(auto& l:v.loops) {
         bool top=false;
         for(int id:l) {
-            auto& e=s.edges[std::abs(id)-1];
+            auto& e=s.edges[instr::abs(id)-1];
             for(V3 x:{s.points[size_t(e.a)],s.points[size_t(e.b)]})
-                if(std::abs(d.r+k*dot(d.axis,x-d.c))<=1e-9*d.r) top=true;
+                if(instr::abs(d.r+k*dot(d.axis,x-d.c))<=1e-9*d.r) top=true;
         }
         if(top) topterm(l);
     }
     for(auto& l:v.loops) for(int id:l) {
-        auto& f=s.edges[std::abs(id)-1].f;
+        auto& f=s.edges[instr::abs(id)-1].f;
         auto fit=[&](bool area) {
             return gl([&](double t) {
                 double dt=std::min({1e-4,t/3,(1-t)/3});
@@ -353,12 +351,12 @@ Coord cone_size(const Shell& s,const Face& v,int n,V3 origin) {
 }
 
 void intersecting(Shell& s,const Json& o) {
-    auto t=o.field("gereedschap"),w=o.field("werkstuk"),b=o.field("beweging"),op=o.field("bewerking");
-    if(!(t && w && b && (!op || op->s=="verschil") && is_kind(*t,"draai") &&
-         is_kind(*w,"omw") && is_kind(*b,"draaiingen") && (*b).size()==5))
+    auto t=o.field("tool"),w=o.field("workpiece"),b=o.field("motion"),op=o.field("operation");
+    if(!(t && w && b && (!op || op->s=="difference") && is_kind(*t,"rotate") &&
+         is_kind(*w,"revolved") && is_kind(*b,"rotations") && (*b).size()==5))
         refuse("coupled rotations: difference with a solid of revolution required");
     auto& j=(*t)[1];
-    if(!is_kind(j,"piramidestomp") || !is_kind(j[4],"trapezium"))
+    if(!is_kind(j,"pyramid_frustum") || !is_kind(j[4],"trapezoid"))
         refuse("coupled rotations: tool must be a convex truncated pyramid");
     V3 O=j[1].v3();
     auto rotate=[&](V3 p){return roll(p,unit((*t)[2][1].v3()),(*t)[3].num()*PI/180);};
@@ -375,7 +373,7 @@ void intersecting(Shell& s,const Json& o) {
     V3 U=cross(V,p->axis);
     g.O=O;
     g.Z=unit((*w)[2].v3());
-    if(norm(cross(g.Z,p->axis))<1e-8 || std::abs(dot(V,p->axis))>1e-10)
+    if(norm(cross(g.Z,p->axis))<1e-8 || instr::abs(dot(V,p->axis))>1e-10)
         refuse("coupled rotations: invalid direction of a truncation plane");
     g.Y=unit(cross(g.Z,p->axis));
     g.X=cross(g.Y,g.Z);
@@ -393,13 +391,13 @@ void intersecting(Shell& s,const Json& o) {
     }
     g.low=x[2];g.high=x[1];g.head=y[1];g.foot=y[0]/x[0];
     if(!(g.C>0 && g.H>0 && g.high>g.low && g.low>0 && g.head>0 && g.foot<0 && g.H+g.C*g.foot>0 &&
-         std::abs(x[0]-x[1])<1e-10 && std::abs(x[2]-x[3])<1e-10 && std::abs(y[3]-g.foot*x[3])<1e-10))
+         instr::abs(x[0]-x[1])<1e-10 && instr::abs(x[2]-x[3])<1e-10 && instr::abs(y[3]-g.foot*x[3])<1e-10))
         refuse("coupled rotations: revolved profile without parallel end faces");
     auto& q=j[4];
     double v=q[1].num(),u=q[2].num()/2,m=dmath::tan(q[3].num()*PI/180);
-    if(!(v>0 && u>v*std::abs(m))) refuse("coupled rotations: invalid trapezoidal section");
+    if(!(v>0 && u>v*instr::abs(m))) refuse("coupled rotations: invalid trapezoidal section");
     double a=(*b)[1].num()*PI/180,e=(*b)[2].num()*PI/180;
-    if(!(a<e && a<=0 && e>=0 && (e-a)*(std::abs(r.k)+std::abs(r.l))<2*PI))
+    if(!(a<e && a<=0 && e>=0 && (e-a)*(instr::abs(r.k)+instr::abs(r.l))<2*PI))
         refuse("coupled rotations: no single angle window");
     if(!(dmath::hypot(g.high,std::max(g.head,-g.foot*g.high))<j[5][1].num()))
         refuse("coupled rotations: far truncation can cut");

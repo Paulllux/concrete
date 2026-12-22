@@ -93,8 +93,8 @@ Result build(const Command& o) {
     const auto& r=o.sizes;
     Result m;
     try {
-        if (o.kind=="prisma") m=prism(r);
-        else if (o.kind=="verdik_y" || o.kind=="g2_y") m=along_y(r,o.kind=="g2_y");
+        if (o.kind=="prism") m=prism(r);
+        else if (o.kind=="thicken_y" || o.kind=="g2_y") m=along_y(r,o.kind=="g2_y");
         else throw Unsupported("unknown spline operation");
     } catch (const std::out_of_range&) {
         throw Unsupported("no sizes in spline command");

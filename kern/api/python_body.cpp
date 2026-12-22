@@ -3,25 +3,31 @@
 //
 //   _concrete.solid(method, arguments_json, *solids) -> solid | tuple of solids | json text
 //
-// Make:    blok [corner, sizes]; cilinder [base, axis, r, h]; kegel [base, axis, r0, r1, h]; bol [c, r];
+// Make:    block [corner, sizes]; cylinder [base, axis, r, h]; cone [base, axis, r0, r1, h]; sphere [c, r];
 //          torus [center, axis, R, r];
-//          omwenteling [[[r, z], ...], base, axis]; omwenteling_hoek [sketch, o, axis, degrees];
-//          extrusie [sketch, depth, draft]; loft [[sketch, ...], [sketch, ...]]; veelvlak [points, faces]
-//          (sketch = {"o", "u", "v", "knopen": [[x, y, r, large], ...]})
-// Combine: vereniging, verschil, doorsnede (first solid with the rest); an empty result is None (and None
+//          revolution [[[r, z], ...], base, axis]; revolution_angle [sketch, o, axis, degrees];
+//          extrude [[boundary, hole, ...], vector], revolve [[boundary, hole, ...], o, axis, degrees]: planar profiles of any
+//          curves, a boundary = [{"g": degree, "k": knots, "p": poles, "w": weights}, ...];
+//          extrude_between [boundaries, direction, from, until, (taper)] with the target solid, revolve_between [boundaries, o, axis,
+//          from, until]: a limit is an amount, "past" (the target), or the surface of a face {"kind" (its name), "o", "axis",
+//          "radius", "major_radius", "half_angle"}, with "through": true to where the sweep leaves the body behind it (concrete::Limit);
+//          extrusion [sketch, depth, draft]; loft [[sketch, ...], [sketch, ...]]; polyhedron [points, faces]
+//          (sketch = {"o", "u", "v", "nodes": [[x, y, r, large], ...]})
+// Combine: union, difference, intersection (first solid with the rest); an empty result is None (and None
 //          may go back in as the empty solid)
-// Place:   verschoven [d]; gedraaid [point, axis, degrees]; gespiegeld [point, normal];
-//          geschaald [factor, center]
-// Edges:   afgerond, afgeschuind [[point, ...], size] (per point the closest edge)
-// Build:   bouwer {punten, ribben, vlakken} (face by face, concrete::Builder), bouwer_controle (list of problems)
-// Cut:     snijd_met_vlak [point, normal] -> (front, behind), an empty side is None
-// Queries: massa, massa_kwadratuur (centroid from the quadrature), grenzen, delen (tuple), net (polyhedron),
-//          weergave [chord], aantallen, schrijf_step [path], route
+// Place:   shifted [d]; rotated [point, axis, degrees]; mirrored [point, normal];
+//          scaled [factor, center]
+// Edges:   filleted, chamfered [[point, ...], size] (per point the closest edge);
+//          chamfer [[{"edge": point, "distance", "second" | "degrees", "face": point}, ...]] (concrete::Chamfer)
+// Build:   builder {points, edges, faces} (face by face, concrete::Builder), builder_check (list of problems)
+// Cut:     cut_with_plane [point, normal] -> (front, behind), an empty side is None
+// Queries: mass, mass_quadrature (centroid from the quadrature), bounds, parts (tuple), net (polyhedron),
+//          display [chord], counts, write_step [path], route
 #define PY_SSIZE_T_CLEAN
 #include <Python.h>
 
 #include "concrete.h"
-#include "../src/core/recipe_json.h"
+#include "json_arguments.h"
 
 #include <charconv>
 #include <cmath>
@@ -33,115 +39,70 @@ namespace concrete_python {
 using concrete::Solid;
 using concrete::P;
 using concrete::Sketch;
-using W=wkern::parameters::W;
+using namespace concrete::arguments;
 
 namespace {
 PyObject* error_kind=nullptr;
 const char* CAPSULE="concrete.Solid";
 
-std::string number(double x) {
-    if (!std::isfinite(x)) return "null";
-    char b[40];
-    auto r=std::to_chars(b,b+sizeof b,x);
-    return std::string(b,r.ptr);
-}
-std::string point(P p) { return "["+number(p.x)+","+number(p.y)+","+number(p.z)+"]"; }
-
-double num(const W& w) {
-    if (w.kind!='#') throw concrete::Error("solid: number expected");
-    return std::stod(w.s);
-}
-P pnt(const W& w) {
-    if (w.kind!='[' || w.a.size()!=3) throw concrete::Error("solid: point [x, y, z] expected");
-    return {num(w.a[0]),num(w.a[1]),num(w.a[2])};
-}
-const W& arg(const W& a,std::size_t i,const std::string& m) {
-    if (a.kind!='[' || i>=a.a.size()) throw concrete::Error(m+": too few arguments");
-    return a.a[i];
-}
-const W& field(const W& w,const char* k) {
-    const W* v=w.field(k);
-    if (!v) throw concrete::Error(std::string("sketch: field ")+k+" ontbreekt");
-    return *v;
-}
-Sketch sketch(const W& w) {
-    Sketch s;
-    s.o=pnt(field(w,"o"));
-    s.u=pnt(field(w,"u"));
-    s.v=pnt(field(w,"v"));
-    for (auto& k:field(w,"knopen").a) {
-        if (k.a.size()<2) throw concrete::Error("sketch: node [x, y, r, large] expected");
-        Sketch::Node q;
-        q.x=num(k.a[0]);
-        q.y=num(k.a[1]);
-        if (k.a.size()>2) q.r=num(k.a[2]);
-        if (k.a.size()>3) q.large=k.a[3].kind=='l' && k.a[3].s=="true";
-        s.nodes.push_back(q);
-    }
-    return s;
-}
 std::vector<Sketch> sketches(const W& w) {
     std::vector<Sketch> v;
     for (auto& x:w.a) v.push_back(sketch(x));
     return v;
 }
 
-// Face-by-face builder: {"punten": [p, ...], "ribben": [{"van", "naar", "soort", ...}, ...], "vlakken":
-// [{"soort", ..., "zin", "lussen": [[edge, ...], ...]}, ...]} (fields as in concrete::SurfaceShape and
+// Face-by-face builder: {"points": [p, ...], "edges": [{"from", "to", "kind", ...}, ...], "faces":
+// [{"kind", ..., "sense", "loops": [[edge, ...], ...]}, ...]} (fields as in concrete::SurfaceShape and
 // concrete::EdgeShape; edges from 1, negative = against the edge).
-std::vector<double> numbers(const W* w) {
-    std::vector<double> r;
-    if (w) for (auto& x:w->a) r.push_back(num(x));
-    return r;
-}
+std::vector<double> numbers_or_none(const W* w) { return w?numbers(*w):std::vector<double>{}; }
 double number_or(const W& w,const char* k,double d) { const W* v=w.field(k); return v?num(*v):d; }
 P point_or(const W& w,const char* k,P d) { const W* v=w.field(k); return v?pnt(*v):d; }
 concrete::Builder builder(const W& a) {
     concrete::Builder b;
-    const W* pt=a.field("punten");
-    const W* rb=a.field("ribben");
-    const W* vl=a.field("vlakken");
-    if (!pt || !rb || !vl) throw concrete::Error("builder: punten, ribben and vlakken expected");
+    const W* pt=a.field("points");
+    const W* rb=a.field("edges");
+    const W* vl=a.field("faces");
+    if (!pt || !rb || !vl) throw concrete::Error("builder: points, edges and faces expected");
     for (auto& p:pt->a) b.vertex(pnt(p));
     for (auto& r:rb->a) {
         concrete::EdgeShape v;
-        const std::string s=field(r,"soort").s;
-        if (s=="lijn") v.kind=concrete::EdgeShape::line;
-        else if (s=="cirkel") v.kind=concrete::EdgeShape::circle;
-        else if (s=="ellips") v.kind=concrete::EdgeShape::ellipse;
+        const std::string s=field(r,"kind").s;
+        if (s=="line") v.kind=concrete::EdgeShape::line;
+        else if (s=="circle") v.kind=concrete::EdgeShape::circle;
+        else if (s=="ellipse") v.kind=concrete::EdgeShape::ellipse;
         else if (s=="spline") v.kind=concrete::EdgeShape::spline;
         else throw concrete::Error("builder: unknown edge "+s);
-        v.o=point_or(r,"o",v.o); v.axis=point_or(r,"as",v.axis); v.x=point_or(r,"x",v.x);
-        v.radius=number_or(r,"straal",0); v.small_radius=number_or(r,"kleine_straal",0);
-        v.degree=int(number_or(r,"graad",0));
-        v.knots=numbers(r.field("knopen"));
-        if (const W* q=r.field("polen")) for (auto& p:q->a) v.poles.push_back(pnt(p));
-        v.weights=numbers(r.field("gewichten"));
-        b.edge(int(num(field(r,"van"))),int(num(field(r,"naar"))),v);
+        v.o=point_or(r,"o",v.o); v.axis=point_or(r,"axis",v.axis); v.x=point_or(r,"x",v.x);
+        v.radius=number_or(r,"radius",0); v.minor_radius=number_or(r,"minor_radius",0);
+        v.degree=int(number_or(r,"degree",0));
+        v.knots=numbers_or_none(r.field("knots"));
+        if (const W* q=r.field("poles")) for (auto& p:q->a) v.poles.push_back(pnt(p));
+        v.weights=numbers_or_none(r.field("weights"));
+        b.edge(int(num(field(r,"from"))),int(num(field(r,"to"))),v);
     }
     for (auto& f:vl->a) {
         concrete::SurfaceShape d;
-        const std::string s=field(f,"soort").s;
-        if (s=="vlak") d.kind=concrete::FaceKind::plane;
-        else if (s=="cilinder") d.kind=concrete::FaceKind::cylinder;
-        else if (s=="kegel") d.kind=concrete::FaceKind::cone;
-        else if (s=="bol") d.kind=concrete::FaceKind::sphere;
+        const std::string s=field(f,"kind").s;
+        if (s=="plane") d.kind=concrete::FaceKind::plane;
+        else if (s=="cylinder") d.kind=concrete::FaceKind::cylinder;
+        else if (s=="cone") d.kind=concrete::FaceKind::cone;
+        else if (s=="sphere") d.kind=concrete::FaceKind::sphere;
         else if (s=="torus") d.kind=concrete::FaceKind::torus;
         else if (s=="bspline") d.kind=concrete::FaceKind::bspline;
         else throw concrete::Error("builder: unknown surface "+s);
-        d.o=point_or(f,"o",d.o); d.axis=point_or(f,"as",d.axis); d.x=point_or(f,"x",d.x);
-        d.radius=number_or(f,"straal",0); d.large_radius=number_or(f,"grote_straal",0);
-        d.half_angle=number_or(f,"halve_hoek",0);
-        d.degree_u=int(number_or(f,"graad_u",0)); d.degree_v=int(number_or(f,"graad_v",0));
-        d.knots_u=numbers(f.field("knopen_u")); d.knots_v=numbers(f.field("knopen_v"));
-        if (const W* q=f.field("polen")) for (auto& row:q->a) {
+        d.o=point_or(f,"o",d.o); d.axis=point_or(f,"axis",d.axis); d.x=point_or(f,"x",d.x);
+        d.radius=number_or(f,"radius",0); d.major_radius=number_or(f,"major_radius",0);
+        d.half_angle=number_or(f,"half_angle",0);
+        d.degree_u=int(number_or(f,"degree_u",0)); d.degree_v=int(number_or(f,"degree_v",0));
+        d.knots_u=numbers_or_none(f.field("knots_u")); d.knots_v=numbers_or_none(f.field("knots_v"));
+        if (const W* q=f.field("poles")) for (auto& row:q->a) {
             auto& r=d.poles.emplace_back();
             for (auto& p:row.a) r.push_back(pnt(p));
         }
-        if (const W* q=f.field("gewichten")) for (auto& row:q->a) d.weights.push_back(numbers(&row));
-        const W* z=f.field("zin");
+        if (const W* q=f.field("weights")) for (auto& row:q->a) d.weights.push_back(numbers(row));
+        const W* z=f.field("sense");
         const int i=b.face(d,!z || (z->kind=='l' && z->s=="true"));
-        for (auto& l:field(f,"lussen").a) {
+        for (auto& l:field(f,"loops").a) {
             std::vector<int> loop;
             for (auto& x:l.a) loop.push_back(int(num(x)));
             b.loop(i,loop);
@@ -156,6 +117,11 @@ PyObject* capsule(Solid l) {
     if (l.empty()) Py_RETURN_NONE;
     return PyCapsule_New(new Solid(std::move(l)),CAPSULE,away);
 }
+PyObject* capsules(const std::vector<Solid>& s) {
+    PyObject* t=PyTuple_New(Py_ssize_t(s.size()));
+    for (std::size_t i=0;i<s.size();++i) PyTuple_SetItem(t,Py_ssize_t(i),capsule(s[i]));
+    return t;
+}
 PyObject* json(const std::string& u) { return PyUnicode_FromStringAndSize(u.data(),Py_ssize_t(u.size())); }
 
 PyObject* execute(const std::string& m,const W& a,const std::vector<const Solid*>& l) {
@@ -164,25 +130,34 @@ PyObject* execute(const std::string& m,const W& a,const std::vector<const Solid*
         return *l[0];
     };
     // ---- make
-    if (m=="blok") return capsule(Solid::block(pnt(arg(a,0,m)),pnt(arg(a,1,m))));
-    if (m=="cilinder") return capsule(Solid::cylinder(pnt(arg(a,0,m)),pnt(arg(a,1,m)),num(arg(a,2,m)),num(arg(a,3,m))));
-    if (m=="kegel")
+    if (m=="block") return capsule(Solid::block(pnt(arg(a,0,m)),pnt(arg(a,1,m))));
+    if (m=="cylinder") return capsule(Solid::cylinder(pnt(arg(a,0,m)),pnt(arg(a,1,m)),num(arg(a,2,m)),num(arg(a,3,m))));
+    if (m=="cone")
         return capsule(Solid::cone(pnt(arg(a,0,m)),pnt(arg(a,1,m)),num(arg(a,2,m)),num(arg(a,3,m)),num(arg(a,4,m))));
-    if (m=="bol") return capsule(Solid::sphere(pnt(arg(a,0,m)),num(arg(a,1,m))));
+    if (m=="sphere") return capsule(Solid::sphere(pnt(arg(a,0,m)),num(arg(a,1,m))));
     if (m=="torus")
         return capsule(Solid::torus(pnt(arg(a,0,m)),pnt(arg(a,1,m)),num(arg(a,2,m)),num(arg(a,3,m))));
-    if (m=="omwenteling") {
+    if (m=="revolution") {
         std::vector<std::array<double,2>> pr;
         for (auto& q:arg(a,0,m).a) pr.push_back({num(q.a.at(0)),num(q.a.at(1))});
         return capsule(Solid::revolution(pr,pnt(arg(a,1,m)),pnt(arg(a,2,m))));
     }
-    if (m=="omwenteling_hoek")
+    if (m=="revolution_angle")
         return capsule(concrete::revolution(sketch(arg(a,0,m)),pnt(arg(a,1,m)),pnt(arg(a,2,m)),num(arg(a,3,m))));
-    if (m=="extrusie") return capsule(Solid::extrusion(sketch(arg(a,0,m)),num(arg(a,1,m)),num(arg(a,2,m))));
+    if (m=="extrude") return capsule(concrete::extrusion(paths(arg(a,0,m)),pnt(arg(a,1,m))));
+    if (m=="revolve")
+        return capsule(concrete::revolution(paths(arg(a,0,m)),pnt(arg(a,1,m)),pnt(arg(a,2,m)),num(arg(a,3,m))));
+    if (m=="sweep") return capsule(concrete::sweep(paths(arg(a,0,m)),paths(arg(a,1,m)).at(0)));
+    if (m=="extrude_between")
+        return capsule(concrete::extrusion(paths(arg(a,0,m)),pnt(arg(a,1,m)),limit(arg(a,2,m)),limit(arg(a,3,m)),one(),
+                                         a.a.size()>4?num(a.a[4]):0));
+    if (m=="revolve_between")
+        return capsule(concrete::revolution(paths(arg(a,0,m)),pnt(arg(a,1,m)),pnt(arg(a,2,m)),limit(arg(a,3,m)),limit(arg(a,4,m))));
+    if (m=="extrusion") return capsule(Solid::extrusion(sketch(arg(a,0,m)),num(arg(a,1,m)),num(arg(a,2,m))));
     if (m=="loft") return capsule(concrete::loft(sketches(arg(a,0,m)),sketches(arg(a,1,m))));
-    if (m=="loft_paden") {
+    if (m=="loft_paths") {
         // [[[x, y, z], ...] per section (closed polygon)], same for the inner ones
-        auto paths=[&](const W& w) {
+        auto polygons=[&](const W& w) {
             std::vector<concrete::Path> v;
             for (auto& d:w.a) {
                 std::vector<P> q;
@@ -191,9 +166,9 @@ PyObject* execute(const std::string& m,const W& a,const std::vector<const Solid*
             }
             return v;
         };
-        return capsule(concrete::loft(paths(arg(a,0,m)),paths(arg(a,1,m))));
+        return capsule(concrete::loft(polygons(arg(a,0,m)),polygons(arg(a,1,m))));
     }
-    if (m=="veelvlak") {
+    if (m=="polyhedron") {
         concrete::Polyhedron v;
         for (auto& q:arg(a,0,m).a) v.points.push_back(pnt(q));
         for (auto& f:arg(a,1,m).a) {
@@ -203,9 +178,9 @@ PyObject* execute(const std::string& m,const W& a,const std::vector<const Solid*
         }
         return capsule(concrete::from_polyhedron(v));
     }
-    if (m=="bouwer") return capsule(builder(a).done());
-    if (m=="bouwer_controle") {
-        const auto f=builder(a).validation();
+    if (m=="builder") return capsule(builder(a).build());
+    if (m=="builder_check") {
+        const auto f=builder(a).problems();
         std::string u="[";
         for (std::size_t i=0;i<f.size();++i) {
             std::string t;
@@ -215,29 +190,48 @@ PyObject* execute(const std::string& m,const W& a,const std::vector<const Solid*
         return json(u+"]");
     }
     // ---- combine
-    if (m=="vereniging" || m=="verschil" || m=="doorsnede") {
+    if (m=="union" || m=="difference" || m=="intersection") {
         if (l.size()<2) throw concrete::Error(m+": two or more solids expected");
         std::vector<Solid> b;
         for (std::size_t i=1;i<l.size();++i) b.push_back(*l[i]);
-        if (m=="vereniging") return capsule(concrete::fuse(*l[0],b));
-        if (m=="verschil") return capsule(concrete::difference(*l[0],b));
-        return capsule(concrete::section(*l[0],b));
+        if (m=="union") return capsule(concrete::fuse(*l[0],b));
+        if (m=="difference") return capsule(concrete::difference(*l[0],b));
+        return capsule(concrete::intersection(*l[0],b));
     }
     // ---- place
-    if (m=="verschoven") return capsule(one().shifted(pnt(arg(a,0,m))));
-    if (m=="gedraaid") return capsule(one().rotated(pnt(arg(a,0,m)),pnt(arg(a,1,m)),num(arg(a,2,m))));
-    if (m=="gespiegeld") return capsule(concrete::mirrored(one(),pnt(arg(a,0,m)),pnt(arg(a,1,m))));
-    if (m=="geschaald") return capsule(concrete::scaled(one(),num(arg(a,0,m)),pnt(arg(a,1,m))));
+    if (m=="translated") return capsule(one().translated(pnt(arg(a,0,m))));
+    if (m=="rotated") return capsule(one().rotated(pnt(arg(a,0,m)),pnt(arg(a,1,m)),num(arg(a,2,m))));
+    if (m=="mirrored") return capsule(concrete::mirrored(one(),pnt(arg(a,0,m)),pnt(arg(a,1,m))));
+    if (m=="scaled") return capsule(concrete::scaled(one(),num(arg(a,0,m)),pnt(arg(a,1,m))));
     // ---- edge operations: [[point at an edge, ...], size] (the closest edge per point)
-    if (m=="afgerond" || m=="afgeschuind") {
+    if (m=="filleted" || m=="chamfered") {
         std::vector<int> r;
         for (auto& q:arg(a,0,m).a) r.push_back(one().edge_at(pnt(q)));
         const double d=num(arg(a,1,m));
-        return capsule(m=="afgerond"?one().filleted(r,d):one().chamfered(r,d));
+        return capsule(m=="filleted"?one().filleted(r,d):one().chamfered(r,d));
+    }
+    if (m=="chamfer") {
+        std::vector<concrete::Chamfer> c;
+        for (auto& w:arg(a,0,m).a) {
+            concrete::Chamfer x;
+            x.edge=one().edge_at(pnt(field(w,"edge")));
+            x.distance=num(field(w,"distance"));
+            x.second=number_or(w,"second",0);
+            x.degrees=number_or(w,"degrees",0);
+            if (const W* f=w.field("face")) x.face=one().face_at(pnt(*f));
+            c.push_back(x);
+        }
+        return capsule(one().chamfered(c));
+    }
+    if (m=="draft") { // [{face point, degrees, point, normal}, ...], pull
+        std::vector<concrete::Draft> d;
+        for (auto& w:arg(a,0,m).a)
+            d.push_back({one().face_at(pnt(field(w,"face"))),num(field(w,"degrees")),pnt(field(w,"point")),pnt(field(w,"normal"))});
+        return capsule(one().drafted(d,pnt(arg(a,1,m))));
     }
     // ---- cut with a plane: [point, normal] -> (front, behind), an empty side is None
-    if (m=="snijd_met_vlak") {
-        const auto d=concrete::cut_with_face(one(),pnt(arg(a,0,m)),pnt(arg(a,1,m)));
+    if (m=="cut_with_plane") {
+        const auto d=concrete::cut_with_plane(one(),pnt(arg(a,0,m)),pnt(arg(a,1,m)));
         PyObject* t=PyTuple_New(2);
         Py_ssize_t i=0;
         for (const Solid* x:{&d.first,&d.second}) {
@@ -247,38 +241,56 @@ PyObject* execute(const std::string& m,const W& a,const std::vector<const Solid*
         return t;
     }
     // ---- queries
-    if (m=="massa") {
+    if (m=="mass") {
         const auto x=one().mass();
-        return json("{\"volume\":"+number(x.volume)+",\"oppervlakte\":"+number(x.total_area)+",\"zwaartepunt\":"+
-                    point(x.centroid)+",\"volume_fout\":"+number(x.volume_error)+",\"oppervlakte_fout\":"+
+        return json("{\"volume\":"+number(x.volume)+",\"area\":"+number(x.area)+",\"centroid\":"+
+                    point(x.centroid)+",\"volume_error\":"+number(x.volume_error)+",\"area_error\":"+
                     number(x.area_error)+",\"exact\":"+(x.exact?"true":"false")+"}");
     }
-    if (m=="massa_kwadratuur") {
+    if (m=="mass_quadrature") {
         const auto x=concrete::mass_quadrature(one());
-        return json("{\"volume\":"+number(x.volume)+",\"oppervlakte\":"+number(x.total_area)+",\"zwaartepunt\":"+
-                    point(x.centroid)+",\"volume_fout\":"+number(x.volume_error)+",\"oppervlakte_fout\":"+
+        return json("{\"volume\":"+number(x.volume)+",\"area\":"+number(x.area)+",\"centroid\":"+
+                    point(x.centroid)+",\"volume_error\":"+number(x.volume_error)+",\"area_error\":"+
                     number(x.area_error)+"}");
     }
-    if (m=="grenzen") {
+    if (m=="bounds") {
         const auto d=concrete::bounds(one());
         return json("["+point(d.low)+","+point(d.high)+"]");
     }
-    if (m=="leeg") return json(one().empty()?"true":"false");
+    if (m=="empty") return json(one().empty()?"true":"false");
     if (m=="route") return json("\""+one().route()+"\"");
-    if (m=="aantallen")
-        return json("{\"vlakken\":"+std::to_string(one().num_faces())+",\"ribben\":"+
-                    std::to_string(one().num_edges())+"}");
-    if (m=="delen") {
-        const auto d=concrete::parts(one());
-        PyObject* t=PyTuple_New(Py_ssize_t(d.size()));
-        for (std::size_t i=0;i<d.size();++i) PyTuple_SetItem(t,Py_ssize_t(i),capsule(d[i]));
+    if (m=="counts")
+        return json("{\"faces\":"+std::to_string(one().face_count())+",\"edges\":"+
+                    std::to_string(one().edge_count())+"}");
+    if (m=="parts") {
+        return capsules(concrete::parts(one()));
+    }
+    if (m=="enclosed") return capsules(concrete::enclosed(surfaces(arg(a,0,m))));
+    if (m=="joined") { // [per piece in which solids it lies, the pieces wanted], the pieces, then the solids
+        const auto c=pieces(arg(a,0,m),l);
+        std::vector<Solid> s;
+        for (std::size_t i=c.size();i<l.size();++i) s.push_back(*l[i]);
+        std::vector<int> chosen;
+        for (auto& i:arg(a,1,m).a) chosen.push_back(int(num(i)));
+        return capsule(concrete::joined(s,c,chosen));
+    }
+    if (m=="cells") { // per piece the solid and in which of the solids given it lies
+        std::vector<Solid> s;
+        for (auto* x:l) s.push_back(*x);
+        const auto c=concrete::cells(s);
+        PyObject* t=PyTuple_New(Py_ssize_t(c.size()));
+        for (std::size_t i=0;i<c.size();++i) {
+            PyObject* in=PyTuple_New(Py_ssize_t(s.size()));
+            for (std::size_t j=0;j<s.size();++j) PyTuple_SetItem(in,Py_ssize_t(j),PyBool_FromLong(c[i].inside[j]));
+            PyTuple_SetItem(t,Py_ssize_t(i),Py_BuildValue("(NN)",capsule(c[i].solid),in));
+        }
         return t;
     }
-    if (m=="net") {
+    if (m=="mesh") {
         const auto v=concrete::polyhedron(one());
-        std::string u="{\"punten\":[";
+        std::string u="{\"points\":[";
         for (std::size_t i=0;i<v.points.size();++i) u+=(i?",":"")+point(v.points[i]);
-        u+="],\"vlakken\":[";
+        u+="],\"faces\":[";
         for (std::size_t i=0;i<v.faces.size();++i) {
             u+=i?",[":"[";
             for (std::size_t j=0;j<v.faces[i].size();++j) u+=(j?",":"")+std::to_string(v.faces[i][j]);
@@ -286,32 +298,32 @@ PyObject* execute(const std::string& m,const W& a,const std::vector<const Solid*
         }
         return json(u+"]}");
     }
-    if (m=="weergave") {
+    if (m=="display") {
         const auto w=one().display(a.a.empty()?0.5:num(a.a[0]));
-        std::string u="{\"punten\":[";
+        std::string u="{\"points\":[";
         for (std::size_t i=0;i<w.points.size();++i) u+=(i?",":"")+number(w.points[i]);
-        u+="],\"driehoeken\":[";
+        u+="],\"triangles\":[";
         for (std::size_t i=0;i<w.triangles.size();++i) u+=(i?",":"")+std::to_string(w.triangles[i]);
-        u+="],\"vlakken\":[";
+        u+="],\"faces\":[";
         for (std::size_t i=0;i<w.faces.size();++i) {
             const auto& f=w.faces[i];
-            u+=std::string(i?",":"")+"{\"id\":"+std::to_string(f.id)+",\"soort\":\""+concrete::name(f.kind)+
-               "\",\"eerste\":"+std::to_string(f.first)+",\"aantal\":"+std::to_string(f.count)+",\"binnen\":"+
+            u+=std::string(i?",":"")+"{\"id\":"+std::to_string(f.id)+",\"kind\":\""+concrete::name(f.kind)+
+               "\",\"first\":"+std::to_string(f.first)+",\"count\":"+std::to_string(f.count)+",\"inside\":"+
                point(f.inner)+"}";
         }
-        u+="],\"ribben\":[";
+        u+="],\"edges\":[";
         for (std::size_t i=0;i<w.edges.size();++i) {
             const auto& r=w.edges[i];
             u+=std::string(i?",":"")+"{\"id\":"+std::to_string(r.id)+",\"a\":"+std::to_string(r.face_a)+",\"b\":"+
-               std::to_string(r.face_b)+",\"punten\":[";
+               std::to_string(r.face_b)+",\"points\":[";
             for (std::size_t j=0;j<r.points.size();++j) u+=(j?",":"")+number(r.points[j]);
             u+="]}";
         }
         return json(u+"]}");
     }
-    if (m=="schrijf_step") {
+    if (m=="write_step") {
         const W& p=arg(a,0,m);
-        if (p.kind!='"') throw concrete::Error("schrijf_step: path as text expected");
+        if (p.kind!='"') throw concrete::Error("write_step: path as text expected");
         one().write_step(p.s);
         return json("null");
     }

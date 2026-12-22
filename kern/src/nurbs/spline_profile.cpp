@@ -8,7 +8,7 @@ namespace {
 
 // Quartic corner replacement, the profile runs clockwise in xz (normal +y).
 Result angle_edge(const Recipe& r,const std::vector<V>& p) {
-    const auto& block=r.at("blok");
+    const auto& block=r.at("block");
     require(r.size()==2 && block.size()==3 && p.size()==5,"G2 edge expects block and quartic");
     const double x=block[0],y=block[1],z=block[2];
     require(y>0 && 0<p[0].x && p[0].x<p[1].x && p[1].x<x &&
@@ -43,7 +43,7 @@ Result angle_edge(const Recipe& r,const std::vector<V>& p) {
 
 Result gutter(const Recipe& r,const std::vector<V>& p) {
     const auto& ys=r.at("y");
-    const auto& d=r.at("naar_binnen");
+    const auto& d=r.at("inward");
     require(r.size()==3 && p.size()==3 && ys.size()==2 && d.size()==1,"incomplete gutter profile");
     const double b=p[2].x,a=p[2].z,h=ys[1]-ys[0],s=d[0];
     require(b>0 && a>0 && h>0 && s>0 && p[0].x==-b && p[0].z==a && p[1].x==0 && p[1].z==-a,

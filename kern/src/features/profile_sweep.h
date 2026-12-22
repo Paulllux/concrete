@@ -12,7 +12,7 @@ struct Loop10 {
 
 struct Recipe {
     std::vector<Loop10> profile, end_profile;
-    std::string kind, angle, ending = "vlak", orientation = "loodrecht";
+    std::string kind, angle, ending = "flat", orientation = "perpendicular";
     // Nodes in path order, or a point on the axis and the axis direction.
     std::vector<feat::P> path;
     feat::R degrees, pitch, windings;

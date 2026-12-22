@@ -9,7 +9,7 @@ using namespace feat;
 using parameters::W;
 
 void require(bool ok,const std::string& what) {
-    if (!ok) throw Unsupported("plaatwerk: "+what);
+    if (!ok) throw Unsupported("sheet_metal: "+what);
 }
 
 // A decimal number from the recipe, exact as a fraction.
@@ -49,7 +49,7 @@ P point(const W& w) {
     if (w.kind=='[') return vector3(w);
     require(w.kind=='{',"point expected");
     P p=vector3(field(w,"p"));
-    if (auto* l=w.field("langs"))
+    if (auto* l=w.field("along"))
         for (auto& step:list(*l)) {
             auto& s=list(step,2);
             p=p+direction(s[1])*number(s[0]);
@@ -212,7 +212,7 @@ Sketch sketch(const W& w) {
     for (auto& k:list(w)) {
         auto& a=list(k);
         if (!a.empty() && a[0].kind=='"') {
-            require(a[0].s=="naad" && a.size()==3,"unknown node");
+            require(a[0].s=="seam" && a.size()==3,"unknown node");
             s.push_back({number(a[1]),number(a[2]),0,true});
         } else {
             require(a.size()==2 || a.size()==3,"node with two or three numbers expected");
@@ -225,18 +225,18 @@ Sketch sketch(const W& w) {
 
 Model build(const W& command) {
     require(command.kind=='{',"command expected");
-    const R t=number(field(command,"dikte"));
+    const R t=number(field(command,"thickness"));
     require(t>0,"thickness must be positive");
     Builder b;
-    for (auto& piece:list(field(command,"stukken"))) {
+    for (auto& piece:list(field(command,"pieces"))) {
         require(piece.kind=='{',"piece expected");
         const P o=point(field(piece,"o")),u=direction(field(piece,"u")),v=direction(field(piece,"v"));
         require(std::abs(ben(dot(u,v)))<1e-12,"u and v are not perpendicular");
-        const R depth=piece.field("diepte")?number(*piece.field("diepte")):t;
-        if (auto* z=piece.field("zet")) {
-            require(!piece.field("schets") && !piece.field("gaten"),"bend with sketch");
-            const R r=number(field(*z,"straal")),outer=r+t;
-            auto& e=list(field(*z,"eind"),2);
+        const R depth=piece.field("depth")?number(*piece.field("depth")):t;
+        if (auto* z=piece.field("bend")) {
+            require(!piece.field("sketch") && !piece.field("holes"),"bend with sketch");
+            const R r=number(field(*z,"radius")),outer=r+t;
+            auto& e=list(field(*z,"end"),2);
             const R a=number(e[0]),c=number(e[1]),l=root(a*a+c*c);
             require(r>0 && c>0,"invalid bend");
             b.extrusion(o,u,v,depth,{{r,0,0,true},{outer,0,outer},
@@ -244,13 +244,13 @@ Model build(const W& command) {
             continue;
         }
         std::vector<Opening> holes;
-        if (auto* g=piece.field("gaten"))
+        if (auto* g=piece.field("holes"))
             for (auto& w:list(*g)) {
                 auto& a=list(w);
                 require(a.size()==3 || a.size()==4,"hole with three or four numbers expected");
                 holes.push_back({number(a[0]),number(a[1]),number(a[2]),a.size()==4?number(a[3]):R(0)});
             }
-        b.extrusion(o,u,v,depth,sketch(field(piece,"schets")),holes);
+        b.extrusion(o,u,v,depth,sketch(field(piece,"sketch")),holes);
     }
     b.check_seams();
     return std::move(b.m);

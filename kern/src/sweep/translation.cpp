@@ -5,6 +5,7 @@
 #include "sweep/swept_exact_region.h"
 #include "exact/orientation.h"
 #include "core/libm.h"
+#include "core/instr.h"
 
 namespace wkern::body_sweep {
 namespace {
@@ -44,8 +45,8 @@ void block(Shell& s,const Box& b,const Holes& holes) {
 
 Curve arc(V3 c,V3 x,V3 y,double a,double b) {
     return [=](double t){
-        double u=a+t*(b-a);
-        return c+dmath::cos(u)*x+dmath::sin(u)*y;
+        const auto h=dmath::sincos(a+t*(b-a));
+        return c+h.c*x+h.s*y;
     };
 }
 
@@ -62,7 +63,7 @@ void through(Shell& s,const Recipe& r,const Tool& g,V3 x,V3 y,double lo,double h
     for (V3 e:{x,y,-1*x,-1*y}) range=std::max(range,g.support(e));
     const Json& w=*r.workpiece;
     std::vector<V2> p;
-    if (is_kind(w,"doos")) {
+    if (is_kind(w,"cuboid")) {
         for (auto v:read_box(w).angles()) {
             p.push_back(face_point(v));
             range=std::max(range,norm(v));
@@ -92,7 +93,7 @@ void through(Shell& s,const Recipe& r,const Tool& g,V3 x,V3 y,double lo,double h
             double angle=dmath::atan2(dot(z-c,v),dot(z-c,u));
             if (part.ccw && angle<=0) angle+=2*PI;
             if (!part.ccw && angle>=0) angle-=2*PI;
-            int m=int(std::ceil(std::abs(angle)/PI));
+            int m=int(std::ceil(instr::abs(angle)/PI));
             for (int i=0;i<m;++i)
                 wall(arc(c,u,v,angle*i/m,angle*(i+1)/m),cylinder(c,n,norm(u)));
         }
@@ -120,7 +121,7 @@ void through(Shell& s,const Recipe& r,const Tool& g,V3 x,V3 y,double lo,double h
 }
 
 // Rotate the normal around the edge along the short great-circle arc.
-V3 roll(V3 a,V3 b,double t) {
+V3 slerp(V3 a,V3 b,double t) {
     const double angle=dmath::atan2(norm(cross(a,b)),dot(a,b));
     if (angle<1e-12) return a;
     if (PI-angle<1e-10) refuse("fillet around a sharp fold");
@@ -136,7 +137,7 @@ Points corners(std::vector<SupportFace>& w,double tol) {
     for (auto& f:w) {
         V3 m{},x,y;
         f.loop.clear();
-        for (size_t i=0;i<h.size();++i) if (std::abs(dot(h[i],f.n)-f.d)<tol) {
+        for (size_t i=0;i<h.size();++i) if (instr::abs(dot(h[i],f.n)-f.d)<tol) {
             m=m+h[i]; f.loop.push_back(int(i));
         }
         if (f.loop.size()<3) {f.loop.clear(); continue;}
@@ -157,7 +158,7 @@ void rounding(Shell& s,const Points& h,double r,const std::vector<Points>& norma
         V3 a=entry.second;
         if (i>=j) continue;
         V3 b=edge.at({j,i}),p=h[i],q=h[j];
-        s.piece([=](double u,double v){return (1-u)*p+u*q+r*roll(a,b,v);},cylinder(p,q-p,r),true);
+        s.piece([=](double u,double v){return (1-u)*p+u*q+r*slerp(a,b,v);},cylinder(p,q-p,r),true);
     }
     for (size_t i=0;i<h.size();++i) {
         auto n=normal[i];
@@ -171,7 +172,7 @@ void rounding(Shell& s,const Points& h,double r,const std::vector<Points>& norma
         });
         for (size_t j=1;j+1<n.size();++j) {
             V3 a=n[0],b=n[j],c=n[j+1];
-            s.piece([=](double u,double v){return p+r*roll(roll(a,b,u),c,v);},sphere(p,r));
+            s.piece([=](double u,double v){return p+r*slerp(slerp(a,b,u),c,v);},sphere(p,r));
         }
     }
 }
@@ -244,7 +245,7 @@ void polyhedron(Shell& s,const Json& j,V3 d,double r,const Box* b) {
     std::vector<SupportFace> v;
     std::vector<int> turn;
     Points p;
-    if (is_kind(j,"doos")) {
+    if (is_kind(j,"cuboid")) {
         const Box k=read_box(j);
         v=box_sides(k);
         p=k.angles();
@@ -265,7 +266,7 @@ void polyhedron(Shell& s,const Json& j,V3 d,double r,const Box* b) {
         if (r>0) refuse("intersecting a filleted polyhedron with a box");
         for (auto f:box_sides(*b)) {
             for (auto& g:w)
-                if (norm(g.n-f.n)<1e-10 && std::abs(g.d-f.d)<tol)
+                if (norm(g.n-f.n)<1e-10 && instr::abs(g.d-f.d)<tol)
                     refuse("coinciding supporting plane of sweep and workpiece");
             w.push_back(f);
         }
@@ -302,7 +303,7 @@ void polyhedron(Shell& s,const Json& j,V3 d,double r,const Box* b) {
     }
 }
 
-// A solid of revolution ("staand": foot point, axis, profile of arcs and lines in (along the axis, radius)) whose axis
+// A solid of revolution ("revolved_profile": foot point, axis, profile of arcs and lines in (along the axis, radius)) whose axis
 // is exactly perpendicular to the motion d, entirely through the box along axis k. The silhouette towards d then lies
 // in the plane through the axis perpendicular to d: the meridian section (the profile and its mirror image, with the
 // flat end from the axis to the first and from the last point). Its shadow along d on the base face is the affine
@@ -319,10 +320,10 @@ bool upright_pierce(Shell& s,const Box& b,int k,V3 d,const Json& j) {
     for (std::size_t i=0;i<pr.size();++i) {
         auto& e=pr[i];
         auto v2=[&](const Json& q){return V2{q[0].num(),q[1].num()};};
-        if (is_kind(e,"lijn") && e.size()==3) prof.push_back({false,v2(e[1]),v2(e[2]),{},0});
-        else if (is_kind(e,"boog") && e.size()==5) prof.push_back({true,v2(e[1]),v2(e[2]),v2(e[3]),e[4].num()});
+        if (is_kind(e,"line") && e.size()==3) prof.push_back({false,v2(e[1]),v2(e[2]),{},0});
+        else if (is_kind(e,"arc") && e.size()==5) prof.push_back({true,v2(e[1]),v2(e[2]),v2(e[3]),e[4].num()});
         else refuse("upright: profile of arcs and lines expected");
-        if (i && dmath::hypot(prof[i].p[0]-prof[i-1].q[0],prof[i].p[1]-prof[i-1].q[1])>1e-12*(1+std::abs(prof[i].p[0])+std::abs(prof[i].p[1])))
+        if (i && dmath::hypot(prof[i].p[0]-prof[i-1].q[0],prof[i].p[1]-prof[i-1].q[1])>1e-12*(1+instr::abs(prof[i].p[0])+instr::abs(prof[i].p[1])))
             refuse("upright: profile not contiguous");
     }
     if (prof.empty()) refuse("upright: empty profile");
@@ -354,7 +355,7 @@ bool upright_pierce(Shell& s,const Box& b,int k,V3 d,const Json& j) {
     {
         const V3 e=dot(d,n)<0?-1*n:n;
         const double lo=dot(b.o,e)+(dot(e,n)<0?-b.hi[k]:b.lo[k]),hi=lo+b.size(k);
-        auto support=[&](V3 r){return std::max(dot(foot+x0*a,r),dot(foot+x1*a,r))+rmax*std::sqrt(std::max(0.,1-dot(a,r)*dot(a,r)));};
+        auto support=[&](V3 r){return std::max(dot(foot+x0*a,r),dot(foot+x1*a,r))+rmax*instr::sqrt(std::max(0.,1-dot(a,r)*dot(a,r)));};
         if (!(support(e)<lo && dot(d,e)-support(-1*e)>hi)) return false;
     }
     const int i=(k+1)%3,jj=(k+2)%3;
@@ -441,7 +442,7 @@ bool slanted_cylinder(Shell& s,const Box& b,int k,V3 d,const Part& dl) {
         if ((q[1]!=0 && q[1]!=r) || (q[0]!=a0 && q[0]!=a1))
             refuse("oblique through cut: only a cylinder oblique to the motion");
     if (!(r>0 && a1>a0)) refuse("oblique through cut: cylinder of size zero");
-    V3 e1=unit(cross(dl.a,std::abs(dl.a[0])<.9?V3{1,0,0}:V3{0,1,0})),e2=cross(dl.a,e1);
+    V3 e1=unit(cross(dl.a,instr::abs(dl.a[0])<.9?V3{1,0,0}:V3{0,1,0})),e2=cross(dl.a,e1);
     // A vector laid into the base face along d (the projection of points along d is affine).
     auto along=[&](V3 e){return e-(dot(e,n)/dk)*d;};
     const V3 c0=project(dl.p+a0*dl.a),c1=project(dl.p+a1*dl.a),U=r*along(e1),V=r*along(e2),W=c1-c0;
@@ -463,7 +464,7 @@ bool slanted_cylinder(Shell& s,const Box& b,int k,V3 d,const Part& dl) {
     // the distance at which the sewing sees two points as one): a thinner ellipse cannot be represented there (its
     // tips turn within b^2/a, a fold inside a face). Exactly zero if the axis is perpendicular to d.
     const double size=dmath::hypot(b.size(0),b.size(1),b.size(2));
-    const bool flat_=std::abs(kz(U,V))<=1e-9*size*std::max(norm(U),norm(V));
+    const bool flat_=instr::abs(kz(U,V))<=1e-9*size*std::max(norm(U),norm(V));
     Loop l,h;
     std::vector<Surface> surfaces;
     auto point=[&](V3 c,double f){return c+dmath::cos(f)*U+dmath::sin(f)*V;};
@@ -542,7 +543,7 @@ void ellipse(Shell& s,const Box& b,int k,V3 d,const Part& dl) {
         V3 a=row(x),c=row(y);
         for (int z=0;z<3;++z) {a[z]*=dl.half_axis[z]; c[z]*=dl.half_axis[z];}
         double l=norm(a),m=dot(a,c)/l;
-        append(project(dl.c),l*x+m*y,std::sqrt(dot(c,c)-m*m)*y,false,{});
+        append(project(dl.c),l*x+m*y,instr::sqrt(dot(c,c)-m*m)*y,false,{});
     } else {
         if (dl.kind!=Part::rev || norm(cross(dl.a,unit(d)))>1e-12)
             refuse("oblique through cut requires an ellipsoid or an axis of revolution along the motion");
@@ -550,7 +551,7 @@ void ellipse(Shell& s,const Box& b,int k,V3 d,const Part& dl) {
         for (auto& q:dl.profile) { r0=std::min(q[1],r0); r1=std::max(q[1],r1); }
         auto joint_radius=[&](double r,bool kernel) {
             V3 u=r*unit(cross(d,n)),v=r*unit(cross(n,u));
-            append(project(dl.p),u,(norm(d)/std::abs(dk))*v,kernel,cylinder(dl.p,d,r));
+            append(project(dl.p),u,(norm(d)/instr::abs(dk))*v,kernel,cylinder(dl.p,d,r));
         };
         joint_radius(r1,false);
         if (r0>0) joint_radius(r0,true);
@@ -588,10 +589,12 @@ struct Stadium {
 void ring_face(Shell& s,Torus t,V3 d) {
     double l=norm(d),R=t.R,r=t.r;
     V3 n=t.axis,x=unit(d),y=cross(n,x),p=t.c;
-    if (std::abs(dot(x,n))>1e-12) refuse("free slide of a torus out of its plane");
-    if (l>=2*(R-r) && l<=2*R) refuse("inner lens closes or touches at an intermediate height");
+    if (instr::abs(dot(x,n))>1e-12) refuse("free slide of a torus out of its plane");
+    // At the height with half width q of the tube the holes of the two end positions are discs of radius R-q, a distance l
+    // apart: a lens stays open while l < 2(R-q). For l = 2R they only touch, at q = 0, in a point of the end planes: filled.
+    if (l>=2*(R-r) && l<2*R) refuse("inner lens closes at an intermediate height");
     Stadium st{p,d,x,y,n};
-    auto meridian=[=](double v){return V2{-r*dmath::cos(PI*v),R+r*dmath::sin(PI*v)};};
+    auto meridian=[=](double v){const auto h=dmath::sincos(PI*v);return V2{-r*h.c,R+r*h.s};};
     st.wall(s,meridian,torus(p,n,R,r),cylinder(p,d,r),false);
     std::vector<Loop> holes0,holes1;
     if (l<2*(R-r)) {
@@ -599,9 +602,10 @@ void ring_face(Shell& s,Torus t,V3 d) {
         for (int i=0;i<2;++i) {
             V3 c=p+double(i)*d;
             auto f=[=](double u,double v){
-                double a=PI*v,q=R-r*dmath::sin(a);
+                const auto a=dmath::sincos(PI*v);
+                double q=R-r*a.s;
                 double b=i*PI+(2*u-1)*dmath::acos(l/(2*q));
-                return c+q*(dmath::cos(b)*x+dmath::sin(b)*y)-r*dmath::cos(a)*n;
+                return c+q*on_circle(b,x,y)-r*a.c*n;
             };
             s.piece(f,torus(c,n,R,r),true);
             l0.push_back([=](double u){return f(u,0);});
@@ -616,12 +620,12 @@ void ring_face(Shell& s,Torus t,V3 d) {
 // Frustum or cylinder with its axis perpendicular to the entry face, moved transversely across the plate.
 void transverse(Shell& s,const Box& b,const Json& j,V3 d) {
     V3 p=j[1].v3(),q=j[2].v3(),n=unit(q-p),x=unit(d),y=cross(n,x);
-    double r0=j[3].num(),r1=is_kind(j,"cilinder")?r0:j[4].num();
+    double r0=j[3].num(),r1=is_kind(j,"cylinder")?r0:j[4].num();
     int side=-1; double h=0;
     for (auto& f:box_sides(b)) if (norm(f.n-n)<1e-12) {
         side=f.side; h=f.d-dot(p,n);
     }
-    if (side<0 || std::abs(dot(x,n))>1e-12 || !(h>0 && h<norm(q-p) && h<b.size(side/2)))
+    if (side<0 || instr::abs(dot(x,n))>1e-12 || !(h>0 && h<norm(q-p) && h<b.size(side/2)))
         refuse("transverse motion with an incompletely enclosed base or oblique axis");
     double slope=(r1-r0)/norm(q-p),r=r0+h*slope;
     if (!(r0>=0 && r>0 && r1>=0)) refuse("empty transverse profile");
@@ -656,7 +660,7 @@ void plunge_cylinder(Shell& s,const Box& b,const Json& j,V3 d) {
     }
     if (side<0 || h<=0) refuse("cylinder axis more oblique than the entry face or beyond the exit face");
     double z=h-b.size(side/2);
-    if (!(r-dx<z && z<-r && std::abs(h-r)>1e-9*r))
+    if (!(r-dx<z && z<-r && instr::abs(h-r)>1e-9*r))
         refuse("cylinder must go entirely through the entry face until clear of the contact position");
     const double angle=h>r?0:dmath::acos(h/r);
     auto projection=[=](Curve f,double height){
@@ -713,7 +717,7 @@ struct Insert {
         }
         if (side<0) refuse("motion not perpendicular to the entry face");
     }
-    V3 radius(double t) const {return dmath::cos(t)*x+dmath::sin(t)*y;}
+    V3 radius(double t) const {return on_circle(t,x,y);}
     double alpha(double t) const {return dmath::atan2(sinb*dmath::cos(t),cosb);}
     Curve projection(Curve f) const {
         V3 n=w; double h=height;
@@ -733,7 +737,7 @@ struct Insert {
 // Cylinder with a circular fillet at the plunging end, possibly up to the axis.
 void filleted(Shell& s,const Box& b,const Json& j,V3 d) {
     auto& pr=j[3];
-    if (j.size()!=4 || pr.size()!=2 || !is_kind(pr[0],"boog") || !is_kind(pr[1],"lijn"))
+    if (j.size()!=4 || pr.size()!=2 || !is_kind(pr[0],"arc") || !is_kind(pr[1],"line"))
         refuse("oblique profile plunge requires a cylinder with a circular fillet at the foot");
     auto& bo=pr[0]; auto& li=pr[1];
     double r=bo[4].num(),R=bo[3][1].num(),h=bo[3][0].num(),H=li[2][0].num()-h;
@@ -749,7 +753,7 @@ void filleted(Shell& s,const Box& b,const Json& j,V3 d) {
         return dot(c,v)+R*t+(k<0?r:H*k+r*t);
     });
     Surface surface=R>0?torus(c,m.a,R,r):sphere(c,r);
-    auto point=[=](double t,double u){return c+(R+r*dmath::cos(u))*m.radius(t)+(r*dmath::sin(u))*m.a;};
+    auto point=[=](double t,double u){const auto h=dmath::sincos(u);return c+(R+r*h.c)*m.radius(t)+(r*h.s)*m.a;};
     Loop floor,opening;
     for (int i=0;i<2;++i) {
         auto angle=[=](double u){return (i-.5+u)*PI;};
@@ -785,16 +789,17 @@ void plunge_ring(Shell& s,const Box& b,Torus t,V3 d) {
     double R=t.R,r=t.r,c=m.cosb,a=m.sinb;
     V3 p=t.c+d;
     m.check(b,d,[=](V3 v){return dot(p,v)+R*norm(cross(v,m.a))+r;});
-    if (r>=R*c || std::abs(r-R*c*c)<1e-10*R) refuse("inner edge closing or just creasing");
+    if (r>=R*c || instr::abs(r-R*c*c)<1e-10*R) refuse("inner edge closing or just creasing");
     const bool pleat=r>R*c*c;
-    const double fc=dmath::cbrt(r*c/R),gc=pleat?std::sqrt(fc*fc-c*c):0;
+    const double fc=dmath::cbrt(r*c/R),gc=pleat?instr::sqrt(fc*fc-c*c):0;
     auto azimut=[=](double g){
         double f=r*c/(R*(c*c+g*g));
-        return dmath::acos(std::sqrt(f*f-c*c)/a);
+        return dmath::acos(instr::sqrt(f*f-c*c)/a);
     };
     double t0=pleat?azimut(0.):PI/2;
     auto point=[=](double u,double v){
-        return p+(R+r*dmath::cos(v))*m.radius(u)+r*dmath::sin(v)*m.a;
+        const auto h=dmath::sincos(v);
+        return p+(R+r*h.c)*m.radius(u)+r*h.s*m.a;
     };
     Loop outer,kernel;
     for (double z:{1.,-1.}) {
@@ -883,7 +888,7 @@ std::vector<std::vector<ArcPart>> tube_shadow(Curve p,Curve v,V3 n,double r,int 
             if (i==0 && j+1==k.size()) continue;
             auto& u=k[i]; auto& w=k[j];
             double d=cross2(u.b,w.b);
-            if (std::abs(d)<1e-14*norm(u.b)*norm(w.b)) continue;
+            if (instr::abs(d)<1e-14*norm(u.b)*norm(w.b)) continue;
             double x=cross2(w.a-u.a,w.b)/d,y=cross2(w.a-u.a,u.b)/d;
             if (x<0 || x>=1 || y<0 || y>=1) continue;
             x=u.t+x*u.dt; y=w.t+y*w.dt;
@@ -891,7 +896,7 @@ std::vector<std::vector<ArcPart>> tube_shadow(Curve p,Curve v,V3 n,double r,int 
             for (int z=0;z<12;++z) {
                 V3 df=derived(f,x),dg=derived(g,y),e=g(y)-f(x);
                 d=cross2(df,dg);
-                if (std::abs(d)<1e-7*norm(df)*norm(dg)) refuse("tangent branches of the tube shadow");
+                if (instr::abs(d)<1e-7*norm(df)*norm(dg)) refuse("tangent branches of the tube shadow");
                 x+=cross2(e,dg)/d; y+=cross2(e,df)/d;
                 if (norm(e)<1e-12*r) break;
             }
@@ -928,7 +933,7 @@ std::vector<std::vector<ArcPart>> tube_shadow(Curve p,Curve v,V3 n,double r,int 
         Curve f=contour[i].f;
         for (size_t j=1;j<fine[i].size();++j) {
             double a=fine[i][j-1],b=fine[i][j];
-            if (std::abs(b-coarse[i][j])>1e-10 || b-a<1e-9) refuse("coinciding branches of the tube shadow");
+            if (instr::abs(b-coarse[i][j])>1e-10 || b-a<1e-9) refuse("coinciding branches of the tube shadow");
             auto piece=[=](double u){return f(a+(b-a)*u);};
             bool keep=visible(piece(.5));
             for (double t:{.125,.875}) if (visible(piece(t))!=keep) refuse("changing coverage of the tube shadow");
@@ -951,14 +956,14 @@ std::vector<std::vector<ArcPart>> tube_shadow(Curve p,Curve v,V3 n,double r,int 
 }
 
 void tube_through(Shell& s,const Box& b,const Json& j,V3 d) {
-    if (!is_kind(j[1],"bol")) refuse("through cut of a nested sweep requires a swept ball");
+    if (!is_kind(j[1],"sphere")) refuse("through cut of a nested sweep requires a swept ball");
     auto bw=read_motion(j[2]);
     if (bw.kind!=Motion::screw || bw.grow || bw.runout) refuse("tube shadow requires a constant screw motion");
     V3 m=j[1][1].v3(),a=bw.axis,n=unit(d);
     double r=j[1][2].num(),z=dot(m-bw.p,a),h=bw.pitch/(2*PI),dt=bw.until-bw.from;
     V3 x=m-bw.p-z*a,y=cross(a,x);
-    double R=norm(x),c=std::abs(dot(n,a)),vmin=R*c-std::abs(h)*norm(cross(a,n));
-    if (!(r>0 && vmin>0 && vmin*vmin>R*r && std::abs(dt)>0 && std::abs(dt)<128*PI))
+    double R=norm(x),c=instr::abs(dot(n,a)),vmin=R*c-instr::abs(h)*norm(cross(a,n));
+    if (!(r>0 && vmin>0 && vmin*vmin>R*r && instr::abs(dt)>0 && instr::abs(dt)<128*PI))
         refuse("parallel curve folded over or tube track too long");
     // The norm of the derivative is at least vmin per radian. The curvature of the projection is at most R/vmin². Both
     // offsets stay regular.
@@ -980,13 +985,15 @@ void tube_through(Shell& s,const Box& b,const Json& j,V3 d) {
     auto project=[=](V3 q){return q-dot(n,q)*n;};
     auto p=[=](double u){
         double t=bw.from+dt*u;
-        return project(bw.p+(z+h*t)*a+dmath::cos(t)*x+dmath::sin(t)*y);
+        const auto w=dmath::sincos(t);
+        return project(bw.p+(z+h*t)*a+w.c*x+w.s*y);
     };
     auto v=[=](double u){
         double t=bw.from+dt*u;
-        return project(dt*(h*a-dmath::sin(t)*x+dmath::cos(t)*y));
+        const auto w=dmath::sincos(t);
+        return project(dt*(h*a-w.s*x+w.c*y));
     };
-    auto loops=tube_shadow(p,v,n,r,std::max(64,int(std::ceil(std::abs(dt)*16))));
+    auto loops=tube_shadow(p,v,n,r,std::max(64,int(std::ceil(instr::abs(dt)*16))));
     Holes holes;
     int outer=0,part=0;
     for (auto& loop:loops) {
@@ -1017,11 +1024,11 @@ void shift(Shell& s,const Recipe& r) {
     double l=norm(d);
     if (!(l>0)) refuse("translation of length zero");
     V3 n=unit(d);
-    bool block_shape=r.workpiece && is_kind(*r.workpiece,"doos");
+    bool block_shape=r.workpiece && is_kind(*r.workpiece,"cuboid");
     Box b=block_shape?read_box(*r.workpiece):Box{};
-    bool round=is_kind(j,"rond");
+    bool round=is_kind(j,"round");
     const auto& source=round?j[1]:j;
-    if (is_kind(source,"doos") || is_kind(source,"veelvlak")) {
+    if (is_kind(source,"cuboid") || is_kind(source,"polyhedron")) {
         if (r.workpiece && !block_shape) refuse("polyhedron requires a box as workpiece");
         double radius=round?j[2].num():0.;
         if (radius<0) refuse("negative fillet radius");
@@ -1033,9 +1040,9 @@ void shift(Shell& s,const Recipe& r) {
         refuse("free translation requires a convex polyhedron or torus");
     }
     auto& w=*r.workpiece;
-    if (!block_shape && !is_kind(w,"cilinder")) refuse("through cut requires a prismatic workpiece or cylinder");
-    if (block_shape && is_kind(j,"veeg")) {tube_through(s,b,j,d); return;}
-    if (block_shape && is_kind(j,"staand")) {
+    if (!block_shape && !is_kind(w,"cylinder")) refuse("through cut requires a prismatic workpiece or cylinder");
+    if (block_shape && is_kind(j,"sweep")) {tube_through(s,b,j,d); return;}
+    if (block_shape && is_kind(j,"revolved_profile")) {
         // Axis perpendicular to the motion, entirely through a pair of faces: the prism over the shadow of the
         // meridian.
         for (int k=0;k<3;++k) if (j.size()==4 && upright_pierce(s,b,k,d,j)) return;
@@ -1076,10 +1083,10 @@ void shift(Shell& s,const Recipe& r) {
     }
     if (slanted_outer) refuse("oblique through cut: the shadow of the cylinder falls outside the sides of every pair of faces");
     if (is_kind(j,"torus")) {plunge_ring(s,b,read_torus(j),d); return;}
-    if (is_kind(j,"cilinder") && std::abs(dot(n,unit(j[2].v3()-j[1].v3())))>1e-10) {
+    if (is_kind(j,"cylinder") && instr::abs(dot(n,unit(j[2].v3()-j[1].v3())))>1e-10) {
         plunge_cylinder(s,b,j,d); return;
     }
-    if (is_kind(j,"kegel") || is_kind(j,"cilinder")) {transverse(s,b,j,d); return;}
+    if (is_kind(j,"cone") || is_kind(j,"cylinder")) {transverse(s,b,j,d); return;}
     refuse("no complete through cut and no supported end position");
 }
 

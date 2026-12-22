@@ -42,15 +42,15 @@ bool same(const Surface& a, const Surface& b) {
 std::string roll(const Operation& op, const Surface& d, int sense) {
     const bool lat = op.kind == OpKind::chamfer || op.kind == OpKind::fillet;
     if (d.axis >= 5) {
-        if (op.kind == OpKind::chamfer) return "lat:eindmantel";
-        return lat ? "afrond:mantel" : "cyl:mantel";
+        if (op.kind == OpKind::chamfer) return "slat:end_lateral";
+        return lat ? "fillet:lateral" : "cyl:lateral";
     }
     const auto& n = d.normal;
     const int k = n[0] ? 0 : n[1] ? 1 : 2;
     const std::string side = std::string(sense < 0 ? "-" : "+") + "xyz"[k];
     if (lat) {
-        if (n[(k+1)%3] || n[(k+2)%3]) return "lat:schuin";
-        return (op.kind == OpKind::chamfer ? "lat:eind" : "afrond:eind") + side;
+        if (n[(k+1)%3] || n[(k+2)%3]) return "slat:bevel";
+        return (op.kind == OpKind::chamfer ? "slat:end" : "fillet:end") + side;
     }
     if (op.profile.empty()) return (op.radius ? "cyl" : "box") + side;
     if (k == 1) return "prism_y" + side;
@@ -58,7 +58,7 @@ std::string roll(const Operation& op, const Surface& d, int sense) {
     for (std::size_t i = 0; i < p.size(); ++i) {
         const auto a = p[i], b = p[(i+1)%p.size()];
         auto on_line = [&](const auto& q) { return n[0]*q[0]+n[2]*q[1] == d.level; };
-        if (a != b && on_line(a) && on_line(b)) return "prism_y:zijde" + std::to_string(i);
+        if (a != b && on_line(a) && on_line(b)) return "prism_y:side" + std::to_string(i);
     }
     throw std::logic_error("unknown profile side");
 }

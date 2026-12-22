@@ -9,9 +9,11 @@
 #include "sweep/sweep_body.h"
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
 #include <map>
 #include "core/libm.h"
+#include "core/instr.h"
 
 namespace wkern::body_sweep {
 namespace {
@@ -23,30 +25,31 @@ struct Chart {
     double u0=0;  // angle of the seam against x (in the original basis)
     double r0=0;  // torus: second seam
     V3 J(double u,double v) const {
-        double cu=dmath::cos(u),su=dmath::sin(u);
+        const auto [su,cu]=dmath::sincos(u);
         V3 e=cu*x+su*y,f=(-su)*x+cu*y;
         if(kind==0) return cross(R*f,z);
-        if(kind==1) return cross((R*dmath::sin(v))*f,(R*dmath::cos(v))*e-(R*dmath::sin(v))*z);
-        double cv=dmath::cos(v),sv=dmath::sin(v);
+        const auto [sv,cv]=dmath::sincos(v);
+        if(kind==1) return cross((R*sv)*f,(R*cv)*e-(R*sv)*z);
         return cross((R+r*cv)*f,(-r*sv)*e+(r*cv)*z);
     }
     // Inner integrals in closed form over u from 0 to w, at fixed v:
     //   A = ∫ |S_u x S_v| du,  B = ∫ (S - o)·(S_u x S_v) du.
     // With e(u) = cos u x + sin u y, ∫ e du = sin w x + (1 - cos w) y; J is a combination of e and z.
     void inner(double w,double v,V3 o,double& A,double& B) const {
-        const V3 co=c-o,ie=dmath::sin(w)*x+(1-dmath::cos(w))*y;
+        const auto t=dmath::sincos(w);
+        const V3 co=c-o,ie=t.s*x+(1-t.c)*y;
         const double cz=dot(co,z),ce=dot(co,ie);
         if(kind==0) {A=w*R;B=R*(ce+R*w);return;}
-        const double cv=dmath::cos(v),sv=dmath::sin(v);
+        const auto [sv,cv]=dmath::sincos(v);
         if(kind==1) {
             // J = R² sin v (-cos v z - sin v e)
-            A=w*R*R*std::abs(sv);
+            A=w*R*R*instr::abs(sv);
             B=R*R*sv*(-w*(cz*cv+R)-sv*ce);
             return;
         }
         // torus: J = r ρ (sin v z + cos v e), ρ = R + r cos v
         const double rho=R+r*cv;
-        A=w*r*std::abs(rho);
+        A=w*r*instr::abs(rho);
         B=rho*r*(w*(cz*sv+rho*cv+r*sv*sv)+cv*ce);
     }
     // Raw angles in the basis (x, y, z).
@@ -77,7 +80,7 @@ V3 surface_normal(const Surface& d,V3 p) {
 std::vector<V3> edge_points(const Shell& s,const Face& v,int n=16) {
     std::vector<V3> p;
     for(auto& l:v.loops) for(int id:l) {
-        auto& e=s.edges[std::abs(id)-1];
+        auto& e=s.edges[instr::abs(id)-1];
         for(int i=0;i<n;++i) p.push_back(e.f((i+.5)/n));
         p.push_back(s.points[e.a]);
     }
@@ -110,7 +113,7 @@ Chart chart(const Shell& s,const Face& v) {
     for(auto q:p) h.push_back(k.angle(q));
     // Rotate the basis so that the seam (u = ±π) lies in the gap.
     double a=seam(h,"the axis")+PI;
-    V3 x=dmath::cos(a)*k.x+dmath::sin(a)*k.y,y=cross(k.z,x);
+    V3 x=on_circle(a,k.x,k.y),y=cross(k.z,x);
     k.x=x;k.y=y;
     if(k.kind==2) {
         std::vector<double> b;
@@ -146,7 +149,7 @@ Coord trim_size(const Shell& s,const Face& v,int n,V3 origin) {
     };
     double area=0,flux=0;
     for(auto& l:v.loops) for(int id:l) {
-        auto& e=s.edges[std::abs(id)-1];
+        auto& e=s.edges[instr::abs(id)-1];
         auto f=[&](double t){return e.f(id>0?t:1-t);};
         // Both integrands at the same nodes: keep the second with the first.
         std::vector<std::pair<double,double>> second;
@@ -164,11 +167,89 @@ Coord trim_size(const Shell& s,const Face& v,int n,V3 origin) {
         });
     }
     // Direction of the loops in the parameter plane.
-    auto& e=s.edges[std::abs(v.loops.front().front())-1];
+    auto& e=s.edges[instr::abs(v.loops.front().front())-1];
     V3 p=e.f(.5);
     V2 w=uv(p);
     double sigma=dot(k.J(w[0],w[1]),surface_normal(v.d,p))*(v.positive?1:-1)>0?1:-1;
     return {flux/3,sigma*area};
+}
+
+namespace {
+// The triangle of every directed edge (a, b): open addressing with linear probing. A flip takes out two edges and puts
+// in two, so the size is fixed.
+class EdgeTable {
+    struct Slot {std::uint64_t edge=0;int triangle=-1;};
+    std::vector<Slot> slot;
+    int bits=4;
+    size_t home(std::uint64_t e) const {return size_t(e*0x9E3779B97F4A7C15ULL>>(64-bits));}
+    size_t next(size_t i) const {return (i+1)&(slot.size()-1);}
+    static std::uint64_t edge(int a,int b) {return std::uint64_t(a)<<32|std::uint64_t(b);}
+    size_t place(std::uint64_t e) const {   // of e, or the empty slot where it belongs
+        size_t i=home(e);
+        while(slot[i].triangle>=0 && slot[i].edge!=e) i=next(i);
+        return i;
+    }
+public:
+    explicit EdgeTable(size_t edges) {
+        while((size_t(1)<<bits)<2*edges) ++bits;
+        slot.resize(size_t(1)<<bits);
+    }
+    int find(int a,int b) const {return slot[place(edge(a,b))].triangle;}   // -1: none
+    void set(int a,int b,int triangle) {const auto e=edge(a,b);slot[place(e)]={e,triangle};}
+    void erase(int a,int b) {
+        size_t i=place(edge(a,b));
+        // move later entries back over the gap where their probe passes it
+        for(size_t j=next(i);slot[i].triangle>=0 && slot[j].triangle>=0;j=next(j)) {
+            const size_t m=slot.size()-1;
+            if(((j-home(slot[j].edge))&m)<((j-i)&m)) continue;
+            slot[i]=slot[j];
+            i=j;
+        }
+        slot[i].triangle=-1;
+    }
+};
+
+// Lawson: flip interior edges until the triangulation (with the boundary as constraint) is Delaunay in the plane.
+void delaunay(std::vector<std::array<int,3>>& t,const std::vector<V2>& p) {
+    auto o2=[](V2 a,V2 b,V2 c){return (b[0]-a[0])*(c[1]-a[1])-(b[1]-a[1])*(c[0]-a[0]);};
+    auto incircle=[&](V2 a,V2 b,V2 c,V2 d) {
+        double ax=a[0]-d[0],ay=a[1]-d[1],bx=b[0]-d[0],by=b[1]-d[1],cx=c[0]-d[0],cy=c[1]-d[1];
+        return (ax*ax+ay*ay)*(bx*cy-cx*by)-(bx*bx+by*by)*(ax*cy-cx*ay)+(cx*cx+cy*cy)*(ax*by-bx*ay);
+    };
+    auto opposite=[&](int i,int a,int b) {
+        const auto& d=t[size_t(i)];
+        for(size_t j=0;j<3;++j) if(d[j]==a && d[(j+1)%3]==b) return d[(j+2)%3];
+        refuse("trimmed face: edge without its triangle");
+    };
+    // With a stack of edges to check and an edge index updated per flip.
+    EdgeTable rib(3*t.size());
+    std::vector<std::array<int,2>> stack;
+    auto edges=[&](int i) {
+        const auto& d=t[size_t(i)];
+        for(size_t j=0;j<3;++j) rib.set(d[j],d[(j+1)%3],i);
+    };
+    for(size_t i=0;i<t.size();++i) {
+        edges(int(i));
+        for(size_t j=0;j<3;++j) stack.push_back({t[i][j],t[i][(j+1)%3]});
+    }
+    size_t bound=200*t.size()+1000;
+    while(!stack.empty() && bound-->0) {
+        const auto [a,b]=stack.back();
+        stack.pop_back();
+        const int i=rib.find(a,b),k=rib.find(b,a);
+        if(i<0 || k<0) continue;
+        // (a,b,c) counter-clockwise; d opposite ab.
+        const int c=opposite(i,a,b),d=opposite(k,b,a);
+        const V2 A=p[size_t(a)],B=p[size_t(b)],C=p[size_t(c)],D=p[size_t(d)];
+        if(!(incircle(A,B,C,D)>0)) continue;
+        if(!(o2(C,A,D)>0 && o2(D,B,C)>0)) continue;
+        rib.erase(a,b);rib.erase(b,a);
+        t[size_t(i)]={c,a,d};
+        t[size_t(k)]={d,b,c};
+        edges(i);edges(k);
+        stack.push_back({c,a});stack.push_back({a,d});stack.push_back({d,b});stack.push_back({b,c});
+    }
+}
 }
 
 void trim_mesh(const Shell& s,const Face& v,const std::vector<std::vector<Id>>& r,Gauze& g) {
@@ -176,7 +257,7 @@ void trim_mesh(const Shell& s,const Face& v,const std::vector<std::vector<Id>>& 
     double sch=k.kind==2?k.r:k.R;
     // Mirror u if the loops run clockwise in the parameter plane: the triangulation (counter-clockwise) then directly
     // gives triangles facing outward.
-    auto& e0=s.edges[std::abs(v.loops.front().front())-1];
+    auto& e0=s.edges[instr::abs(v.loops.front().front())-1];
     V3 p0=e0.f(.5);
     V2 w0=k.uv(p0);
     if(k.kind==2) w0[1]=norm_angle(w0[1],k.r0);
@@ -216,7 +297,7 @@ void trim_mesh(const Shell& s,const Face& v,const std::vector<std::vector<Id>>& 
         auto& row=pieces0.emplace_back();
         for(int id:l) {
             Piece2 st;
-            st.ids=r[std::abs(id)-1];
+            st.ids=r[instr::abs(id)-1];
             if(id<0) std::reverse(st.ids.begin(),st.ids.end());
             for(Id i:st.ids) {
                 st.q.push_back(flat(g.p[i]));
@@ -231,7 +312,7 @@ void trim_mesh(const Shell& s,const Face& v,const std::vector<std::vector<Id>>& 
                 return norm(cross(d,g.p[i]-a))<=1e-4*dot(d,d);
             });
             st.iso=ids.size()>2 && std::all_of(q.begin(),q.end(),[&](V2 x) {
-                return std::abs(d2[0]*(x[1]-a2[1])-d2[1]*(x[0]-a2[0]))<=1e-9*dd2;
+                return instr::abs(d2[0]*(x[1]-a2[1])-d2[1]*(x[0]-a2[0]))<=1e-9*dd2;
             });
             if(st.iso && !st.straight) curved=true;
             row.push_back(std::move(st));
@@ -266,45 +347,19 @@ void trim_mesh(const Shell& s,const Face& v,const std::vector<std::vector<Id>>& 
             try {t=triangulate(loops);}
             catch(const std::exception&) {return false;}
         } else t=triangulate(loops);
-        // Lawson: flip interior edges until the triangulation (with the boundary as constraint) is Delaunay in the
-        // planar image. That removes slivers from three almost collinear boundary points.
+        // Delaunay in the planar image removes slivers from three almost collinear boundary points.
         {
-            std::map<Id,V2> pos;
-            for(auto& l:loops) for(auto& [q,id]:l) pos[id]=q;
-            auto P=[&](Id i){return pos.at(i);};
-            auto o2=[](V2 a,V2 b,V2 c){return (b[0]-a[0])*(c[1]-a[1])-(b[1]-a[1])*(c[0]-a[0]);};
-            auto incircle=[&](V2 a,V2 b,V2 c,V2 d) {
-                double ax=a[0]-d[0],ay=a[1]-d[1],bx=b[0]-d[0],by=b[1]-d[1],cx=c[0]-d[0],cy=c[1]-d[1];
-                return (ax*ax+ay*ay)*(bx*cy-cx*by)-(bx*bx+by*by)*(ax*cy-cx*ay)+(cx*cx+cy*cy)*(ax*by-bx*ay);
-            };
-            // With a stack of edges to check and an edge index updated per flip.
-            std::map<std::pair<Id,Id>,size_t> rib;
-            std::vector<std::pair<Id,Id>> stack;
-            for(size_t i=0;i<t.size();++i) for(int j=0;j<3;++j) {
-                rib[{t[i][j],t[i][(j+1)%3]}]=i;
-                stack.push_back({t[i][j],t[i][(j+1)%3]});
+            std::map<Id,int> number;
+            std::vector<Id> id;
+            std::vector<V2> pos;
+            for(auto& l:loops) for(auto& [q,k]:l) {
+                if(number.try_emplace(k,int(id.size())).second) {id.push_back(k);pos.push_back(q);}
+                else pos[size_t(number.at(k))]=q;
             }
-            size_t bound=200*t.size()+1000;
-            while(!stack.empty() && bound-->0) {
-                auto [a,b]=stack.back();
-                stack.pop_back();
-                auto it=rib.find({a,b}),jt=rib.find({b,a});
-                if(it==rib.end() || jt==rib.end()) continue;
-                size_t i=it->second,k2=jt->second;
-                Id c=-1,d=-1;
-                for(int j=0;j<3;++j) {
-                    if(t[i][j]==a && t[i][(j+1)%3]==b) c=t[i][(j+2)%3];
-                    if(t[k2][j]==b && t[k2][(j+1)%3]==a) d=t[k2][(j+2)%3];
-                }
-                // (a,b,c) counter-clockwise; d opposite ab.
-                if(!(incircle(P(a),P(b),P(c),P(d))>0)) continue;
-                if(!(o2(P(c),P(a),P(d))>0 && o2(P(d),P(b),P(c))>0)) continue;
-                for(int q=0;q<3;++q) {rib.erase({t[i][q],t[i][(q+1)%3]});rib.erase({t[k2][q],t[k2][(q+1)%3]});}
-                t[i]={c,a,d};
-                t[k2]={d,b,c};
-                for(int q=0;q<3;++q) {rib[{t[i][q],t[i][(q+1)%3]}]=i;rib[{t[k2][q],t[k2][(q+1)%3]}]=k2;}
-                stack.push_back({c,a});stack.push_back({a,d});stack.push_back({d,b});stack.push_back({b,c});
-            }
+            std::vector<std::array<int,3>> local;
+            for(auto& d:t) local.push_back({number.at(d[0]),number.at(d[1]),number.at(d[2])});
+            delaunay(local,pos);
+            for(size_t i=0;i<t.size();++i) for(size_t q=0;q<3;++q) t[i][q]=id[size_t(local[i][q])];
         }
         for(auto& ids:deferred) {
             bool ok=false;
@@ -348,7 +403,7 @@ void trim_mesh(const Shell& s,const Face& v,const std::vector<std::vector<Id>>& 
             }
             if(!ok) {
                 if(bent) return false;
-                if(environment_set("WKERN_VEEGTOETS")) {
+                if(environment_set("WKERN_SWEEP_CHECK")) {
                     std::fprintf(stderr,"triangle %s %zu loops:",v.d.type.c_str(),v.loops.size());
                     for(int q=0;q<3;++q) std::fprintf(stderr," (%.9f,%.9f,%.9f)",g.p[d[q]][0],g.p[d[q]][1],g.p[d[q]][2]);
                     V3 m=(1./3)*(g.p[d[0]]+g.p[d[1]]+g.p[d[2]]);

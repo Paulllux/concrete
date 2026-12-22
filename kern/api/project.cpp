@@ -219,13 +219,13 @@ bool shape_box(const W& v,Box64& d) {
     int k=0,sense=1;
     if (s=="cyl" && v.a.size()==5 && point_um(v.a[1],p) && number_um(v.a[2],r) && number_um(v.a[3],h) && axis_along(v.a[4],k,sense)) {
         r2=r;
-    } else if (s=="kegel" && v.a.size()==6 && point_um(v.a[1],p) && number_um(v.a[2],r) && number_um(v.a[3],r2) &&
+    } else if (s=="cone" && v.a.size()==6 && point_um(v.a[1],p) && number_um(v.a[2],r) && number_um(v.a[3],r2) &&
                number_um(v.a[4],h) && axis_along(v.a[5],k,sense)) {
-    } else if (s=="bol" && v.a.size()==3 && point_um(v.a[1],p) && number_um(v.a[2],r)) {
+    } else if (s=="sphere" && v.a.size()==3 && point_um(v.a[1],p) && number_um(v.a[2],r)) {
         const I64 lo[3]={p[0]-r,p[1]-r,p[2]-r},hi[3]={p[0]+r,p[1]+r,p[2]+r};
         d.take(lo); d.take(hi);
         return true;
-    } else if (s=="draai" && v.a.size()==6) {
+    } else if (s=="rotate" && v.a.size()==6) {
         // A translation only (angle 0): the shape shifted.
         I64 t[3];
         if (v.a[3].kind!='#' || std::strtod(v.a[3].s.c_str(),nullptr)!=0 || !point_um(v.a[5],t)) return false;
@@ -243,7 +243,7 @@ bool shape_box(const W& v,Box64& d) {
     return true;
 }
 bool is_shape(const W& v) {
-    return v.kind=='[' && !v.a.empty() && v.a[0].kind=='"' && v.a[0].s!="randen" && v.a[0].s!="vlakken";
+    return v.kind=='[' && !v.a.empty() && v.a[0].kind=='"' && v.a[0].s!="edges" && v.a[0].s!="faces";
 }
 
 // ---------------------------------------------------------------- shapes and elements
@@ -258,12 +258,12 @@ struct Shape {
     std::shared_ptr<const Display> mesh;
     Mass mass;
     Model::Measurement measurement;
-    // The resolved recipe: per operation the JSON, and whether the solid consists of a primitive min/snij
+    // The resolved recipe: per operation the JSON, and whether the solid consists of a primitive subtract/intersect
     // shapes.
     std::vector<W> ops;
     std::string ops_text;
     bool chainable=false;
-    // Raw shape and zones: if the recipe is a primitive with min and snij shapes (raw) followed by chamfers and
+    // Raw shape and zones: if the recipe is a primitive with subtract and intersect shapes (raw) followed by chamfers and
     // fillets, an edge operation changes the solid only within a zone around its edges (the box of the edge,
     // generously enlarged by twice the size). Outside the zones the solid is the raw shape. So:
     //   core = raw - zones lies inside the solid, envelope = raw + zones contains it.
@@ -336,15 +336,15 @@ void read_recipe(Shape& v) {
         const W& op=v.ops[i];
         const std::string s=op.kind=='[' && !op.a.empty()?op.a[0].s:"";
         const bool shape=op.a.size()==2 && is_shape(op.a[1]);
-        if (!(shape && ((i==0 && s=="basis") || (i>0 && (s=="min" || s=="snij"))))) v.chainable=false;
-        // The box: basis and plus add to it; min, snij, afschuin, afrond and schil stay inside (a chamfer or
+        if (!(shape && ((i==0 && s=="base") || (i>0 && (s=="subtract" || s=="intersect"))))) v.chainable=false;
+        // The box: base and add extend it; subtract, intersect, chamfer, fillet and shell stay inside (a chamfer or
         // fillet of a concave edge fills between the two neighboring faces, within their hull). Everything else
         // (draft, displace, offset, thicken ...) can grow: then no exact box.
-        if (s=="basis" || s=="plus") {
+        if (s=="base" || s=="add") {
             Box64 b;
             if (!shape || !shape_box(op.a[1],b)) { exact=false; continue; }
             d.take(b);
-        } else if (s=="min" || s=="snij" || s=="afschuin" || s=="afrond" || s=="schil") {
+        } else if (s=="subtract" || s=="intersect" || s=="chamfer" || s=="fillet" || s=="shell") {
         } else exact=false;
     }
     v.box_exact=exact && !d.empty;
@@ -358,16 +358,16 @@ void read_recipe(Shape& v) {
         const W& op=v.ops[i];
         const std::string s=op.kind=='[' && !op.a.empty()?op.a[0].s:"";
         const bool shape=op.a.size()==2 && is_shape(op.a[1]);
-        if (!edge && shape && ((i==0 && s=="basis") || (i>0 && (s=="min" || s=="snij")))) { v.raw.push_back(op); continue; }
-        if ((s!="afschuin" && s!="afrond") || op.a.size()!=3 || op.a[1].kind!='{') { v.raw_ok=false; break; }
+        if (!edge && shape && ((i==0 && s=="base") || (i>0 && (s=="subtract" || s=="intersect")))) { v.raw.push_back(op); continue; }
+        if ((s!="chamfer" && s!="fillet") || op.a.size()!=3 || op.a[1].kind!='{') { v.raw_ok=false; break; }
         edge=true;
         // The size: a number, or the larger of two distances.
         double size=-1;
         if (op.a[2].kind=='#') size=std::strtod(op.a[2].s.c_str(),nullptr);
-        else if (const W* off=op.a[2].field("afstanden"); off && op.a[2].field("hoek")==nullptr && off->kind=='[' && off->a.size()==2 &&
+        else if (const W* off=op.a[2].field("distances"); off && op.a[2].field("angle")==nullptr && off->kind=='[' && off->a.size()==2 &&
                  off->a[0].kind=='#' && off->a[1].kind=='#')
             size=std::max(std::strtod(off->a[0].s.c_str(),nullptr),std::strtod(off->a[1].s.c_str(),nullptr));
-        const W* list=op.a[1].field("lijst");
+        const W* list=op.a[1].field("list");
         if (!(size>0 && std::isfinite(size)) || !list || list->kind!='[' || list->a.empty()) { v.raw_ok=false; break; }
         const double margin=std::ceil(2*size*1000);
         for (const W& pairing:list->a) {
@@ -645,7 +645,7 @@ std::pair<Project::Verdict,std::string> Project::Inner::compare(const Shape& A,c
     auto box_on=[](const Box64& b) {
         I64 size[3];
         for (int k=0;k<3;++k) size[k]=b.hi[k]-b.lo[k];
-        return "[\"snij\",[\"box\","+point_text(b.lo)+","+point_text(size)+"]]";
+        return "[\"intersect\",[\"box\","+point_text(b.lo)+","+point_text(size)+"]]";
     };
     // A with the box of B, and B with the box of A: empty = no overlap (the box contains the solid). After a
     // chamfer or fillet the exact kernel builds no cut any more (a combination of free surfaces): then the raw
@@ -671,14 +671,14 @@ std::pair<Project::Verdict,std::string> Project::Inner::compare(const Shape& A,c
     }
     // Helpers: an operation with a shape of Y, shifted by v; a box as an operation.
     auto shifted=[](const std::string& kind,const W& shape,const I64 v[3]) {
-        return "[\""+kind+"\",[\"draai\","+text(shape)+",[0,0,1],0,[0,0,0],"+point_text(v)+"]]";
+        return "[\""+kind+"\",[\"rotate\","+text(shape)+",[0,0,1],0,[0,0,0],"+point_text(v)+"]]";
     };
     auto box_feat=[](const std::string& kind,const Box64& z,const I64 v[3]) {
         I64 lo[3],size[3];
         for (int k=0;k<3;++k) { lo[k]=z.lo[k]+v[k]; size[k]=z.hi[k]-z.lo[k]; }
         return "[\""+kind+"\",[\"box\","+point_text(lo)+","+point_text(size)+"]]";
     };
-    // The raw shape of Y as an intersection: snij with the primitive, then the min and snij shapes (A n (Y0 -
+    // The raw shape of Y as an intersection: intersect with the primitive, then the subtract and intersect shapes (A n (Y0 -
     // Y1 ...) = ((A n Y0) - Y1) ...); with core = true also minus the zones. S: the intersection of the two
     // boxes (frame of A). Every overlap lies inside it; zones outside do not matter.
     Box64 s;
@@ -686,8 +686,8 @@ std::pair<Project::Verdict,std::string> Project::Inner::compare(const Shape& A,c
     s.empty=false;
     auto as_slice=[&](const Shape& Y,const I64 v[3],bool kernel) {
         std::string u;
-        for (std::size_t i=0;i<Y.raw.size();++i) u+=","+shifted(i==0?"snij":Y.raw[i].a[0].s,Y.raw[i].a[1],v);
-        if (kernel) for (auto& z:Y.zones) if (inner_overlap(apply_motion(z,Mat{},v),s)) u+=","+box_feat("min",z,v);
+        for (std::size_t i=0;i<Y.raw.size();++i) u+=","+shifted(i==0?"intersect":Y.raw[i].a[0].s,Y.raw[i].a[1],v);
+        if (kernel) for (auto& z:Y.zones) if (inner_overlap(apply_motion(z,Mat{},v),s)) u+=","+box_feat("subtract",z,v);
         return u;
     };
     // The raw shape of X in its own frame (v: from A to X), at once restricted to S (the exact boxes contain
@@ -697,14 +697,14 @@ std::pair<Project::Verdict,std::string> Project::Inner::compare(const Shape& A,c
         for (std::size_t i=0;i<X.raw.size();++i) u+=(i?",":"")+text(X.raw[i]);
         const Box64 sx=apply_motion(s,Mat{},v);
         const I64 zero[3]={0,0,0};
-        if (A.box_exact && B.box_exact) u+=","+box_feat("snij",sx,zero);
-        if (kernel) for (auto& z:X.zones) if (inner_overlap(z,sx)) u+=","+box_feat("min",z,zero);
+        if (A.box_exact && B.box_exact) u+=","+box_feat("intersect",sx,zero);
+        if (kernel) for (auto& z:X.zones) if (inner_overlap(z,sx)) u+=","+box_feat("subtract",z,zero);
         return u;
     };
     const I64 zero[3]={0,0,0};
     I64 md[3];
     for (int k=0;k<3;++k) md[k]=-d[k];
-    // A with B itself, when one of the two consists only of a primitive with min and snij shapes: one recipe.
+    // A with B itself, when one of the two consists only of a primitive with subtract and intersect shapes: one recipe.
     for (int flank=0;flank<2;++flank) {
         const Shape& X=flank?B:A;
         const Shape& Y=flank?A:B;
@@ -729,13 +729,13 @@ std::pair<Project::Verdict,std::string> Project::Inner::compare(const Shape& A,c
                 Box64 z=apply_motion(B.zones[j],Mat{},d);
                 if (A.box_exact && !inner_overlap(z,A.box)) continue; // the exact box also contains the raw shape
                 ++exact;
-                loose=build_ops(raw_text(A,false,zero)+","+box_feat("snij",z,zero)).empty;
+                loose=build_ops(raw_text(A,false,zero)+","+box_feat("intersect",z,zero)).empty;
             }
             for (std::size_t i=0;loose && i<A.zones.size();++i) {
                 Box64 z=apply_motion(A.zones[i],Mat{},md);
                 if (B.box_exact && !inner_overlap(z,B.box)) continue;
                 ++exact;
-                loose=build_ops(raw_text(B,false,md)+","+box_feat("snij",z,zero)).empty;
+                loose=build_ops(raw_text(B,false,md)+","+box_feat("intersect",z,zero)).empty;
             }
             for (std::size_t i=0;loose && i<A.zones.size();++i)
                 for (std::size_t j=0;loose && j<B.zones.size();++j)
@@ -744,7 +744,7 @@ std::pair<Project::Verdict,std::string> Project::Inner::compare(const Shape& A,c
             if (reason.empty()) reason="the solids come close only within the zones of their edge operations";
         } catch (const std::exception& e) { note("envelopes",e); }
     }
-    if (reason.empty()) reason="neither consists of primitives with min and snij";
+    if (reason.empty()) reason="neither consists of primitives with subtract and intersect";
     return {Verdict::undecided,reason};
 }
 
@@ -1020,7 +1020,7 @@ Project::Hit Project::touch(P o,P r) const {
             rl[k]=R[0][k]*rw[0]+R[1][k]*rw[1]+R[2][k]*rw[2];
         }
         const auto& w=*v.mesh;
-        const auto per=w.face_per_triangle();
+        const auto per=w.triangle_faces();
         for (std::size_t t=0;t+2<w.triangles.size();t+=3) {
             double p[3][3];
             for (int c=0;c<3;++c) for (int k=0;k<3;++k) p[c][k]=w.points[3*std::size_t(w.triangles[t+std::size_t(c)])+std::size_t(k)];

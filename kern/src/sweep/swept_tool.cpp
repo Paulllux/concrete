@@ -18,11 +18,11 @@ Part rev_part(const V3& p0, const V3& p1, std::vector<V2> profile) {
     return d;
 }
 void read_parts(const Json& j, std::vector<Part>& out) {
-    if (is_kind(j, "unie")) {
+    if (is_kind(j, "union")) {
         for (std::size_t i = 1; i < j.size(); ++i) read_parts(j[i], out);
         return;
     }
-    if (is_kind(j, "omw")) {
+    if (is_kind(j, "revolved")) {
         Part d;
         d.p = j[1].v3(); d.a = unit(j[2].v3());
         for (auto& q : j[3].a) {
@@ -33,13 +33,13 @@ void read_parts(const Json& j, std::vector<Part>& out) {
         out.push_back(d);
         return;
     }
-    if (is_kind(j, "cilinder")) {
+    if (is_kind(j, "cylinder")) {
         const V3 p0 = j[1].v3(), p1 = j[2].v3();
         const double L = norm(p1 - p0), r = j[3].num();
         out.push_back(rev_part(p0, p1, {{0, 0}, {0, r}, {L, r}, {L, 0}}));
         return;
     }
-    if (is_kind(j, "kegel")) {
+    if (is_kind(j, "cone")) {
         const V3 p0 = j[1].v3(), p1 = j[2].v3();
         const double L = norm(p1 - p0), r0 = j[3].num(), r1 = j[4].num();
         std::vector<V2> pr{{0, 0}};
@@ -49,7 +49,7 @@ void read_parts(const Json& j, std::vector<Part>& out) {
         out.push_back(rev_part(p0, p1, pr));
         return;
     }
-    if (is_kind(j, "buis")) {
+    if (is_kind(j, "tube")) {
         const V3 p0 = j[1].v3(), p1 = j[2].v3();
         const double L = norm(p1 - p0), r0 = j[3].num(), r1 = j[4].num();
         if (!(r1 > r0 && r0 > 0)) refuse("tube: radii");
@@ -60,13 +60,13 @@ void read_parts(const Json& j, std::vector<Part>& out) {
         Part d; d.kind = Part::torus; d.t = read_torus(j); out.push_back(d);
         return;
     }
-    if (is_kind(j, "ellipsoide")) {
+    if (is_kind(j, "ellipsoid")) {
         Part d; d.kind = Part::ellipsoid; d.c = j[1].v3(); d.half_axis = j[2].v3();
         for (double x : d.half_axis) if (!(x > 0)) refuse("ellipsoid: semi-axis not positive");
         out.push_back(d);
         return;
     }
-    if (is_kind(j, "doos")) {
+    if (is_kind(j, "cuboid")) {
         Part d; d.kind = Part::box; d.d = read_box(j); out.push_back(d);
         return;
     }

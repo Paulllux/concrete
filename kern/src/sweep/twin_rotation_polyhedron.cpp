@@ -4,41 +4,27 @@
 // changes composition when a line passes through a vertex; between two such moments every piece of the loop is a
 // smoothly moving line segment and hence a patch. Together with the back in the start position and the front in the
 // end position the patches form a closed candidate, which sweep/trim.cpp bounds.
+#include "sweep/motion_depth.h"
 #include "sweep/trim.h"
+#include "sweep/twin_rotation.h"
 #include <algorithm>
 #include <map>
 #include <iostream>
 #include <cstdlib>
 #include "core/libm.h"
+#include "core/instr.h"
 
 namespace wkern::body_sweep {
 namespace {
-V3 roll(V3 x,V3 axis,double h) {
-    double c=dmath::cos(h);
-    return c*x+dmath::sin(h)*cross(axis,x)+((1-c)*dot(x,axis))*axis;
-}
-
-// x = R_B(l t) (A + R_A(k t)(p - A) - B) + B
-struct Two {
-    V3 A,a,B,b;
-    double k,l;
-    V3 place(V3 p,double t) const {return roll(A+roll(p-A,a,k*t)-B,b,l*t)+B;}
-    V3 back(V3 x,double t) const {return roll(roll(x-B,b,-l*t)+B-A,a,-k*t)+A;}
-    V3 direction(V3 n,double t) const {return roll(roll(n,a,k*t),b,l*t);}
-    // R^T dx/dt = k a x (p-A) + l (R_A^T b) x (p - A + R_A^T (A-B))
-    V3 speed(V3 p,double t) const {
-        V3 c=roll(b,a,-k*t);
-        return k*cross(a,p-A)+l*cross(c,p-A+roll(A-B,a,-k*t));
-    }
-};
-
 struct Polyhedron {
     std::vector<V3> p;
     std::vector<std::vector<int>> face;  // counter-clockwise seen from outside
     std::vector<V3> n;
     std::vector<double> h;
+    double size=0;                       // largest coordinate
     std::map<std::pair<int,int>,int> left;  // oriented edge i->j belongs to face
     void close() {
+        for(auto& q:p) for(double c:q) size=std::max(size,instr::abs(c));
         for(int f=0;f<int(face.size());++f) {
             auto& v=face[f];
             V3 s{};
@@ -50,7 +36,7 @@ struct Polyhedron {
         }
         for(auto& [e,f]:left) if(!left.count({e.second,e.first})) refuse("polyhedron: open edge");
         for(int f=0;f<int(face.size());++f) for(size_t i=0;i<p.size();++i)
-            if(dot(n[f],p[i])>h[f]+1e-12*(1+std::abs(h[f]))) refuse("polyhedron not convex");
+            if(dot(n[f],p[i])>h[f]+1e-12*(1+instr::abs(h[f]))) refuse("polyhedron not convex");
     }
     double distance(V3 q) const {
         double d=-1e300;
@@ -67,44 +53,53 @@ struct Tumble {
     Polyhedron v;
     Two m;
     double ta,tb;
-    double s(int f,V3 q,double t) const {return dot(v.n[f],m.speed(q,t));}
-    V3 point(const End& e,double t) const {
-        if(e.kind==0) return v.p[e.i];
-        if(e.kind==1) return v.p[e.j];
-        double a=s(e.face,v.p[e.i],t),b=s(e.face,v.p[e.j],t);
-        double l=a/(a-b);
-        return v.p[e.i]+l*(v.p[e.j]-v.p[e.i]);
+    // n.V at a point of the solid; V is the velocity field at the moment asked for
+    double s(int f,const V3& q,const Speed& V) const {return dot(v.n[f],V(q));}
+    // An end point and its time derivative.
+    struct Moving {V3 x,dx;};
+    Moving moving(const End& e,const Speed& V) const {
+        const V3 &p=v.p[e.i],&q=v.p[e.j];
+        if(e.kind<2) return {e.kind==0?p:q,{0,0,0}};
+        const double a=s(e.face,p,V),b=s(e.face,q,V);
+        const double da=dot(v.n[e.face],V.rate(p)),db=dot(v.n[e.face],V.rate(q));
+        return {p+(a/(a-b))*(q-p),((a*db-b*da)/((a-b)*(a-b)))*(q-p)};
     }
-    // Time derivatives: of n.V at a fixed point of the solid and of an end point.
-    double ds(int f,V3 q,double t) const {
-        V3 c=roll(m.b,m.a,-m.k*t),w=roll(m.A-m.B,m.a,-m.k*t);
-        V3 dc=-m.k*cross(m.a,c),dw=-m.k*cross(m.a,w);
-        return dot(v.n[f],m.l*(cross(dc,q-m.A+w)+cross(c,dw)));
+    V3 point(const End& e,const Speed& V) const {
+        if(e.kind<2) return v.p[e.kind==0?e.i:e.j];
+        const double a=s(e.face,v.p[e.i],V),b=s(e.face,v.p[e.j],V);
+        return v.p[e.i]+(a/(a-b))*(v.p[e.j]-v.p[e.i]);
     }
-    V3 dpoint(const End& e,double t) const {
-        if(e.kind<2) return {0,0,0};
-        double a=s(e.face,v.p[e.i],t),b=s(e.face,v.p[e.j],t);
-        double da=ds(e.face,v.p[e.i],t),db=ds(e.face,v.p[e.j],t);
-        return ((a*db-b*da)/((a-b)*(a-b)))*(v.p[e.j]-v.p[e.i]);
+    // Between two end points at one moment: the piece itself and det(dF/ds, dF/dt, outward) in the frame of the solid,
+    // affine in s.
+    struct Span {
+        Moving p,q;
+        Speed V;
+        V3 outer;
+        double fold(double s) const {
+            const V3 x=p.x+s*(q.x-p.x),dx=p.dx+s*(q.dx-p.dx);
+            return dot(cross(q.x-p.x,V(x)+dx),outer);
+        }
+    };
+    Span span(const End& e1,const End& e2,double t,const V3& outer) const {
+        const Speed V=m.speed(t);
+        return {moving(e1,V),moving(e2,V),V,outer};
     }
-    // det(dF/ds, dF/dt, outward) in the frame of the solid, affine in s.
-    double fold(const End& e1,const End& e2,double s,double t,V3 outer) const {
-        V3 p=point(e1,t),q=point(e2,t);
-        V3 x=p+s*(q-p),dx=dpoint(e1,t)+s*(dpoint(e2,t)-dpoint(e1,t));
-        return dot(cross(q-p,m.speed(x,t)+dx),outer);
-    }
-    double depth(V3 x) const {
-        constexpr int N=512;
-        std::vector<double> d(N+1);
-        for(int i=0;i<=N;++i) d[i]=v.distance(m.back(x,ta+(tb-ta)*i/N));
-        double best=*std::min_element(d.begin(),d.end());
-        for(int i=1;i<N;++i) if(d[i]<=d[i-1] && d[i]<=d[i+1]) {
+    // Smallest distance over the whole motion, or a value below `enough` if the depth lies below it.
+    static constexpr int N=512;
+    std::vector<Two::Inverse> back;   // at ta+(tb-ta)*i/N
+    double depth(const V3& x,double enough=-1e300) const {
+        const double far=norm(x-m.B)+norm(m.B-m.A),rounding=1e-11*(norm(x)+norm(m.A)+norm(m.B)+v.size);
+        const double step=(instr::abs(m.k)*far+instr::abs(m.l)*norm(cross(m.b,x-m.B)))*(tb-ta)/N+rounding;
+        const auto s=low_samples<N>([&](int i){return v.distance(back[size_t(i)](x));},step,enough);
+        double best=s.lowest;
+        if(best<enough) return best;
+        for(int i=1;i<N;++i) if(s.f[size_t(i)]<=best+step && s.valley(i)) {
             double lo=ta+(tb-ta)*(i-1)/N,hi=ta+(tb-ta)*(i+1)/N;
             for(int k=0;k<40;++k) {
                 double p=(2*lo+hi)/3,q=(lo+2*hi)/3;
-                if(v.distance(m.back(x,p))<v.distance(m.back(x,q))) hi=q; else lo=p;
+                if(v.distance(m.back(p)(x))<v.distance(m.back(q)(x))) hi=q; else lo=p;
             }
-            best=std::min(best,v.distance(m.back(x,(lo+hi)/2)));
+            best=std::min(best,v.distance(m.back((lo+hi)/2)(x)));
         }
         return best;
     }
@@ -148,15 +143,19 @@ std::shared_ptr<Tumble> read_tumble(Polyhedron v,const Json& bw) {
     T->ta=bw[1].num()*PI/180;
     T->tb=bw[2].num()*PI/180;
     if(!(T->ta<T->tb)) refuse("tumble: empty angle interval");
+    for(int i=0;i<=T->N;++i) T->back.push_back(T->m.back(T->ta+(T->tb-T->ta)*i/T->N));
     return T;
 }
 
 // Size of the swept region from the vertices in all positions.
 double sweep_size(const Tumble& tu,V3& lo,V3& hi) {
     lo=tu.v.p[0];hi=lo;
-    for(int i=0;i<=64;++i) for(auto q:tu.v.p) {
-        V3 x=tu.m.place(q,tu.ta+(tu.tb-tu.ta)*i/64);
-        for(int k=0;k<3;++k){lo[k]=std::min(lo[k],x[k]);hi[k]=std::max(hi[k],x[k]);}
+    for(int i=0;i<=64;++i) {
+        const auto at=tu.m.at(tu.ta+(tu.tb-tu.ta)*i/64);
+        for(auto& q:tu.v.p) {
+            const V3 x=at.place(q);
+            for(int k=0;k<3;++k){lo[k]=std::min(lo[k],x[k]);hi[k]=std::max(hi[k],x[k]);}
+        }
     }
     return norm(hi-lo);
 }
@@ -169,17 +168,19 @@ void enveloping(const std::shared_ptr<Tumble>& T,Bounding& b,int part) {
     // moments at which a contact line passes through a vertex
     std::vector<double> t{ta,tb};
     for(int f=0;f<int(v.face.size());++f) for(int q:v.face[f])
-        for(double r:zeros([&](double x){return tu.s(f,v.p[q],x);},ta,tb)) t.push_back(r);
+        for(double r:zeros([&](double x){return tu.s(f,v.p[q],tu.m.speed(x));},ta,tb)) t.push_back(r);
     // moments at which the contact lines of both faces of an edge meet on that edge
     for(auto& [ij,f]:v.left) {
         auto [i,j]=ij;
         if(i>j) continue;
         int g2=v.left.at({j,i});
         auto psi=[&,i=i,j=j,f=f](double x) {
-            return tu.s(f,v.p[i],x)*tu.s(g2,v.p[j],x)-tu.s(f,v.p[j],x)*tu.s(g2,v.p[i],x);
+            const Speed V=tu.m.speed(x);
+            return tu.s(f,v.p[i],V)*tu.s(g2,v.p[j],V)-tu.s(f,v.p[j],V)*tu.s(g2,v.p[i],V);
         };
         for(double r:zeros(psi,ta,tb)) {
-            double a=tu.s(f,v.p[i],r),c=tu.s(f,v.p[j],r);
+            const Speed V=tu.m.speed(r);
+            double a=tu.s(f,v.p[i],V),c=tu.s(f,v.p[j],V);
             double l=a/(a-c);
             if(l>-.01 && l<1.01) t.push_back(r);
         }
@@ -190,7 +191,7 @@ void enveloping(const std::shared_ptr<Tumble>& T,Bounding& b,int part) {
     moments.back()=tb;
     // limit the rotation per patch
     std::vector<double> bound{moments[0]};
-    double fast=std::abs(T->m.k)+std::abs(T->m.l);
+    double fast=instr::abs(T->m.k)+instr::abs(T->m.l);
     for(size_t i=1;i<moments.size();++i) {
         int n=std::max(1,int(std::ceil((moments[i]-moments[i-1])*fast/.5)));
         for(int j=1;j<=n;++j) bound.push_back(moments[i-1]+(moments[i]-moments[i-1])*j/n);
@@ -200,14 +201,13 @@ void enveloping(const std::shared_ptr<Tumble>& T,Bounding& b,int part) {
     const double S=sweep_size(tu,lo,hi);
     // Fold of a patch: where the contact line across a side face (or along an edge) stands still for a moment and
     // returns, the normal of the patch reverses. In the parameter along the piece det(d/ds, d/dt, outward) is affine.
-    auto J=[T](End e1,End e2,double s,double t,V3 outer) {return T->fold(e1,e2,s,t,outer);};
     bool collect=false;
     std::vector<double> fold_moment;
     auto add_patch=[&](End e1,End e2,double t0,double t1,V3 outer,std::string name) {
         if(collect) {
             // moments at which the fold reaches an end of the piece
             for(double s0:{0.,1.}) {
-                auto g=[&](double t){return J(e1,e2,s0,t,outer);};
+                auto g=[&](double t){return tu.span(e1,e2,t,outer).fold(s0);};
                 constexpr int N=32;
                 double prior=g(t0);
                 for(int i=1;i<=N;++i) {
@@ -225,7 +225,8 @@ void enveloping(const std::shared_ptr<Tumble>& T,Bounding& b,int part) {
             return;
         }
         {
-            double tm=(t0+t1)/2,j0=J(e1,e2,0,tm,outer),j1=J(e1,e2,1,tm,outer);
+            const auto mid=tu.span(e1,e2,(t0+t1)/2,outer);
+            const double j0=mid.fold(0),j1=mid.fold(1);
             if(j0*j1<0) {
                 // Two patches on both sides of the fold, each oriented outward.
                 auto txt=[](End e){return std::to_string(e.i)+">"+std::to_string(e.j)+"/"+std::to_string(e.kind)+"/"+std::to_string(e.face);};
@@ -234,53 +235,54 @@ void enveloping(const std::shared_ptr<Tumble>& T,Bounding& b,int part) {
                     Candidate k;
                     k.part=part;
                     k.name=name+" "+txt(e1)+" "+txt(e2)+(flank?" fold-1":" 0-fold")+" t "+std::to_string(t0*180/PI)+".."+std::to_string(t1*180/PI);
-                    k.f=[T,J,e1,e2,t0,t1,outer,flank,around](double s,double r) {
+                    k.f=[T,e1,e2,t0,t1,outer,flank,around](double s,double r) {
                         double t=t0+r*(t1-t0);
-                        double a0=J(e1,e2,0,t,outer),a1=J(e1,e2,1,t,outer);
+                        const auto piece=T->span(e1,e2,t,outer);
+                        double a0=piece.fold(0),a1=piece.fold(1);
                         // Do not truncate: the continuation outside the domain stays smooth.
                         double sv=a0/(a0-a1);
                         double lo=flank?sv:0,hi=flank?1:sv;
                         if(around) s=1-s;
                         double u=lo+s*(hi-lo);
-                        V3 p=T->point(e1,t),q=T->point(e2,t);
-                        return T->m.place(p+u*(q-p),t);
+                        return T->m.at(t).place(piece.p.x+u*(piece.q.x-piece.p.x));
                     };
                     b.patches.push_back(std::move(k));
                 }
                 return;
             }
         }
-        auto field=[T,e1,e2,t0,t1](double s,double r) {
-            double t=t0+r*(t1-t0);
-            V3 p=T->point(e1,t),q=T->point(e2,t);
-            return T->m.place(p+s*(q-p),t);
+        auto field=[&T,t0,t1](End e1,End e2) {
+            return [T,e1,e2,t0,t1](double s,double r) {
+                double t=t0+r*(t1-t0);
+                const Speed V=T->m.speed(t);
+                V3 p=T->point(e1,V),q=T->point(e2,V);
+                return T->m.at(t).place(p+s*(q-p));
+            };
         };
         double tm=(t0+t1)/2;
         constexpr double h=1e-5;
-        V3 n=cross(field(.5+h,.5)-field(.5-h,.5),field(.5,.5+h)-field(.5,.5-h));
+        const auto f=field(e1,e2);
+        V3 n=cross(f(.5+h,.5)-f(.5-h,.5),f(.5,.5+h)-f(.5,.5-h));
         if(!(norm(n)>0)) refuse("tumble: stationary piece of the contact loop");
         Candidate k;
         k.part=part;
-        if(dot(n,T->m.direction(outer,tm))<0) std::swap(e1,e2);
+        if(dot(n,T->m.at(tm).direction(outer))<0) std::swap(e1,e2);
         auto txt=[](End e){return std::to_string(e.i)+">"+std::to_string(e.j)+"/"+std::to_string(e.kind)+"/"+std::to_string(e.face);};
         k.name=name+" "+txt(e1)+" "+txt(e2)+" t "+std::to_string(t0*180/PI)+".."+std::to_string(t1*180/PI);
-        k.f=[T,e1,e2,t0,t1](double s,double r) {
-            double t=t0+r*(t1-t0);
-            V3 p=T->point(e1,t),q=T->point(e2,t);
-            return T->m.place(p+s*(q-p),t);
-        };
+        k.f=field(e1,e2);
         b.patches.push_back(std::move(k));
     };
     auto all=[&](const std::vector<double>& bound) {
     for(size_t g=0;g+1<bound.size();++g) {
-        double t0=bound[g],t1=bound[g+1],tm=(t0+t1)/2;
+        double t0=bound[g],t1=bound[g+1];
+        const Speed V=tu.m.speed((t0+t1)/2);
         // side faces
         for(int f=0;f<int(v.face.size());++f) {
             auto& c=v.face[f];
             std::vector<End> e;
             for(size_t i=0;i<c.size();++i) {
                 int p=c[i],q=c[(i+1)%c.size()];
-                if((tu.s(f,v.p[p],tm)<0)!=(tu.s(f,v.p[q],tm)<0)) e.push_back({p,q,2,f});
+                if((tu.s(f,v.p[p],V)<0)!=(tu.s(f,v.p[q],V)<0)) e.push_back({p,q,2,f});
             }
             if(e.empty()) continue;
             if(e.size()!=2) refuse("tumble: contact line cuts a side face more than twice");
@@ -291,7 +293,7 @@ void enveloping(const std::shared_ptr<Tumble>& T,Bounding& b,int part) {
             auto [i,j]=ij;
             if(i>j) continue;
             int g2=v.left.at({j,i});
-            double fi=tu.s(f,v.p[i],tm),fj=tu.s(f,v.p[j],tm),gi=tu.s(g2,v.p[i],tm),gj=tu.s(g2,v.p[j],tm);
+            double fi=tu.s(f,v.p[i],V),fj=tu.s(f,v.p[j],V),gi=tu.s(g2,v.p[i],V),gj=tu.s(g2,v.p[j],V);
             std::vector<std::pair<double,End>> c{{0.,{i,j,0,-1}},{1.,{i,j,1,-1}}};
             if((fi<0)!=(fj<0)) c.push_back({fi/(fi-fj),{i,j,2,f}});
             if((gi<0)!=(gj<0)) c.push_back({gi/(gi-gj),{i,j,2,g2}});
@@ -321,17 +323,19 @@ void enveloping(const std::shared_ptr<Tumble>& T,Bounding& b,int part) {
     // back in the start position, front in the end position
     for(int flank:{-1,1}) {
         double t0=flank<0?ta:tb;
+        const auto at=T->m.at(t0);
+        const Speed V=T->m.speed(t0);
         for(int f=0;f<int(v.face.size());++f) {
             auto& c=v.face[f];
             std::vector<V3> many;
             for(size_t i=0;i<c.size();++i) {
                 int p=c[i],q=c[(i+1)%c.size()];
-                auto side=[&](double l){V3 x=v.p[p]+l*(v.p[q]-v.p[p]);return flank*tu.s(f,x,t0);};
+                auto side=[&](double l){V3 x=v.p[p]+l*(v.p[q]-v.p[p]);return flank*tu.s(f,x,V);};
                 std::vector<double> l;
                 if(side(0)>=0) l.push_back(0);
                 int g2=v.left.at({q,p});
                 for(int h:{f,g2}) {
-                    double a=tu.s(h,v.p[p],t0),b2=tu.s(h,v.p[q],t0);
+                    double a=tu.s(h,v.p[p],V),b2=tu.s(h,v.p[q],V);
                     if((a<0)!=(b2<0)) {
                         double r=a/(a-b2);
                         if(r>0 && r<1 && side(r)>=-1e-14*S) l.push_back(r);
@@ -346,8 +350,8 @@ void enveloping(const std::shared_ptr<Tumble>& T,Bounding& b,int part) {
             if(many.size()>1 && norm(many.front()-many.back())<1e-12*S) many.pop_back();
             if(many.size()<3) continue;
             std::vector<V3> w;
-            for(auto q:many) w.push_back(T->m.place(q,t0));
-            V3 nw=T->m.direction(v.n[f],t0);
+            for(auto q:many) w.push_back(at.place(q));
+            V3 nw=at.direction(v.n[f]);
             V3 X=unit(w[1]-w[0]);
             X=unit(X-dot(X,nw)*nw);
             V3 Y=cross(nw,X);
@@ -381,7 +385,7 @@ void enveloping(const std::shared_ptr<Tumble>& T,Bounding& b,int part) {
 
 void polyhedron_tumble(Shell& shell,const Json& tool,const Json& bw) {
     Polyhedron v;
-    if(is_kind(tool,"doos")) {
+    if(is_kind(tool,"cuboid")) {
         auto d=read_box(tool);
         for(int i=0;i<8;++i) v.p.push_back(d.point(i&4?d.hi[0]:d.lo[0],i&2?d.hi[1]:d.lo[1],i&1?d.hi[2]:d.lo[2]));
         v.face={{0,1,3,2},{4,6,7,5},{0,4,5,1},{2,3,7,6},{0,2,6,4},{1,5,7,3}};
@@ -395,7 +399,7 @@ void polyhedron_tumble(Shell& shell,const Json& tool,const Json& bw) {
     const double S=b.scale;
     enveloping(T,b,0);
     b.choose=[T,S](V3 x,int) {
-        double d=T->depth(x);
+        double d=T->depth(x,-1e-6*S);
         if(d>-1e-9*S) return 1;
         if(d<-1e-6*S) return -1;
         return 0;
@@ -418,7 +422,7 @@ struct Stomp {
         const Json* j=&tool;
         V3 ap{},ar{0,0,1};
         double angle=0;
-        if(is_kind(tool,"draai")) {
+        if(is_kind(tool,"rotate")) {
             if(tool.size()!=4) return false;
             j=&tool[1];
             ap=tool[2][0].v3();
@@ -426,7 +430,7 @@ struct Stomp {
             ar=unit(tool[2][1].v3());
             angle=tool[3].num()*PI/180;
         }
-        if(!is_kind(*j,"piramidestomp") || j->size()!=6 || !is_kind((*j)[4],"trapezium")) return false;
+        if(!is_kind(*j,"pyramid_frustum") || j->size()!=6 || !is_kind((*j)[4],"trapezoid")) return false;
         auto rotate=[&](V3 p){return ap+roll(p-ap,ar,angle);};
         auto aim=[&](V3 r){return roll(r,ar,angle);};
         V3 O=rotate((*j)[1].v3()),M=rotate((*j)[2].v3())-O;
@@ -437,7 +441,7 @@ struct Stomp {
         auto& q=(*j)[4];
         double h=q[1].num(),b=q[2].num()/2,m=dmath::tan(q[3].num()*PI/180);
         double near=(*j)[5][0].num(),far=(*j)[5][1].num();
-        if(!(h>0 && b>h*std::abs(m) && near>0 && far>near)) refuse("truncated pyramid: invalid sizes");
+        if(!(h>0 && b>h*instr::abs(m) && near>0 && far>near)) refuse("truncated pyramid: invalid sizes");
         std::vector<V3> z;
         for(int i:{-1,1}) for(int l:{i,-i}) z.push_back(M+(i*h)*V+(l*(b-i*h*m))*U);
         for(auto& r:z) if(!(dot(axis,r)>0)) refuse("truncated pyramid: trapezoid not in front of the apex");
@@ -462,11 +466,11 @@ struct Rev {
     V3 O,Z,X,Y;
     std::vector<V2> pr;  // (rho, z), counter-clockwise
     void read(const Json& w) {
-        if(!is_kind(w,"omw") || w.size()!=4) refuse("workpiece is not a solid of revolution");
+        if(!is_kind(w,"revolved") || w.size()!=4) refuse("workpiece is not a solid of revolution");
         O=w[1].v3();
         if(!(norm(w[2].v3())>0)) refuse("solid of revolution: invalid axis");
         Z=unit(w[2].v3());
-        V3 a=std::abs(Z[0])<.9?V3{1,0,0}:V3{0,1,0};
+        V3 a=instr::abs(Z[0])<.9?V3{1,0,0}:V3{0,1,0};
         X=unit(a-dot(a,Z)*Z);
         Y=cross(Z,X);
         for(auto& q:w[3].a) {
@@ -476,10 +480,10 @@ struct Rev {
         if(pr.size()<3) refuse("solid of revolution: profile with fewer than three corners");
         double area=0;
         for(size_t i=0;i<pr.size();++i) area+=kr2(pr[i],pr[(i+1)%pr.size()]);
-        if(!(std::abs(area)>0)) refuse("solid of revolution: degenerate profile");
+        if(!(instr::abs(area)>0)) refuse("solid of revolution: degenerate profile");
         if(area<0) std::reverse(pr.begin(),pr.end());
     }
-    V3 point(double th,V2 q) const {return O+(q[0]*dmath::cos(th))*X+(q[0]*dmath::sin(th))*Y+q[1]*Z;}
+    V3 point(double th,V2 q) const {const auto t=dmath::sincos(th);return O+(q[0]*t.c)*X+(q[0]*t.s)*Y+q[1]*Z;}
     // Signed distance in the meridian plane, negative inside.
     double distance(V3 x) const {
         V3 d=x-O;
@@ -498,7 +502,7 @@ struct Rev {
     double size() const {
         double r=0,lo=1e300,hi=-1e300;
         for(auto q:pr) {r=std::max(r,q[0]);lo=std::min(lo,q[1]);hi=std::max(hi,q[1]);}
-        return std::sqrt(8*r*r+(hi-lo)*(hi-lo));
+        return instr::sqrt(8*r*r+(hi-lo)*(hi-lo));
     }
     // Every profile side in pieces of an eighth of a turn.
     void patches(Bounding& b,int part) const {
@@ -511,7 +515,7 @@ struct Rev {
                 Candidate kd;
                 kd.part=part;
                 kd.f=[self,a,c,t0,t1](double s,double r){return self.point(t0+s*(t1-t0),plus2(a,mul2(r,min2(c,a))));};
-                kd.name="omw "+std::to_string(i)+" "+std::to_string(k);
+                kd.name="revolved "+std::to_string(i)+" "+std::to_string(k);
                 b.patches.push_back(std::move(kd));
             }
         }
@@ -522,9 +526,9 @@ struct Rev {
 // Two coupled rotations with skew axes: the closed form of the crossed route does not hold. Then the general envelope
 // with bounding.
 bool polyhedron_skew(const Json& o) {
-    auto t=o.field("gereedschap"),w=o.field("werkstuk"),b=o.field("beweging"),op=o.field("bewerking");
-    if(!(t && w && b && op && op->s=="verschil" && is_kind(*t,"draai") && is_kind(*w,"omw") &&
-         is_kind(*b,"draaiingen") && (*b).size()==5 && (*t).size()==4 && is_kind((*t)[1],"piramidestomp")))
+    auto t=o.field("tool"),w=o.field("workpiece"),b=o.field("motion"),op=o.field("operation");
+    if(!(t && w && b && op && op->s=="difference" && is_kind(*t,"rotate") && is_kind(*w,"revolved") &&
+         is_kind(*b,"rotations") && (*b).size()==5 && (*t).size()==4 && is_kind((*t)[1],"pyramid_frustum")))
         return false;
     V3 O=(*t)[1][1].v3();
     V3 A=unit((*b)[3][1].v3()),B=unit((*b)[4][1].v3());
@@ -533,10 +537,10 @@ bool polyhedron_skew(const Json& o) {
 
 void polyhedron_operation(Shell& shell,const Json& o) {
     Stomp st;
-    if(!st.read(*o.field("gereedschap"))) refuse("tool is not a truncated pyramid");
+    if(!st.read(*o.field("tool"))) refuse("tool is not a truncated pyramid");
     Rev w;
-    w.read(*o.field("werkstuk"));
-    auto T=read_tumble(std::move(st.v),*o.field("beweging"));
+    w.read(*o.field("workpiece"));
+    auto T=read_tumble(std::move(st.v),*o.field("motion"));
     Bounding b;
     V3 lo,hi;
     double sv=sweep_size(*T,lo,hi);
@@ -553,14 +557,14 @@ void polyhedron_operation(Shell& shell,const Json& o) {
     b.choose=[T,w,S](V3 x,int part) {
         // Both distances are known up to rounding; thin regions between almost coinciding curves have small distances.
         if(part==0) {
-            double d=T->depth(x);
+            double d=T->depth(x,-1e-10*S);
             if(d>1e-10*S) return 1;
             if(d<-1e-10*S) return -1;
             return 0;
         }
         double dw=w.distance(x);
         if(dw>1e-10*S) return -1;
-        double d=T->depth(x);
+        double d=T->depth(x,-1e-10*S);
         if(d<-1e-10*S) return -1;
         if(dw<-1e-10*S) return 1;
         return 0;

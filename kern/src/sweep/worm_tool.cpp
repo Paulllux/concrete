@@ -1,18 +1,19 @@
 // A screw thread as tool, rotating about its own axis while the workpiece rotates. A full cycle leaves a
 // two-dimensional contact problem. All distances internally in rise per radian.
 #include "sweep/sweep_body.h"
+#include "core/memo.h"
 #include "sweep/swept_axis_shape.h"
-#include <map>
 #include <memory>
 #include <tuple>
 #include "core/libm.h"
+#include "core/instr.h"
 
 namespace wkern::body_sweep {
 namespace {
 template<class F> double root(double l,double r,const F& f) {
     const double a=f(l),b=f(r);
-    if (std::abs(a)<1e-14) return l;
-    if (std::abs(b)<1e-14) return r;
+    if (instr::abs(a)<1e-14) return l;
+    if (instr::abs(b)<1e-14) return r;
     if (!(a*b<0)) refuse("worm: zero crossing not enclosed");
     for (int i=0;i<54;++i) {
         const double t=.5*(l+r);
@@ -33,30 +34,30 @@ struct Worm {
     double tip() const {return PI/2-T*H;}
     double roof(double r) const {return zi+(zo-zi)*(r-ri)/(ro-ri);}
     V3 point(int i,double r,double phase,double z) const {
-        const double a=(2*PI*i+phase-x0)/n;
-        return s.back(L*V3{r*dmath::cos(a),r*dmath::sin(a),z});
+        const auto a=dmath::sincos((2*PI*i+phase-x0)/n);
+        return s.back(L*V3{r*a.c,r*a.s,z});
     }
     Surface lateral(double r) const {return cylinder(s.p,s.a,r*L);}
 };
 
 Worm read(const Json& o) {
-    const auto* op=o.field("bewerking");
-    const auto* w=o.field("werkstuk");
-    if (!op || op->s!="verschil" || !w || !is_kind(*w,"omw") || (*w)[3].size()!=4)
+    const auto* op=o.field("operation");
+    const auto* w=o.field("workpiece");
+    if (!op || op->s!="difference" || !w || !is_kind(*w,"revolved") || (*w)[3].size()!=4)
         refuse("worm: difference with a solid of revolution with a four-sided profile expected");
-    const auto& t=*o.field("gereedschap");
-    const auto& b=*o.field("beweging");
+    const auto& t=*o.field("tool");
+    const auto& b=*o.field("motion");
     const double L=t.size()>7?t[7].num():1.;
     const auto ex=unit(t[1][1].v3()),ez=unit((*w)[2].v3());
     const dv::System s{(*w)[1].v3(),ex,cross(ez,ex),ez};
-    if (!(L>0 && std::abs(dot(ex,ez))<1e-12 && norm(ex-unit(b[3][1].v3()))<1e-12 &&
+    if (!(L>0 && instr::abs(dot(ex,ez))<1e-12 && norm(ex-unit(b[3][1].v3()))<1e-12 &&
           norm(ez-unit(b[4][1].v3()))<1e-12 &&
           norm(cross(ex,b[3][0].v3()-t[1][0].v3()))<1e-10*L &&
           norm(cross(ez,b[4][0].v3()-s.p))<1e-10*L && b.size()==5))
         refuse("worm: the two rotation axes must be perpendicular to each other and along the axes of the solids");
     const double ratio=-b[3][2].num()/b[4][2].num();
-    if (!(ratio>=2 && ratio<=256 && std::abs(ratio-std::round(ratio))<1e-12 &&
-          std::abs(b[4][2].num()*(b[2].num()-b[1].num()))>=360-1e-10))
+    if (!(ratio>=2 && ratio<=256 && instr::abs(ratio-std::round(ratio))<1e-12 &&
+          instr::abs(b[4][2].num()*(b[2].num()-b[1].num()))>=360-1e-10))
         refuse("worm: whole cycle with an integer gear ratio required");
     const auto& p=(*w)[3];
     if (p[0][0].num()!=p[1][0].num() || p[1][1].num()!=p[2][1].num() || p[0][1].num()!=p[3][1].num())
@@ -78,7 +79,7 @@ struct Wheel {
     Worm d;
     double foot(double z) const {
         const double r=d.R+d.H;
-        return d.y0-std::sqrt(r*r-z*z);
+        return d.y0-instr::sqrt(r*r-z*z);
     }
     double touch(double y,double z) const {
         const double v=d.y0-y,r=dmath::hypot(v,z);
@@ -89,7 +90,7 @@ struct Wheel {
         if (!(d.k==0 && d.zi==d.zo && d.y0-d.ro>d.R-d.H && Z<d.R+d.H &&
               foot(0)>d.ri && foot(Z)<d.n && d.n<d.ro))
             refuse("worm: crest or core breaks through the disk");
-        const double xmax=std::sqrt(d.ro*d.ro-foot(0)*foot(0));
+        const double xmax=instr::sqrt(d.ro*d.ro-foot(0)*foot(0));
         if (!(d.xl< -xmax && d.xr>xmax)) refuse("worm: end face inside the disk");
         // D=y-n-C*x. At D=0 rho(y) must be strictly increasing: then there is at most one contact point per rho.
         // Isolate at the same time the lower bound of y*C²+y-n, so that the phase on the crest piece increases.
@@ -101,11 +102,11 @@ struct Wheel {
                 const double p=a+(d.ro-a)*i/N,q=p+(d.ro-a)/N,v=d.y0-q;
                 const double r=dmath::hypot(v,zmin),s=dmath::hypot(d.y0-p,zmax);
                 const double C=d.T*v/s+l/(l<0?r*r:s*s);
-                const double X=std::max(std::abs(p-d.n),std::abs(q-d.n))/C;
+                const double X=std::max(instr::abs(p-d.n),instr::abs(q-d.n))/C;
                 const double E=2*X*X*std::max(0.,h)*(d.y0-p)/(r*r*r*r);
                 if (!(C>0 && p*C*C+p>d.n && p*C>std::max(0.,d.n-p)/C+E))
                     refuse("worm: double contact on the disk edge possible");
-                const double phase=X*std::max(std::abs(1-d.n/p),std::abs(1-d.n/q))+
+                const double phase=X*std::max(instr::abs(1-d.n/p),instr::abs(1-d.n/q))+
                     d.n*dmath::pow(X/p,3)/3+dmath::atan(std::max(0.,h)/v)+PI/2-d.T*(r-d.R);
                 if (!(phase<PI)) refuse("worm: tooth faces of the disk can intersect each other");
             }
@@ -171,11 +172,11 @@ void disk(Shell& m,Worm d) {
 struct Crown {
     Worm d;
     double r;
-    double x(double y) const {return std::sqrt((r-y)*(r+y));}
+    double x(double y) const {return instr::sqrt((r-y)*(r+y));}
     double tip(double y) const {return d.R+d.H+d.k*x(y);}
     double vtip(double y) const {
         const double a=tip(y),b=y-d.y0;
-        return std::sqrt((a-b)*(a+b));
+        return instr::sqrt((a-b)*(a+b));
     }
     double ytip(double v,double begin,double end) const {
         return root(begin,end,[&](double y){return dmath::hypot(y-d.y0,v)-tip(y);});
@@ -292,13 +293,11 @@ struct Slice {
 // The profile is periodic. A cut at the same radius can be used for all teeth and for both adjacent surfaces.
 struct Contact {
     Worm d;
-    std::map<double,Slice> slices;
-    std::map<std::tuple<double,int,int,double>,V2> cache;
-    const Slice& op(double r) {return slices.try_emplace(r,Crown{d,r}).first->second;}
+    Memo<double,Slice> slices;
+    Memo<std::tuple<double,int,int,double>,V2> traces;
+    const Slice& op(double r) {return slices(r,[&]{return Slice(Crown{d,r});});}
     V2 trace(double r,int piece,int sense,double t) {
-        auto [it,created]=cache.try_emplace({r,piece,sense,t});
-        if (created) it->second=op(r).trace(piece,sense,t);
-        return it->second;
+        return traces({r,piece,sense,t},[&]{return op(r).trace(piece,sense,t);});
     }
     std::vector<double> knots() {
         if (!(d.ri>std::max(d.y0,double(d.n)) && d.y0>d.R+d.H+d.k*d.ro &&
@@ -313,10 +312,10 @@ struct Contact {
         };
         for (int j=0;j<64;++j) {
             const double a=d.ri+(d.ro-d.ri)*j/64,b=d.ri+(d.ro-d.ri)*(j+1)/64;
-            const double p=d.k*d.y0/std::sqrt(a*a-d.y0*d.y0);
+            const double p=d.k*d.y0/instr::sqrt(a*a-d.y0*d.y0);
             const double v=d.z0-std::max(d.roof(a),d.roof(b));
-            const double w=std::sqrt(a*a-d.xl*d.xl)-d.y0;
-            if (!(p<1 && v*std::sqrt(1-p*p)>d.R-d.H+d.k*std::sqrt(b*b-d.y0*d.y0) &&
+            const double w=instr::sqrt(a*a-d.xl*d.xl)-d.y0;
+            if (!(p<1 && v*instr::sqrt(1-p*p)>d.R-d.H+d.k*instr::sqrt(b*b-d.y0*d.y0) &&
                   w>0 && dmath::hypot(w,v)>d.R+d.H+d.k*d.xl))
                 refuse("worm: tooth root or end reaches the ring");
             op(a).validation();

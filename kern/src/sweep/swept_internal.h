@@ -1,6 +1,7 @@
 #pragma once
 // Internal helpers of the swept route: vectors, JSON, mesh, triangulation, quadrature.
 #include "core/instr.h"
+#include "core/libm.h"
 #include "core/types.h"
 #include <array>
 #include <cmath>
@@ -26,6 +27,18 @@ inline V3 cross(const V3& a, const V3& b) {
 }
 inline double norm(const V3& a) { return instr::sqrt(dot(a,a)); }
 inline V3 unit(const V3& a) { return (1/norm(a))*a; }
+// Rotation over the angle h about the unit vector axis. The sine and cosine are computed once: keep the object where
+// several vectors turn over the same angle.
+struct Turn {
+    V3 axis{};
+    double s = 0, c = 1;
+    Turn() = default;
+    Turn(const V3& axis_, double h) : axis(axis_) { const auto t = dmath::sincos(h); s = t.s; c = t.c; }
+    V3 operator()(const V3& x) const { return c*x + s*cross(axis,x) + ((1-c)*dot(x,axis))*axis; }
+};
+inline V3 roll(const V3& x, const V3& axis, double h) { return Turn(axis,h)(x); }
+// cos(h) x + sin(h) y
+inline V3 on_circle(double h, const V3& x, const V3& y) { const auto t = dmath::sincos(h); return t.c*x + t.s*y; }
 // Two unit vectors perpendicular to n and to each other, right-handed (u x v = n/|n|).
 void base_perpendicular(const V3& n, V3& u, V3& v);
 

@@ -238,14 +238,14 @@ Operation operation(const Value& op) {
         throw std::runtime_error("invalid operation");
     const auto& name = row[0].text;
     Operation b{};
-    if (name == "afschuin" || name == "afrond") {
-        b.kind = name == "afschuin" ? OpKind::chamfer : OpKind::fillet;
+    if (name == "chamfer" || name == "fillet") {
+        b.kind = name == "chamfer" ? OpKind::chamfer : OpKind::fillet;
         if (row.size() != 3 || row[1].kind != '{')
             throw std::runtime_error("invalid edge selection");
         const auto& sel = row[1];
-        const auto& kind = sel.required("soort").text;
+        const auto& kind = sel.required("kind").text;
         b.radius = radius(row[2]);
-        if (kind == "boven_rand") {
+        if (kind == "top_edges") {
             const auto& frame = sel.required("xyxy");
             if (frame.kind != '[' || frame.members.size() != 4)
                 throw std::runtime_error("invalid top edge");
@@ -255,13 +255,13 @@ Operation operation(const Value& op) {
                 b.corner[i] = micrometer(frame.members[i]);
                 b.sizes[i] = distance(b.corner[i], micrometer(frame.members[i+2]));
             }
-        } else if (kind == "lang_y") {
-            profile(b, sel.required("punten"), 1);
+        } else if (kind == "along_y") {
+            profile(b, sel.required("points"), 1);
             b.sizes[1] = micrometer(sel.required("min"));
-        } else if (kind == "randen" || kind == "namen") {
-            const auto& list = sel.required("lijst");
+        } else if (kind == "edges" || kind == "names") {
+            const auto& list = sel.required("list");
             if (list.kind != '[') throw std::runtime_error("list of edge choices expected");
-            b.choice = kind == "randen" ? Choice::edges : Choice::names;
+            b.choice = kind == "edges" ? Choice::edges : Choice::names;
             if (b.choice == Choice::edges) b.scale = 1000;
             for (const auto& w : list.members) {
                 if (b.choice == Choice::names) {
@@ -277,9 +277,9 @@ Operation operation(const Value& op) {
         return b;
     }
 
-    if (name == "basis") b.kind = OpKind::base;
-    else if (name == "min") b.kind = OpKind::min;
-    else if (name == "plus") b.kind = OpKind::plus;
+    if (name == "base") b.kind = OpKind::base;
+    else if (name == "subtract") b.kind = OpKind::min;
+    else if (name == "add") b.kind = OpKind::plus;
     else throw Unsupported("unknown operation " + name);
     if (row.size() != 2 || row[1].kind != '[' ||
         row[1].members.empty() || row[1].members[0].kind != '"')
@@ -352,8 +352,8 @@ Point direction(const Value& w) {
 // whole placement and compare on the decimal grid, without an angle tolerance.
 const Value* fixed_sphere(const Value& v) {
     auto& a=v.members;
-    if (a.size()==3 && a[0].text=="bol") return &v;
-    if (a.size()!=6 || a[0].text!="draai" || a[3].kind!='#') return nullptr;
+    if (a.size()==3 && a[0].text=="sphere") return &v;
+    if (a.size()!=6 || a[0].text!="rotate" || a[3].kind!='#') return nullptr;
     auto sphere=fixed_sphere(a[1]);
     if (!sphere) return nullptr;
     if (a[2].kind!='[' || direction(a[2])==Point{}) return nullptr;
@@ -366,13 +366,13 @@ const Value* fixed_sphere(const Value& v) {
 
 const Value& pack(const Value& v, std::shared_ptr<const Placement>& rotate) {
     if (v.kind!='[' || v.members.empty()) throw std::runtime_error("shape expected");
-    if (v.members[0].text!="draai") return v;
+    if (v.members[0].text!="rotate") return v;
     if (v.members.size()!=6) throw std::runtime_error("invalid rotation");
     const auto& shape=v.members[1];
     if (shape.kind!='[' || shape.members.empty()) throw std::runtime_error("missing shape in rotation");
     const Value* kernel=&shape;
     std::shared_ptr<const Placement> inner;
-    if (shape.members[0].text=="draai") {
+    if (shape.members[0].text=="rotate") {
         if (auto sphere=fixed_sphere(v)) return *sphere;
         // Nested rotation: the innermost placement works first.
         kernel=&pack(shape,inner);
@@ -452,13 +452,13 @@ void general(Case& g, const Value& ops) {
     auto old=[](const Value& op) {
         if (op.members.empty()) return false;
         const auto& s=op.members[0].text;
-        return s=="afschuin" || s=="afrond" || (op.members.size()==2 &&
+        return s=="chamfer" || s=="fillet" || (op.members.size()==2 &&
             !op.members[1].members.empty() && op.members[1].members[0].text=="prism_y");
     };
     for (const auto& op : ops.members) {
         if (old(op)) { axis_placement=false; continue; }
         if (op.kind!='[' || op.members.size()!=2) throw Unsupported("free edge operation");
-        if (op.members[0].text=="afrond_alles") { axis_placement=false; n=std::max(n,decimals(op.members[1])); continue; }
+        if (op.members[0].text=="fillet_all") { axis_placement=false; n=std::max(n,decimals(op.members[1])); continue; }
         std::shared_ptr<const Placement> rotate;
         const auto& v=pack(op.members[1],rotate).members;
         if (v.empty()) throw std::runtime_error("missing shape");
@@ -471,7 +471,7 @@ void general(Case& g, const Value& ops) {
         for (std::size_t i=1;i<v.size();++i) {
             if (i==1 && name=="cyl" && v[i].kind=='[') {
                 for (auto& x:v[i].members) start=std::max(start,decimals(x,256));
-            } else if (i+1!=v.size() || (name!="cyl" && name!="kegel")) sizes(sizes,v[i]);
+            } else if (i+1!=v.size() || (name!="cyl" && name!="cone")) sizes(sizes,v[i]);
         }
     }
     axis_placement=axis_placement && start>n && start>17;
@@ -489,11 +489,11 @@ void general(Case& g, const Value& ops) {
             continue;
         }
         const auto& s=op.members[0].text;
-        if (s=="basis") b.kind=OpKind::base;
-        else if (s=="min") b.kind=OpKind::min;
-        else if (s=="snij") b.kind=OpKind::cut;
-        else if (s=="plus") b.kind=OpKind::plus;
-        else if (s=="afrond_alles") {
+        if (s=="base") b.kind=OpKind::base;
+        else if (s=="subtract") b.kind=OpKind::min;
+        else if (s=="intersect") b.kind=OpKind::cut;
+        else if (s=="add") b.kind=OpKind::plus;
+        else if (s=="fillet_all") {
             b.kind=OpKind::fillet_all;
             b.radius=micrometer(op.members[1],n);
             if (b.radius<=0) throw std::runtime_error("invalid fillet");
@@ -501,7 +501,7 @@ void general(Case& g, const Value& ops) {
         } else throw Unsupported("unknown operation "+s);
         auto& v=pack(op.members[1],b.rotation).members;
         const auto& name=v[0].text;
-        if (name=="omw" && v.size()==3) {
+        if (name=="revolved" && v.size()==3) {
             b.shape=Shape::rev;
             b.direction={0,0,1};
             b.corner=point(v[2],n);
@@ -520,8 +520,8 @@ void general(Case& g, const Value& ops) {
             continue;
         }
         b.radius=micrometer(v[2],n);
-        if (name=="bol" && v.size()==3) b.shape=Shape::sphere;
-        else if ((name=="cyl" && v.size()==5) || (name=="kegel" && v.size()==6)) {
+        if (name=="sphere" && v.size()==3) b.shape=Shape::sphere;
+        else if ((name=="cyl" && v.size()==5) || (name=="cone" && v.size()==6)) {
             b.shape=name=="cyl" ? Shape::cyl : Shape::cone;
             b.direction=direction(v.back());
             b.length=micrometer(v[v.size()-2],n);
@@ -553,18 +553,18 @@ bool fine(Case& g,const Value& ops) {
         auto& b=row.emplace_back(Operation{});
         b.general=true;
         auto& s=op.members[0].text;
-        if (s=="basis") b.kind=OpKind::base;
-        else if (s=="min") b.kind=OpKind::min;
-        else if (s=="plus") b.kind=OpKind::plus;
-        else if (s=="snij") b.kind=OpKind::cut;
+        if (s=="base") b.kind=OpKind::base;
+        else if (s=="subtract") b.kind=OpKind::min;
+        else if (s=="add") b.kind=OpKind::plus;
+        else if (s=="intersect") b.kind=OpKind::cut;
         else return false;
         auto& v=pack(op.members[1],b.rotation).members;
         if (v.empty()) return false;
         auto& name=v.front().text;
         if (name=="box" && v.size()==3) b.shape=Shape::box;
-        else if (name=="bol" && v.size()==3) b.shape=Shape::sphere;
+        else if (name=="sphere" && v.size()==3) b.shape=Shape::sphere;
         else if (name=="cyl" && v.size()==5) b.shape=Shape::cyl;
-        else if (name=="kegel" && v.size()==6) b.shape=Shape::cone;
+        else if (name=="cone" && v.size()==6) b.shape=Shape::cone;
         else return false;
         auto q=std::make_shared<FineSizes>();
         int n=3;
@@ -621,16 +621,16 @@ std::optional<Value> simplify(const Value& ops) {
     const auto& a = ops.members[0];
     const auto& b = ops.members[1];
     if (a.kind != '[' || b.kind != '[' || a.members.size() != 2 || b.members.size() != 2 ||
-        a.members[0].text != "basis" || (b.members[0].text != "min" && b.members[0].text != "snij"))
+        a.members[0].text != "base" || (b.members[0].text != "subtract" && b.members[0].text != "intersect"))
         return {};
     const auto& base = a.members[1];
     const auto& shape = b.members[1];
-    const bool rotate = shape.kind == '[' && shape.members.size() == 6 && shape.members[0].text == "draai";
-    if (rotate && (base.kind != '[' || base.members.size() != 6 || base.members[0].text != "draai" ||
+    const bool rotate = shape.kind == '[' && shape.members.size() == 6 && shape.members[0].text == "rotate";
+    if (rotate && (base.kind != '[' || base.members.size() != 6 || base.members[0].text != "rotate" ||
                   !std::equal(shape.members.begin()+2,shape.members.end(),base.members.begin()+2,identical)))
         return {};
     const auto& slice = rotate ? shape.members[1] : shape;
-    if (slice.kind != '[' || slice.members.size() != 3 || slice.members[0].text != "doorsnede") return {};
+    if (slice.kind != '[' || slice.members.size() != 3 || slice.members[0].text != "intersection") return {};
     for (int j : {1,2}) {
         if (!identical(rotate ? base.members[1] : base,slice.members[j])) continue;
         Value out = ops;
@@ -644,7 +644,7 @@ std::optional<Value> simplify(const Value& ops) {
 bool is_slice(const Value& w) {
     if (w.kind!='[' || w.members.empty()) return false;
     auto& name=w.members.front().text;
-    return name=="doorsnede" || (name=="draai" && w.members.size()==6 && is_slice(w.members[1]));
+    return name=="intersection" || (name=="rotate" && w.members.size()==6 && is_slice(w.members[1]));
 }
 
 bool nested_slice(const Value& ops) {
@@ -658,7 +658,7 @@ bool nested_slice(const Value& ops) {
 // grid.
 Value split_slices(const Value& ops,std::vector<std::size_t>& continuation,bool with_operation) {
     Value row{'['};
-    const Value cut{'"',{},"snij"};
+    const Value cut{'"',{},"intersect"};
     for (auto& op:ops.members) {
         if(with_operation && (op.members.size()!=2 || !is_slice(op.members[1]))){
             row.members.push_back(op);
@@ -667,19 +667,19 @@ Value split_slices(const Value& ops,std::vector<std::size_t>& continuation,bool 
         if (op.kind!='[' || op.members.size()!=2 || op.members[0].kind!='"')
             throw Unsupported("shape operation expected in an intersection");
         auto& kind=op.members[0];
-        if (kind.text!="basis" && kind.text!="plus" && kind.text!="min" && kind.text!="snij")
+        if (kind.text!="base" && kind.text!="add" && kind.text!="subtract" && kind.text!="intersect")
             throw Unsupported("edge operation in an intersection");
         const auto begin=row.members.size();
         auto append=[&](auto& self_index,const Value& w,const Value* rotate)->void {
             if (w.kind!='[' || w.members.empty()) throw Unsupported("missing shape in an intersection");
             auto& name=w.members[0].text;
-            if (name=="doorsnede") {
+            if (name=="intersection") {
                 if (w.members.size()!=3) throw Unsupported("an intersection expects two shapes");
                 self_index(self_index,w.members[1],rotate);
                 self_index(self_index,w.members[2],rotate);
                 return;
             }
-            if (name=="draai" && w.members.size()==6 && is_slice(w.members[1])) {
+            if (name=="rotate" && w.members.size()==6 && is_slice(w.members[1])) {
                 if (rotate) throw Unsupported("nested rotations of an intersection");
                 self_index(self_index,w.members[1],&w);
                 return;
@@ -742,7 +742,7 @@ void shape(Op& b,const Value& w){
     require(!a.empty() && a[0].kind=='"',"missing shape");
     b.shape=a[0].text;
     auto& s=b.shape;
-    if(s=="draai" && !b.rotate && a.size()==6){
+    if(s=="rotate" && !b.rotate && a.size()==6){
         b.rotate=true;
         b.rot_axis=point3(a[2]); b.degrees=number(a[3]);
         b.center=point3(a[4]); b.shift=point3(a[5]);
@@ -751,7 +751,7 @@ void shape(Op& b,const Value& w){
     } else if(s=="box" && a.size()==3){
         b.angle=point3(a[1]); b.sizes=point3(a[2]);
         for(auto& x:b.sizes) require(x>0,"invalid box");
-    } else if((s=="cyl" && a.size()==5)||(s=="kegel" && a.size()==6)){
+    } else if((s=="cyl" && a.size()==5)||(s=="cone" && a.size()==6)){
         b.angle=point3(a[1]); b.radius=number(a[2]);
         b.end_radius=s=="cyl"?b.radius:number(a[3]);
         require(b.radius>=0 && b.end_radius>=0 && b.radius+b.end_radius>0,"invalid radii");
@@ -762,25 +762,25 @@ void shape(Op& b,const Value& w){
             b.direction=axis(b.axis);
         } else {
             b.direction=point3(a.back());
-            require(b.direction!=P{},"as ontbreekt");
+            require(b.direction!=P{},"as missing");
             b.axis=-1;
             for(int j=0;j<3;++j) if(b.direction[j]>0 && b.direction==b.direction[j]*axis(j)) b.axis=j;
         }
         if(b.axis>=0) b.sizes[b.axis]=b.length;
-    } else if((s=="bol" && a.size()==3)||(s=="torus" && a.size()==6)){
+    } else if((s=="sphere" && a.size()==3)||(s=="torus" && a.size()==6)){
         b.angle=point3(a[1]); b.radius=positive(a[2]);
         if(s=="torus"){
             b.end_radius=positive(a[3]); b.begin=number(a[4]); b.end=number(a[5]);
             b.direction=axis(2);
         }
-    } else if((s=="omw" && a.size()==3) ||
+    } else if((s=="revolved" && a.size()==3) ||
               ((s=="prism_x"||s=="prism_y"||s=="prism_z") && a.size()==4)){
         for(auto& p:list(a[1])){
             auto& v=list(p,2);
             b.profile.push_back({number(v[0]),number(v[1])});
         }
         require(b.profile.size()>=3,"incomplete profile");
-        if(s=="omw") b.angle=point3(a[2]);
+        if(s=="revolved") b.angle=point3(a[2]);
         else {
             b.axis=s.back()-'x';
             b.angle[b.axis]=number(a[2]);
@@ -793,11 +793,11 @@ std::vector<sweep::Loop10> section(const Value& w){
     for(auto& loop:list(w)){
         auto& l=list(loop);
         auto& v=out.emplace_back();
-        if(l.size()==3 && l[0].text=="cirkel"){
+        if(l.size()==3 && l[0].text=="circle"){
             v.points.push_back(point3(l[1]));
             v.radius=positive(l[2]);
         } else {
-            require(l.size()==2 && l[0].text=="veelhoek","invalid profile loop");
+            require(l.size()==2 && l[0].text=="polygon","invalid profile loop");
             for(auto& p:list(l[1])) v.points.push_back(point3(p));
             require(v.points.size()>=3,"profile loop too short");
         }
@@ -809,86 +809,86 @@ std::vector<sweep::Loop10> section(const Value& w){
 SweepRecipe read_sweep(const Value& ops){
     if(ops.members.empty()) return {};
     auto& base=ops.members.front().members;
-    if(base.size()<2 || base[0].text!="basis" || base[1].members.empty() ||
-       base[1].members[0].text!="veeg") return {};
+    if(base.size()<2 || base[0].text!="base" || base[1].members.empty() ||
+       base[1].members[0].text!="sweep") return {};
     list(ops);
     list(ops.members.front(),2);
     auto& w=list(base[1],2)[1];
-    auto& path=list(w.required("pad"));
+    auto& path=list(w.required("path"));
     require(!path.empty(),"empty sweep path");
     auto o=std::make_shared<sweep::Recipe>();
     o->kind=path[0].text;
-    if(o->kind=="boog" && path.size()==4){
+    if(o->kind=="arc" && path.size()==4){
         // The sweep route knows only a fixed profile and planar ends.
-        fields(w,{"profiel","pad"});
+        fields(w,{"profile","path"});
         require(ops.members.size()==1,"operation after a partial revolution not supported");
-        o->profile=section(w.required("profiel"));
+        o->profile=section(w.required("profile"));
         o->path={point3(path[1]),point3(path[2])};
         o->degrees=positive(path[3]);
         return o;
     }
-    o->profile=section(w.required("profiel"));
-    if(o->kind=="veelhoekpad"){
-        fields(w,{"profiel","pad"});
+    o->profile=section(w.required("profile"));
+    if(o->kind=="polygon_path"){
+        fields(w,{"profile","path"});
         require(path.size()==3,"polygon path without corner kind");
         o->angle=path[2].text;
-        require(o->angle=="rond" || o->angle=="verstek","unknown corner kind");
+        require(o->angle=="round" || o->angle=="miter","unknown corner kind");
         for(auto& node:list(path[1])){
             P p;
             int j=0;
             for(auto& x:list(node,3)){
                 if(x.kind=='['){
                     auto& a=list(x,2);
-                    require(a[0].text=="wortel","unknown path coordinate");
+                    require(a[0].text=="sqrt","unknown path coordinate");
                     p[j++]=root(number(a[1]));
                 } else p[j++]=number(x);
             }
             o->path.push_back(p);
         }
         require(o->path.size()>=3,"polygon path too short");
-    } else if(o->kind=="schroeflijn"){
-        fields(w,{"profiel","pad","stand","einde"});
+    } else if(o->kind=="helix"){
+        fields(w,{"profile","path","orientation","ending"});
         require(path.size()==5,"incomplete helix");
         o->path={point3(path[1]),point3(path[2])};
         o->pitch=number(path[3]);
         o->windings=positive(path[4]);
-        if(auto p=w.field("einde")) o->ending=p->text;
-        if(auto p=w.field("stand")) o->orientation=p->text;
+        if(auto p=w.field("ending")) o->ending=p->text;
+        if(auto p=w.field("orientation")) o->orientation=p->text;
     } else {
-        fields(w,{"profiel","pad","eindprofiel"});
-        require(((o->kind=="boog" && path.size()==5) || (o->kind=="lijn" && path.size()==4))
-            && path.back().text=="lineair","unknown path or profile variation");
+        fields(w,{"profile","path","end_profile"});
+        require(((o->kind=="arc" && path.size()==5) || (o->kind=="line" && path.size()==4))
+            && path.back().text=="linear","unknown path or profile variation");
         o->path={point3(path[1]),point3(path[2])};
-        if(o->kind=="boog") o->degrees=positive(path[3]);
-        o->end_profile=section(w.required("eindprofiel"));
+        if(o->kind=="arc") o->degrees=positive(path[3]);
+        o->end_profile=section(w.required("end_profile"));
     }
     if(ops.members.size()!=1){
         auto& plus=list(list(ops,2)[1],2);
-        require(plus[0].text=="plus","unknown operation after the sweep");
+        require(plus[0].text=="add","unknown operation after the sweep");
         shape(o->addition.emplace(),plus[1]);
     }
     return o;
 }
 
 void edge(Op& b,const Value& sel,const Value& a){
-    fields(sel,{"soort","lijst"});
-    require(sel.required("soort").text=="randen","edge choice expected");
-    for(auto& e:list(sel.required("lijst"))){
+    fields(sel,{"kind","list"});
+    require(sel.required("kind").text=="edges","edge choice expected");
+    for(auto& e:list(sel.required("list"))){
         auto& v=list(e,2);
         b.edges.push_back({point3(v[0]),point3(v[1])});
     }
     require(!b.edges.empty(),"empty edge choice");
     if(a.kind=='#'){ b.d=b.d2=positive(a);return; }
-    bool round=b.kind=="afrond";
-    if(auto p=a.field("vlak")){
+    bool round=b.kind=="fillet";
+    if(auto p=a.field("face")){
         auto& v=list(*p);
         require(!v.empty(),"empty reference face");
         if(v[0].kind=='[') for(auto& q:v) b.points.push_back(point3(q));
         else b.points.push_back(point3(*p));
     }
-    if(auto w=a.field("verloop")){
-        if(round) fields(a,{"verloop"});
-        else fields(a,{"verloop","vlak"});
+    if(auto w=a.field("variation")){
+        if(round) fields(a,{"variation"});
+        else fields(a,{"variation","face"});
         for(auto& k:list(*w)){
             auto& v=list(k,round?2:3);
             auto x=number(v[1]),y=round?x:number(v[2]);
@@ -899,14 +899,14 @@ void edge(Op& b,const Value& sel,const Value& a){
         require(b.course.size()>=2,"incomplete radius course");
     } else {
         require(!round && !b.points.empty(),"invalid edge parameters");
-        if(auto pairing=a.field("afstanden")){
-            fields(a,{"afstanden","vlak"});
+        if(auto pairing=a.field("distances")){
+            fields(a,{"distances","face"});
             auto& v=list(*pairing,2);
             b.d=positive(v[0]); b.d2=positive(v[1]);
         } else {
-            fields(a,{"afstand","hoek","vlak"});
-            b.d=positive(a.required("afstand"));
-            b.angle_degrees=positive(a.required("hoek")); b.with_angle=true;
+            fields(a,{"distance","angle","face"});
+            b.d=positive(a.required("distance"));
+            b.angle_degrees=positive(a.required("angle")); b.with_angle=true;
             require(b.angle_degrees<180,"invalid chamfer angle");
         }
     }
@@ -917,8 +917,8 @@ Ops read(const Value& row){
         auto out=read(split_slices(row,continuation,true));
         // Only for base and intersect may the conjunction be flattened. Keep the grouping of a composite add or
         // subtract operand.
-        for(auto j:continuation) if(out[j-1].kind!="basis" && out[j-1].kind!="snij")
-            out[j].kind="doorsnede";
+        for(auto j:continuation) if(out[j-1].kind!="base" && out[j-1].kind!="intersect")
+            out[j].kind="intersection";
         return out;
     }
     Ops out;
@@ -927,48 +927,48 @@ Ops read(const Value& row){
         require(v.size()>=2 && v[0].kind=='"',"incomplete operation");
         auto& b=out.emplace_back();
         auto& s=b.kind=v[0].text;
-        require((s=="basis")== (out.size()==1),"a base is expected as the first operation");
-        if(s=="basis"||s=="min"||s=="plus"||s=="snij"){
+        require((s=="base")== (out.size()==1),"a base is expected as the first operation");
+        if(s=="base"||s=="subtract"||s=="add"||s=="intersect"){
             list(op,2); shape(b,v[1]);
-        } else if(s=="afschuin"||s=="afrond"){
+        } else if(s=="chamfer"||s=="fillet"){
             list(op,3); edge(b,v[1],v[2]);
         } else {
-            const bool direct=s=="verwijder" || s=="verplaats" || s=="verschuif";
-            require(direct||s=="lossing"||s=="schil"||s=="verdik"||s=="offset","unknown operation "+s);
-            std::size_t n=s=="lossing"?5:(s=="offset"||s=="verwijder")?2:3;
+            const bool direct=s=="delete_faces" || s=="move_faces" || s=="offset_faces";
+            require(direct||s=="draft"||s=="shell"||s=="thicken"||s=="offset","unknown operation "+s);
+            std::size_t n=s=="draft"?5:(s=="offset"||s=="delete_faces")?2:3;
             require(v.size()==n || (!direct && v.size()==n+1),"number of parameters of "+s);
             if(s!="offset"){
-                fields(v[1],{"soort","punten"});
-                require(v[1].required("soort").text=="vlakken","face choice expected");
-                for(auto& p:list(v[1].required("punten"))) b.points.push_back(point3(p));
+                fields(v[1],{"kind","points"});
+                require(v[1].required("kind").text=="faces","face choice expected");
+                for(auto& p:list(v[1].required("points"))) b.points.push_back(point3(p));
             }
             if(direct){
                 require(!b.points.empty(),"empty face choice");
-                if(s=="verplaats") b.shift=point3(v[2]);
-                if(s=="verschuif") b.d=number(v[2]);
-            } else if(s=="lossing"){
+                if(s=="move_faces") b.shift=point3(v[2]);
+                if(s=="offset_faces") b.d=number(v[2]);
+            } else if(s=="draft"){
                 b.direction=point3(v[2]); b.neutral=point3(v[3]); b.angle_degrees=number(v[4]);
                 require(b.direction!=P{} && abs(b.angle_degrees)<90,"invalid draft");
                 if(v.size()>n){
-                    fields(v[n],{"scheiding"});
-                    if(auto p=v[n].field("scheiding")){
+                    fields(v[n],{"parting"});
+                    if(auto p=v[n].field("parting")){
                         require(p->kind=='t'||p->kind=='f',"boolean separation expected");
                         b.separation=p->kind=='t';
                     }
                 }
             } else {
                 b.d=s=="offset"?number(v[1]):positive(v[2]);
-                b.side=s=="schil"?"binnen":"buiten";
+                b.side=s=="shell"?"inside":"outside";
                 if(v.size()>n){
-                    if(s=="offset") fields(v[n],{"verbinding"});
-                    else fields(v[n],{"verbinding","zijde"});
-                    if(auto p=v[n].field("verbinding")){
-                        require(p->text=="boog"||p->text=="snij","unknown connection");
-                        b.cut=p->text=="snij";
+                    if(s=="offset") fields(v[n],{"join"});
+                    else fields(v[n],{"join","side"});
+                    if(auto p=v[n].field("join")){
+                        require(p->text=="arc"||p->text=="intersection","unknown connection");
+                        b.cut=p->text=="intersection";
                     }
-                    if(auto p=v[n].field("zijde")){
+                    if(auto p=v[n].field("side")){
                         b.side=p->text;
-                        require(b.side=="binnen"||b.side=="buiten"||(s=="verdik"&&b.side=="beide"),"unknown side");
+                        require(b.side=="inside"||b.side=="outside"||(s=="thicken"&&b.side=="both"),"unknown side");
                     }
                 }
             }
@@ -979,7 +979,7 @@ Ops read(const Value& row){
 }
 }
 
-// Pattern of a tool: ["min" | "plus", ["patroon", shape, [step, count], ...]] is the same operation with the
+// Pattern of a tool: ["subtract" | "add", ["pattern", shape, [step, count], ...]] is the same operation with the
 // shape at every grid point of the pattern (the shape shifted by i * step per direction, i = 0 .. count - 1),
 // like a series of drillings at once. The shape has its placement point as first argument (box, cyl, sphere,
 // cone, torus). Added up in exact decimals.
@@ -1019,7 +1019,7 @@ Decimal sum(Decimal a, Decimal b) {
 std::optional<Value> patterns(const Value& ops) {
     auto is_pattern = [](const Value& op) {
         return op.kind == '[' && op.members.size() == 2 && op.members[1].kind == '[' &&
-               !op.members[1].members.empty() && op.members[1].members[0].text == "patroon";
+               !op.members[1].members.empty() && op.members[1].members[0].text == "pattern";
     };
     if (std::none_of(ops.members.begin(),ops.members.end(),is_pattern)) return {};
     Value out = ops;
@@ -1027,13 +1027,13 @@ std::optional<Value> patterns(const Value& ops) {
     for (const auto& op : ops.members) {
         if (!is_pattern(op)) { out.members.push_back(op); continue; }
         const auto& p = op.members[1].members;
-        if (op.members[0].text != "min" && op.members[0].text != "plus")
+        if (op.members[0].text != "subtract" && op.members[0].text != "add")
             throw Unsupported("pattern only for subtract or add");
         if (p.size() < 3 || p[1].kind != '[' || p[1].members.size() < 2 || p[1].members[1].kind != '[' ||
             p[1].members[1].members.size() != 3)
             throw std::runtime_error("pattern: shape with a placement point expected");
         const auto& name = p[1].members[0].text;
-        if (name != "box" && name != "cyl" && name != "bol" && name != "kegel" && name != "torus")
+        if (name != "box" && name != "cyl" && name != "sphere" && name != "cone" && name != "torus")
             throw Unsupported("pattern of a " + name);
         std::vector<std::pair<std::array<Decimal,3>,long>> directions;
         for (std::size_t j = 2; j < p.size(); ++j) {
@@ -1072,10 +1072,10 @@ std::optional<Value> patterns(const Value& ops) {
 }
 
 void fill(Case& g, const Value& w, bool phase5) {
-    const auto* name = w.field("naam");
-    if (!name || name->kind != '"') throw std::runtime_error("naam ontbreekt");
+    const auto* name = w.field("name");
+    if (!name || name->kind != '"') throw std::runtime_error("name missing");
     g.name = name->text;
-    const auto* group = w.field("groep");
+    const auto* group = w.field("group");
     if (group && group->kind == '"') g.group = group->text;
     const auto* ref = w.field("ref");
     if (ref && ref->kind != 'n') {
@@ -1135,23 +1135,23 @@ Recipe find_recipe(std::string_view json,std::string_view name,FeatRecipe* extra
     if(extra) *extra={};
     if(sweep_op) sweep_op->reset();
     Reader(json).bank([&](Value w) {
-        const auto* id=w.field("naam");
+        const auto* id=w.field("name");
         if (!id || id->kind!='"' || id->text!=name) return;
         if (recipe) throw Unsupported("duplicate recipe name");
         w.members.erase(std::remove_if(w.members.begin(),w.members.end(),[](const Value& v) {
-            return v.key!="naam" && v.key!="ops";
+            return v.key!="name" && v.key!="ops";
         }),w.members.end());
         if(sweep_op) if(auto row=w.field("ops")) *sweep_op=operations::read_sweep(*row);
         if(extra) if(auto row=w.field("ops")) {
             for(auto& v:row->members) if(!v.members.empty()){
                 auto& s=v.members[0].text;
-                if((s=="afschuin"||s=="afrond") && v.members.size()>1){
-                    auto k=v.members[1].field("soort");
-                    if(k && (k->text=="boven_rand" || k->text=="lang_y" || k->text=="namen"))
+                if((s=="chamfer"||s=="fillet") && v.members.size()>1){
+                    auto k=v.members[1].field("kind");
+                    if(k && (k->text=="top_edges" || k->text=="along_y" || k->text=="names"))
                         continue;
                 }
-                if(s=="afschuin"||s=="afrond"||s=="lossing"||s=="schil"||s=="verdik"||s=="offset"||
-                   s=="verwijder"||s=="verplaats"||s=="verschuif"){
+                if(s=="chamfer"||s=="fillet"||s=="draft"||s=="shell"||s=="thicken"||s=="offset"||
+                   s=="delete_faces"||s=="move_faces"||s=="offset_faces"){
                     *extra=[r=*row]{ return operations::read(r); };
                     break;
                 }
@@ -1179,7 +1179,7 @@ static std::optional<spline11::Command> size_rows(std::string_view bank,std::str
     std::optional<spline11::Command> command;
     if (bank.find(route)==std::string_view::npos) return {};
     Reader(bank).bank([&](const Value& w) {
-        const auto* id=w.field("naam");
+        const auto* id=w.field("name");
         const auto* ops=w.field("ops");
         if (!id || id->text!=name || !ops || ops->members.empty()) return;
         const auto& op=ops->members.front();
@@ -1212,7 +1212,7 @@ std::optional<spline11::Command> spline11::find(std::string_view bank,std::strin
 std::vector<Case> read_test_bank(std::string_view json) {
     auto bank = read_bank(json);
     bank.erase(std::remove_if(bank.begin(),bank.end(),[](const auto& g) {
-        return g.group.compare(0,9,"algemeen ") == 0;
+        return g.group.compare(0,8,"general ") == 0;
     }),bank.end());
     return bank;
 }

@@ -8,18 +8,18 @@ using feat::Loop;
 
 Solid build(const Recipe& o, bool with_step) {
     if (o.addition) {
-        if (o.kind=="schroeflijn" && o.addition->shape=="cyl")
+        if (o.kind=="helix" && o.addition->shape=="cyl")
             throw Unsupported("section of helical tube and bar not proven in closed form");
         throw Unsupported("union after sweep not supported");
     }
     Solid l;
-    if (o.kind=="schroeflijn") {
+    if (o.kind=="helix") {
         helix(o,l.model,l.mesh,with_step);
         return l;
     }
-    if (o.orientation!="loodrecht" || o.ending!="vlak")
+    if (o.orientation!="perpendicular" || o.ending!="flat")
         throw Unsupported("perpendicular profile and flat ends required");
-    if (o.kind=="veelhoekpad" && o.end_profile.empty()) polygon_path(o,l.model);
+    if (o.kind=="polygon_path" && o.end_profile.empty()) polygon_path(o,l.model);
     else if (!o.end_profile.empty()) varying(o,l.model);
     else throw Unsupported("sweep path outside the range of the build routes");
     if (!with_step) l.mesh=Skin(l.model).mesh(true);
@@ -32,7 +32,7 @@ Model arc_model(const Recipe& o) {
     auto require=[](bool ok) {
         if (!ok) throw Unsupported("STEP: profile or axis of the partial revolution out of range");
     };
-    require(o.kind=="boog" && o.path.size()==2 && o.path[0]==P{} && o.path[1]==axis(2) &&
+    require(o.kind=="arc" && o.path.size()==2 && o.path[0]==P{} && o.path[1]==axis(2) &&
         o.degrees>0 && o.degrees<360 && !o.profile.empty() && o.end_profile.empty());
     // The turn-edge route subtracts the holes with a planar boolean. The loops are directly usable only if that
     // operation leaves them intact.

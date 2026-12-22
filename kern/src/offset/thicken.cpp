@@ -8,11 +8,11 @@
 #include <vector>
 #include "core/libm.h"
 
-// Thickening a region of a face along its normal: a relief or lug on a free face (route rond).
+// Thickening a region of a face along its normal: a relief or lug on a free face (route round).
 //
-//   ["verdik", {"gebieden": [{"vlak": point, "o": point, "as": direction, "straal": r}, ...], "afstand": d}]
+//   ["thicken", {"regions": [{"face": point, "o": point, "axis": direction, "radius": r}, ...], "distance": d}]
 //
-// Per region "vlak" chooses the face of the solid (the face closest to that point; a B-spline face). The region is the
+// Per region "face" chooses the face of the solid (the face closest to that point; a B-spline face). The region is the
 // piece of that face inside the cylinder r about the axis through o: the circle r about o perpendicular to the axis,
 // projected along the axis onto the face (the intersection of face and cylinder). The tool is the solid between the
 // offsets of that piece of face over -d/2 and d along the outward normal:
@@ -263,8 +263,8 @@ void relief(nurbs::Solid& g,const Region& G,double lo,double hi,double tol,doubl
 
 nurbs::Solid thickening(const Hull& hull,const parameters::W& w,char& kind) {
     require(w.kind=='{',"thicken: fields expected");
-    const auto* gb=w.field("gebieden");
-    const auto* off=w.field("afstand");
+    const auto* gb=w.field("regions");
+    const auto* off=w.field("distance");
     require(gb && gb->kind=='[' && !gb->a.empty() && off,"thicken: regions and distance expected");
     const double d=number(*off);
     require(d!=0,"thicken: distance zero");
@@ -279,20 +279,20 @@ nurbs::Solid thickening(const Hull& hull,const parameters::W& w,char& kind) {
             return *v;
         };
         Region G;
-        const int f=choose_face(hull,point(field("vlak")));
+        const int f=choose_face(hull,point(field("face")));
         require(f>=0 && hull.faces[std::size_t(f)].d.kind==Surface::spline,"thicken: the chosen face is not a B-spline face");
         const auto& vl=hull.faces[std::size_t(f)];
         G.L=&vl.d.patch;
         G.sign=vl.sense?1:-1;
         G.u0=G.L->ku.front(); G.u1=G.L->ku.back(); G.v0=G.L->kv.front(); G.v1=G.L->kv.back();
         G.o=point(field("o"));
-        G.a=unit(point(field("as")));
-        G.r=number(field("straal"));
+        G.a=unit(point(field("axis")));
+        G.r=number(field("radius"));
         require(G.r>0,"thicken: radius must be positive");
         G.bound=1e-13*size;
         // Projection of o: from the foot point of the chosen point.
         P n;
-        P q=vl.d.foot(point(field("vlak")),n,point(field("vlak")));
+        P q=vl.d.foot(point(field("face")),n,point(field("face")));
         {
             double best=1e300;
             for (int i=0;i<=16;++i) for (int j=0;j<=16;++j) {

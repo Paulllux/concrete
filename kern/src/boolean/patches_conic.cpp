@@ -5,7 +5,8 @@
 //             the plane (affine: an ellipse);
 //   cone      the image of the directions d(t) = s z + |k| (x cos t + y sin t) from the apex A under the central
 //             projection onto the plane, A + d h / (n.d) (an ellipse if the plane cuts every ruling of the half
-//             cone): poles A + h d_i / (n.d_i), weights w_i (n.d_i).
+//             cone): poles A + h d_i / (n.d_i), weights w_i (n.d_i);
+//   torus     across its axis only: two circles about the axis.
 // A piece between two angles is built from its end angles (arcs of at most 90 degrees, 45 for the cone), never
 // cut from a full curve: a cut right next to a knot leaves a span of length zero.
 //
@@ -102,5 +103,20 @@ std::optional<Conic> face_slice(const Analytic& a,P c,P n) {
     }
     default: return std::nullopt;
     }
+}
+
+std::vector<Conic> torus_slices(const Analytic& a,P c) {
+    const P z=unit_vec(a.z);
+    const double h=dot(c-a.o,z);
+    std::vector<Conic> out;
+    if (!(a.k>a.r) || !(std::abs(h)<a.r*(1-1e-9))) return out;
+    const double w=std::sqrt((a.r-h)*(a.r+h));
+    for (double rho:{a.k-w,a.k+w}) {
+        Conic k;
+        k.kind=3; k.n=k.z=z; k.v=c; k.m=a.o+z*h;
+        k.e1=transverse(z)*rho; k.e2=cross(z,transverse(z))*rho;
+        out.push_back(k);
+    }
+    return out;
 }
 }

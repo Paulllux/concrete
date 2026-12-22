@@ -1,7 +1,9 @@
 // STEP of swept shells: B-spline fits of free surfaces and their edges. Inside File, so that these bounds share
 // the same AP214 entities too.
     double fit_error=0;
-    Text sweep_wall(const body_sweep::Face& face,double scale,std::vector<Approximation>& pole,int lines=8) {
+    // The control points mesh[i][j] of a free wall over the knots u and v, and the largest error measured.
+    struct Wall { std::vector<double> u,v; std::vector<std::vector<V>> mesh; double error=0; };
+    static Wall fit_wall(const body_sweep::Face& face,double scale,int lines=8) {
         const auto& f=face.own?face.own:face.f;
         // A tensor fit in two directions. The knots are the union of the adaptive subdivisions along enough
         // isoparametric lines. Then test every cell in two dimensions off the interpolation nodes.
@@ -45,14 +47,13 @@
                     double d=norm(B::value(q,x)-value(x,y));
                     if(!(d<=tol)) {
                         // The largest curvature can lie between two measurement lines.
-                        if(lines<128) return sweep_wall(face,scale,pole,2*lines);
+                        if(lines<128) return fit_wall(face,scale,2*lines);
                         refuse("intermediate check of the B-spline out of tolerance");
                     }
                     largest=std::max(largest,d);
                 }
             }
         }
-        fit_error=std::max(fit_error,largest);
         // A ruled surface (linear in one parameter) exactly linear in that direction: otherwise the noise of
         // the fit (1e-13) flips the sign of the normal where the face narrows toward a pole or a fold, and the
         // surface is no longer one-to-one there.
@@ -74,6 +75,12 @@
                 break;
             }
         }
+        return {std::move(u),std::move(v),std::move(mesh),largest};
+    }
+    Text sweep_wall(const body_sweep::Face& face,const Wall& wall,std::vector<Approximation>& pole) {
+        const int n=Approximation::degree;
+        auto& [u,v,mesh,error]=wall;
+        fit_error=std::max(fit_error,error);
         // At a pole two edge curves in space are tangent. Take the same control row there as in the surface, so
         // that the projection of the edge stays unambiguous up to the end point.
         for(int j=0;j<4;++j) {
@@ -107,33 +114,48 @@
             list(rows)+",.UNSPECIFIED.,.F.,.F.,.F.,"+list(mu)+","+list(mv)+","+list(ku)+","+list(kv)+",.UNSPECIFIED.)");
     }
 
-    Text sweep_edge(const body_sweep::Curve& f,V p,V q,const Approximation& pole) {
+    // The curve of an edge: a line, a circle, or a fit when the arc is a spline.
+    struct EdgeFit { Arc arc; Approximation fit; };
+    static EdgeFit fit_edge(const body_sweep::Curve& f,V p,V q,const Approximation& pole) {
         V u=f(.5)-p,v=q-p,w=cross(u,v);
         const double l=norm(v),tol=std::max(1e-11,1e-11*l);
         auto past=[&](auto distance) {
             for(int j=1;j<48;++j) if(!(distance(f(j/48.))<tol)) return false;
             return true;
         };
-        if(past([&](V x){return norm(cross(x-p,v))/l;})) return curve(Arc{Arc::line},p,q);
+        if(past([&](V x){return norm(cross(x-p,v))/l;})) return {Arc{Arc::line},{}};
         if(norm(w)>tol*l) {
             V c=p+(cross(v,w)*in(u,u)+cross(w,u)*in(v,v))*(.5/in(w,w));
             double r=norm(p-c);
             V z=one(w);
             if(past([&](V x){return dmath::hypot(in(z,x-c),norm(x-c)-r);}))
-                return circle(c,z,one(p-c),r);
+                return {Arc{Arc::circle,c,z,one(p-c),r},{}};
         }
-        if(!pole.poles.empty()) return spline(pole,3);
+        if(!pole.poles.empty()) return {Arc{Arc::spline},pole};
         // Where two patches nearly coincide (toward a degenerate end) the intersection curve is determined
         // across itself only up to noise, while every point lies on both patches. If the strict bound does not
         // fit, use a wider one: the edge stays within the measured bound of the points, which lie on both
         // faces.
         for(double tol:{2e-9,2e-8,2e-7}) {
-            try { return spline(Approximation(f,p,q,tol),3); }
+            try { return {Arc{Arc::spline},Approximation(f,p,q,tol)}; }
             catch(const Unsupported& e) {
                 if(tol>1e-7 || std::string(e.what()).find("too steep")==std::string::npos) throw;
             }
         }
         refuse("intersection branch too steep for a B-spline");
+    }
+
+    // Compute n parts with fit(i), several at the same time, and hand each to write(i, part) in order. In batches, so that
+    // only a few parts are in memory together.
+    template<class Fit,class Write> static void fit_and_write(std::size_t n,const Fit& fit,const Write& write) {
+        const std::size_t batch=threads::count()>1?4*std::size_t(threads::count()):1;
+        std::vector<decltype(fit(n))> part;
+        for(std::size_t begin=0;begin<n;begin+=batch) {
+            part.clear();
+            part.resize(std::min(batch,n-begin));
+            threads::for_all(part.size(),[&](std::size_t i){part[i]=fit(begin+i);});
+            for(std::size_t i=0;i<part.size();++i) write(begin+i,part[i]);
+        }
     }
 
     List shape(const body_sweep::Shell& g) {
@@ -147,12 +169,20 @@
         double scale=norm(hi-lo);
         std::vector<Approximation> pole(g.edges.size());
         std::vector<Text> freeform;
-        for(auto& v:g.faces) if(v.d.type=="spline") freeform.push_back(sweep_wall(v,scale,pole));
+        // Fit in parallel (the functions of a swept shell may be called from several threads), then write in order.
+        std::vector<const body_sweep::Face*> free_faces;
+        for(auto& v:g.faces) if(v.d.type=="spline") free_faces.push_back(&v);
+        fit_and_write(free_faces.size(),[&](std::size_t i){return fit_wall(*free_faces[i],scale);},
+            [&](std::size_t i,const Wall& wall){freeform.push_back(sweep_wall(*free_faces[i],wall,pole));});
         auto next=freeform.begin();
-        for(auto& e:g.edges) {
-            auto k=sweep_edge(e.f,g.points[e.a],g.points[e.b],pole[edges.size()]);
-            edges.push_back(edge(knots[e.a],knots[e.b],k));
-        }
+        fit_and_write(g.edges.size(),[&](std::size_t i) {
+            auto& e=g.edges[i];
+            return fit_edge(e.f,g.points[e.a],g.points[e.b],pole[i]);
+        },[&](std::size_t i,const EdgeFit& k) {
+            auto& e=g.edges[i];
+            const V p=g.points[e.a],q=g.points[e.b];
+            edges.push_back(edge(knots[e.a],knots[e.b],k.arc.type==Arc::spline?spline(k.fit,3):curve(k.arc,p,q)));
+        });
         for(auto& face:g.faces) {
             List loops;
             for(auto& l:face.loops) {

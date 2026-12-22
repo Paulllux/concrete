@@ -159,21 +159,21 @@ void sketch(Solid& g,const std::vector<W>& ops) {
     for (auto& w:ops[1].a[1].a[1].a) p.push_back(point(w,2));
     std::vector<Disk> disks;
     std::size_t i=2;
-    while (i<ops.size() && is(ops[i],"plus",2) && is(ops[i].a[1],"schijf",3)) {
+    while (i<ops.size() && is(ops[i],"add",2) && is(ops[i].a[1],"disk",3)) {
         auto& w=ops[i++].a[1].a;
         disks.push_back({point(w[1],2),number(w[2]),0,{},{}});
     }
     double r=0;
-    if (i<ops.size() && is(ops[i],"afrond",3) && ops[i].a[1].s=="hol") {
+    if (i<ops.size() && is(ops[i],"fillet",3) && ops[i].a[1].s=="concave") {
         r=number(ops[i++].a[2]);
         require(r>0 && !disks.empty(),"no concave corners or invalid radius");
     }
-    require(i<ops.size() && is(ops[i],"extrusie_z",3),"sketch expects extrusie_z with levels");
+    require(i<ops.size() && is(ops[i],"extrude_z",3),"sketch expects extrude_z with levels");
     const double low=number(ops[i].a[1]),high=number(ops[i].a[2]);
-    require(high>low,"invalid levels for extrusie_z");
+    require(high>low,"invalid levels for extrude_z");
     for (auto& s:disks) s.top=high;
     for (++i;i<ops.size();++i) {
-        require(is(ops[i],"plus",2) && is(ops[i].a[1],"cilinder",6),"expected union with cylinder");
+        require(is(ops[i],"add",2) && is(ops[i].a[1],"cylinder",6),"expected union with cylinder");
         auto& w=ops[i].a[1].a;
         const P c={number(w[1]),number(w[2]),0};
         const double radius=number(w[3]),from=number(w[4]),until=number(w[5]);
@@ -198,7 +198,7 @@ void rotate_disk(Solid& g,const std::vector<W>& ops) {
     const P support[]={middle,o+end*R},direction[]={y*(-1),touch};
     double length[2]={};
     for (std::size_t i=2;i<ops.size();++i) {
-        require(is(ops[i],"plus",2) && is(ops[i].a[1],"cilinder_tussen",4),"expected connecting cylinder");
+        require(is(ops[i],"add",2) && is(ops[i].a[1],"cylinder_between",4),"expected connecting cylinder");
         auto& c=ops[i].a[1].a;
         P a=point(c[1]),b=point(c[2]);
         require(number(c[3])==r,"radius of the cylinder differs from the disk");
@@ -258,8 +258,8 @@ void rotate_disk(Solid& g,const std::vector<W>& ops) {
 bool connecting(Solid& g,const parameters::W& recipe) {
     const auto& ops=recipe.a;
     if (ops.size()<2) return false;
-    if (is(ops[1],"schets",2) && is(ops[1].a[1],"veelhoek",2)) sketch(g,ops);
-    else if (is(ops[1],"basis",2) && is(ops[1].a[1],"draai_schijf",6)) rotate_disk(g,ops);
+    if (is(ops[1],"sketch",2) && is(ops[1].a[1],"polygon",2)) sketch(g,ops);
+    else if (is(ops[1],"base",2) && is(ops[1].a[1],"revolve_disk",6)) rotate_disk(g,ops);
     else return false;
     return true;
 }

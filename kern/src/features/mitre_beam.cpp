@@ -62,7 +62,7 @@ void beam(const Recipe& o, const Row& u, const std::vector<R>& length, Model& m)
     const auto& p=o.path;
     const Index n=u.size();
     const bool is_closed=p.front()==p.back();
-    require(o.angle=="verstek" && u.front()==axis(0),"polygon requires miter and start direction +x");
+    require(o.angle=="miter" && u.front()==axis(0),"polygon requires miter and start direction +x");
     // y points to the left relative to the direction of travel. A corner α shortens both its branches by y
     // sin(α)/(1+cos(α)).
     std::vector<R> t(n+1);
@@ -145,10 +145,10 @@ void tube(const Recipe& o, const Row& u, const std::vector<R>& length, Model& m)
     auto& loop=o.profile.front();
     const R r=loop.radius;
     const Index n=u.size();
-    const bool round=o.angle=="rond";
+    const bool round=o.angle=="round";
     require(o.profile.size()==1 && r>0 && loop.points.size()==1 && loop.points.front()==p.front(),
         "centered circular disk required");
-    require((round ? n==2 : o.angle=="verstek") && p.front()!=p.back(),"open tube with miter or one round corner expected");
+    require((round ? n==2 : o.angle=="miter") && p.front()!=p.back(),"open tube with miter or one round corner expected");
     R L;
     for (Index i=0;i<n;++i) {
         if (i) require(dot(u[i-1],u[i])==0,"right angle required for tube");

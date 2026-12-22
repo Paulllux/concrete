@@ -5,6 +5,7 @@
 #include "concrete_internal.h"
 #include "../src/boolean/patches.h"
 #include "../src/blend/rolling_ball.h"
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -34,6 +35,21 @@ nurbs::Curve kernel(const Curve&);
 std::vector<nurbs::Curve> kernel(const Path&);
 Curve api(const nurbs::Curve&);
 bool closed(const Path&);
+// The curve cut at rising parameters in (0, 1); neighbouring pieces share their end pole.
+std::vector<nurbs::Curve> cut(const nurbs::Curve&,const std::vector<double>& at);
+// Closed paths in one plane: the first loop counterclockwise about its normal n, the others (holes) clockwise. c: a point of the
+// plane, size: the largest distance from c.
+struct PlanarLoops { std::vector<nurbs::Loop> loops; NP n,c; double size=0; };
+PlanarLoops planar_loops(const std::vector<Path>&,const std::string& what);
+// The solid that a planar profile sweeps along d between two sections: the maps take each point of the profile along the line
+// with direction d through it, to the begin and to the end. Its last two faces are the caps (concrete_profile.cpp).
+Solid prism(const std::vector<Path>& profile,P d,const std::function<NP(NP)>& from,const std::function<NP(NP)>& to);
+// The solid inside a surface other than a plane, long enough to cover everything within `size` of its center; of a cone the nappe on
+// the side of its axis (concrete_limits.cpp).
+Solid inside(const SurfaceShape&,double size);
+// A closed or open profile carried along a path with a rotation-minimizing frame, wherever it lies; its last two faces are the
+// caps (concrete_parity.cpp). at_end: where the motion takes a point.
+Solid carried(const Path& profile,const Path& path,const std::string& what,std::function<NP(NP)>* at_end=nullptr);
 std::vector<nurbs::Curve> sketch_curves(const Sketch&); // concrete.cpp
 // Same, with per curve the center of an arc (nothing for a segment), exact where possible
 // (src/sweep/sketch_arc.h).

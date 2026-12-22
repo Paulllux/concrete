@@ -50,7 +50,7 @@ R arc_area(R r,R s,R length,R beta){
     };
     return (r+s)*length*interval(ri::integral(f,false));
 }
-void Model::course(Loop l){pieces.push_back({"verloop",{},{},0,0,{std::move(l)},part});}
+void Model::course(Loop l){pieces.push_back({"variation",{},{},0,0,{std::move(l)},part});}
 
 namespace {
 struct Slice {
@@ -75,7 +75,7 @@ void half_skin(Model& m,P base,R r,R h,R d1,R d2,bool round){
     }
     auto curved=[&](P p){
         LoopEdge v(p);
-        v.kind="spiraal"; v.c=c;
+        v.kind="spiral"; v.c=c;
         return v;
     };
     auto bend=[&](P p,int j){return round?arc(p,core[j]):LoopEdge(p);};
@@ -86,7 +86,7 @@ void half_skin(Model& m,P base,R r,R h,R d1,R d2,bool round){
         upper.push_back(curved(top[i]));
         m.cylinder({arc(foot[i],base),foot[j],curved(wall[j]),wall[i]},base,z,r);
         Loop l{curved(wall[i]),bend(wall[j],j),curved(top[j]),bend(top[i],i)};
-        m.pieces.push_back({round?"spiraal":"schroefvlak",c,z,r,0,{std::move(l)},m.part});
+        m.pieces.push_back({round?"spiral":"helicoid",c,z,r,0,{std::move(l)},m.part});
     }
     lower.push_back(foot[n]); upper.push_back(top[n]);
     m.face(times(lower));
@@ -151,7 +151,7 @@ bool course9(const Ops& ops,Model& m){
     }
     const auto u=one(v.back()-p),w=one(v[1]-p);
     const int sense=left(v.back(),p,v[1]);
-    const bool round=o.kind=="afrond";
+    const bool round=o.kind=="fillet";
     auto cos_angle=dot(u,w),sin_angle=norm(cross(u,w));
     if(o.with_angle && cos_angle!=0) return false;
     R tangent=(1+cos_angle)/sin_angle,angle=atan(tangent);
@@ -227,7 +227,7 @@ bool course9(const Ops& ops,Model& m){
                 m.face({a.begin,a.end,b.end,b.begin});
             } else {
                 m.area=m.area+chamfer_area(l,a.a,a.b,b.a,b.b);
-                m.pieces.push_back({"bilineair",{},{},0,0,{{a.begin,a.end,b.end,b.begin}},m.part});
+                m.pieces.push_back({"bilinear",{},{},0,0,{{a.begin,a.end,b.end,b.begin}},m.part});
             }
         }
     }

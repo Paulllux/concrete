@@ -29,7 +29,7 @@ bool chosen(const Op& o,P p,P q) {
 bool tee(const Ops& ops,Roll& g) {
     const auto& x=ops[0];
     const auto& y=ops[1];
-    if (x.axis!=0 || y.kind!="plus" || y.shape!="cyl" || y.axis!=2 ||
+    if (x.axis!=0 || y.kind!="add" || y.shape!="cyl" || y.axis!=2 ||
         ops.back().edges.size()!=1) return false;
     g.sphere=false;
     g.c=x.angle; g.radius=x.radius;
@@ -102,7 +102,7 @@ void touch_trace(const Roll& g,Model& m) {
 
 bool roll_base9(const Ops& ops,Model& m,Roll& g) {
     if (ops.size()!=3 || ops[0].shape!="cyl" ||
-        ops.back().kind!="afrond" || !ops.back().course.empty()) return false;
+        ops.back().kind!="fillet" || !ops.back().course.empty()) return false;
     for (auto& o:ops) if (o.rotate) return false;
     g.r=ops.back().d;
     if (!tee(ops,g)) return false;

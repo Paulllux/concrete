@@ -35,7 +35,7 @@ V vector(const P& p){
 // edge.
 V sample_point(V a,V b,V c,const std::string& kind,double t){
     V x=a-c,y=b-c;
-    if(kind=="spiraal"){
+    if(kind=="spiral"){
         double z=x[2]+t*(y[2]-x[2]);
         x[2]=y[2]=0;
         double h=t*dmath::atan2(out(x,y)[2],in(x,y));
@@ -44,13 +44,13 @@ V sample_point(V a,V b,V c,const std::string& kind,double t){
         return c+V{0,0,z}+(u*dmath::cos(h)+v*dmath::sin(h))*(length(x)+t*(length(y)-length(x)));
     }
     V n=unit(out(x,y));
-    if(kind=="verstek"){
+    if(kind=="miter"){
         bool back=x[2]!=0;
         if(back){std::swap(x,y);t=1-t;}
         double h=t*dmath::atan2(std::sqrt(2.)*std::abs(y[2])*length(x),in(x,y));
         return c+x*dmath::cos(h)+V{0,0,std::copysign(length(x)/std::sqrt(2.),y[2])}*dmath::sin(h);
     }
-    if(kind=="ellips"){
+    if(kind=="ellipse"){
         double h=t*1.5707963267948966;
         return c+x*dmath::cos(h)+y*dmath::sin(h);
     }
@@ -78,8 +78,8 @@ Skin::Skin(const Model& m){
     };
     for(auto& s:m.pieces){
         Face9 f{&s,vector(s.c),vector(s.n),true,{}};
-        bool freeform=s.type=="verloop" || s.type=="bilineair" || s.type=="spiraal" ||
-                  s.type=="schroefvlak" || s.type=="rolrand" || s.type=="tube";
+        bool freeform=s.type=="variation" || s.type=="bilinear" || s.type=="spiral" ||
+                  s.type=="helicoid" || s.type=="roll_edge" || s.type=="tube";
         if(freeform) f.n={0,0,1};
         else if(s.type!="plane" && s.type!="sphere") f.n=unit(f.n);
         for(auto& l:s.loops){
@@ -110,7 +110,7 @@ Skin::Skin(const Model& m){
             }
             if(f.loops.size()!=1) continue;
             if(s.type=="plane"){f.n=unit(sum);f.c=base;}
-            else if(s.type!="rol" && !freeform && s.type!="dakbol" && s.type!="dakcilinder") {
+            else if(s.type!="roll" && !freeform && s.type!="roof_sphere" && s.type!="roof_cylinder") {
                 // In the corners of a rectangular parameter strip the tangent directions determine the sense,
                 // also on a hollow torus.
                 double best=0;
@@ -123,8 +123,8 @@ Skin::Skin(const Model& m){
                         V c=vector(g.c);
                         if(g.kind.empty()) return unit(w-q);
                         if(g.track) return unit(w-q);
-                        if(g.kind=="spiraal") return unit(w-q);
-                        if(g.kind=="ellips") return unit(end==q?w-c:c-q);
+                        if(g.kind=="spiral") return unit(w-q);
+                        if(g.kind=="ellipse") return unit(end==q?w-c:c-q);
                         return unit(out(out(q-c,w-c),end-c));
                     };
                     auto d=in(out(t(prior,a,p,p),t(r,p,b,p)),normal(f,p));
@@ -173,7 +173,7 @@ Mesh Skin::mesh(bool fine) const{
     for(auto& f:faces){
         auto& s=*f.piece;
         auto& l=f.loops.front();
-        bool roof=s.type=="dakcilinder" || s.type=="dakbol";
+        bool roof=s.type=="roof_cylinder" || s.type=="roof_sphere";
         if(s.type=="plane" || roof){
             int k=0;
             for(int j=1;j<3;++j) if(std::abs(f.n[j])>std::abs(f.n[k])) k=j;
@@ -200,7 +200,7 @@ Mesh Skin::mesh(bool fine) const{
                 double r=ben(s.r);
                 for(auto j=p.size();j<chart.samples.size();++j){
                     auto q=chart.samples[j];
-                    double x=s.type=="dakbol"?q[0]-f.c[0]:0,y=q[1]-f.c[1];
+                    double x=s.type=="roof_sphere"?q[0]-f.c[0]:0,y=q[1]-f.c[1];
                     q[2]=f.c[2]+std::sqrt(r*r-x*x-y*y);
                     append(q);
                 }
@@ -228,7 +228,7 @@ Mesh Skin::mesh(bool fine) const{
                 strip(prior,b);
                 prior=std::move(b);
             }
-        } else if(s.type=="bilineair"){
+        } else if(s.type=="bilinear"){
             // A bilinear face has straight edges. Add a grid inside and connect it with the four edge chords.
             V a=p[row(l[0])[0]],b=p[row(l[1])[0]],c=p[row(l[2])[0]],d=p[row(l[3])[0]];
             std::vector<Row> r(n-1);
@@ -248,7 +248,7 @@ Mesh Skin::mesh(bool fine) const{
                 three(flank[0],flank[1],inner[n/2-1]);
                 for(int j=1;j<n-1;++j) three(flank[j>=n/2],inner[j],inner[j-1]);
             }
-        } else if(s.type=="rol" || s.type=="spiraal" || s.type=="rolrand"){
+        } else if(s.type=="roll" || s.type=="spiral" || s.type=="roll_edge"){
             // On every ruling the rolling ball touches both the end face and the cylinder. Sample the short
             // arc.
             auto a=row(l[0]),b=row(-l[2]),left=row(-l[3]),right=row(l[1]);
@@ -261,8 +261,8 @@ Mesh Skin::mesh(bool fine) const{
                     for(int j=1;j<n;++j){
                         V c=p[b[j]]-f.n*ben(s.s);
                         if(s.center_points) c=s.center_points(double(j)/n);
-                        if(s.type=="spiraal") c[2]=p[a[j]][2];
-                        r.push_back(append(sample_point(p[a[j]],p[b[j]],c,"boog",double(i)/n)));
+                        if(s.type=="spiral") c[2]=p[a[j]][2];
+                        r.push_back(append(sample_point(p[a[j]],p[b[j]],c,"arc",double(i)/n)));
                     }
                     r.push_back(right[i]);
                 }

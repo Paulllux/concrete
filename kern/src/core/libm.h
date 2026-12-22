@@ -15,6 +15,9 @@ namespace wkern::dmath {
 
 double sin(double x);
 double cos(double x);
+// Both at once, with one argument reduction: the same bits as sin(x) and cos(x).
+struct SinCos { double s, c; };
+SinCos sincos(double x);
 double tan(double x);
 double asin(double x);
 double acos(double x);

@@ -389,7 +389,7 @@ struct SlantedTorus : Shape {
     }
     // f = |q_h| ± w and its derivative to θ; valid = inside the tube at height z
     bool value(double z, double t, int sign, double& f, double& df, double& dz) const {
-        const double ct = dmath::cos(t), st = dmath::sin(t);
+        const auto [st, ct] = dmath::sincos(t);
         const V3 q = c + (R*ct)*e1 + (R*st)*e2;
         const V3 dq = (-R*st)*e1 + (R*ct)*e2;
         const double h = z - q[2], w2 = r*r - h*h;
@@ -454,13 +454,13 @@ struct SlantedTorus : Shape {
 };
 
 inline std::unique_ptr<Shape> read_shape(const Json& j, const System& S) {
-    if (is_kind(j, "doos") || is_kind(j, "veelvlak")) {
+    if (is_kind(j, "cuboid") || is_kind(j, "polyhedron")) {
         std::vector<std::array<double, 4>> vl;
         auto append = [&](const V3& nw, double d) {
             const V3 nl = S.direction(nw);
             vl.push_back({nl[0], nl[1], nl[2], d - dot(nw, S.p)});
         };
-        if (is_kind(j, "doos")) {
+        if (is_kind(j, "cuboid")) {
             const Box d = read_box(j);
             for (int k = 0; k < 3; ++k) {
                 append(d.e[k], dot(d.o, d.e[k]) + d.hi[k]);
@@ -471,7 +471,7 @@ inline std::unique_ptr<Shape> read_shape(const Json& j, const System& S) {
         }
         return std::make_unique<Polyhedron>(vl);
     }
-    if (is_kind(j, "cilinder")) {
+    if (is_kind(j, "cylinder")) {
         const V3 a = S.to(j[1].v3()), b = S.to(j[2].v3());
         const double r = j[3].num();
         const V3 e = unit(b - a);
@@ -488,15 +488,15 @@ inline std::unique_ptr<Shape> read_shape(const Json& j, const System& S) {
         }
         refuse("cylinder slanted to the rotation axis: not supported yet");
     }
-    if (is_kind(j, "halve_cilinder")) {
+    if (is_kind(j, "half_cylinder")) {
         const V3 a = S.to(j[1].v3()), b = S.to(j[2].v3());
         const V3 e = unit(b - a);
         if (instr::abs(instr::abs(e[2]) - 1) > 1e-12) refuse("half cylinder: axis not parallel to the rotation axis");
         return std::make_unique<HalfUpright>(a, b, j[3].num(), S.direction(j[4].v3()));
     }
-    if (is_kind(j, "staand")) {
-        // ["staand", point, axis, [piece, ...]]: solid of revolution about an axis parallel to the rotation axis,
-        // radius r(h) along the axis (h from point): ["lijn", [h0, r0], [h1, r1]] or ["boog", [h0, r0], [h1, r1], [hc,
+    if (is_kind(j, "revolved_profile")) {
+        // ["revolved_profile", point, axis, [piece, ...]]: solid of revolution about an axis parallel to the rotation axis,
+        // radius r(h) along the axis (h from point): ["line", [h0, r0], [h1, r1]] or ["arc", [h0, r0], [h1, r1], [hc,
         // rc], R] (r = rc ± √(R² - (h - hc)²)).
         const V3 p = S.to(j[1].v3()), axis = S.direction(unit(j[2].v3()));
         if (instr::abs(axis[2] - 1) > 1e-12) refuse("upright: axis not along the rotation axis");
@@ -504,7 +504,7 @@ inline std::unique_ptr<Shape> read_shape(const Json& j, const System& S) {
         std::vector<Piece> st;
         for (auto& q : j[3].a) {
             Piece x{};
-            x.arc = q[0].s == "boog";
+            x.arc = q[0].s == "arc";
             x.h0 = q[1][0].num(); x.r0 = q[1][1].num(); x.h1 = q[2][0].num(); x.r1 = q[2][1].num();
             if (!(x.h1 > x.h0) || x.r0 < 0 || x.r1 < 0) refuse("upright: piece");
             if (x.arc) {

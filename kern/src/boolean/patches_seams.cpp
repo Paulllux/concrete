@@ -252,7 +252,7 @@ std::optional<Solid> as_patches(const Solid& g) {
     for (auto& v:g.fields) cylinder=cylinder || v.radius>0;
     if (!cylinder || !g.cavities.empty()) return std::nullopt;
     Solid out=redistribute(g,seams(g),{});
-    if (environment_set("WKERN_ROND_SPOOR"))
+    if (environment_set("WKERN_ROUND_TRACE"))
         std::fprintf(stderr,"boolean: cylinder faces as patch: %zu faces became %zu\n",g.fields.size(),out.fields.size());
     return out;
 }
@@ -268,7 +268,7 @@ std::optional<Solid> move_seams(const Solid& g,const Solid& other,double scale) 
     std::vector<std::pair<P,P>> avoid;
     for (auto& w:faces) if (w.d.touches(d,1e-6*scale)) avoid.push_back({w.c,w.n/norm(w.n)});
     Solid out=redistribute(g,nd,avoid);
-    if (environment_set("WKERN_ROND_SPOOR"))
+    if (environment_set("WKERN_ROUND_TRACE"))
         std::fprintf(stderr,"boolean: seams moved (a seam lay nearly in a face of the other solid): %zu faces became %zu\n",
                      g.fields.size(),out.fields.size());
     return out;

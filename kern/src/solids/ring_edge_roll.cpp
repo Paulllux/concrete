@@ -201,11 +201,11 @@ struct Profile {
         for (Id j=0;j<m;++j) {
             const auto& arc=arcs[j];
             const auto maker=std::to_string(arc.source);
-            if (arc.source<2) face(algebra::cylinder(arc.source?b:a,n,arc.r),arc.sense,maker+":cyl:mantel");
+            if (arc.source<2) face(algebra::cylinder(arc.source?b:a,n,arc.r),arc.sense,maker+":cyl:lateral");
             else {
                 // In the local roll chart the axis stays an integer. The translation and the two tangents are
                 // algebraic.
-                face(algebra::cylinder({},n,arc.r),arc.sense,maker+":afrond:mantel");
+                face(algebra::cylinder({},n,arc.r),arc.sense,maker+":fillet:lateral");
                 EndCap chart{n,0,{}};
                 chart.center=std::make_shared<const algebra::Point>(point(arc.c));
                 for (Id r0:{j,(j+1)%m}) for (Id p:{r0,r0+m})

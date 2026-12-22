@@ -1,16 +1,13 @@
 // Ring that tumbles about two axes: envelope from offset surfaces and end rings, where it closes locally.
 #include "sweep/sweep_body.h"
+#include "core/memo.h"
 #include <algorithm>
 #include <memory>
 #include "core/libm.h"
+#include "core/instr.h"
 
 namespace wkern::body_sweep {
 namespace {
-V3 roll(V3 x,V3 axis,double h) {
-    double c=dmath::cos(h);
-    return c*x+dmath::sin(h)*cross(axis,x)+((1-c)*dot(x,axis))*axis;
-}
-
 // A ring about an axis parallel to the first rotation axis. The displacement of the center and the second rotation
 // together determine the moving center circle. The two normals to its trace give n.v=0 on the tube.
 struct Roll {
@@ -19,7 +16,7 @@ struct Roll {
     V3 point(int flank,int side,double u,double q) const {
         double t=(flank>0?b:a)+flank*std::min(q,0.);
         auto h=roll(c-A,z,v*t);
-        auto e=dmath::cos(u)*x+dmath::sin(u)*y;
+        auto e=on_circle(u,x,y);
         auto p=A+h+R*e-B;
         auto D=v*cross(z,h)+w*cross(n,p);
         double d=dot(D,e),l=dot(D,z),m=dmath::hypot(d,l);
@@ -58,8 +55,8 @@ struct Seam {
         };
         V3 q{0,0,t};
         // Locally a circular arc cuts its tangent at a distance of order sqrt(2*r*shift). Start on the visible cap.
-        double difference=dot(b.cap(1).c-b.cap(-1).c,roll(dmath::cos(t)*b.x+dmath::sin(t)*b.y,b.n,b.w*b.b));
-        double cap=std::sqrt(2*b.r*std::abs(difference))/b.R;
+        double difference=dot(b.cap(1).c-b.cap(-1).c,roll(on_circle(t,b.x,b.y),b.n,b.w*b.b));
+        double cap=instr::sqrt(2*b.r*instr::abs(difference))/b.R;
         for(int i=0;i<64;++i) {
             if(i==32) {
                 q=side*difference>0?V3{cap,-cap/2,t}:V3{-cap/2,cap,t};
@@ -74,10 +71,10 @@ struct Seam {
                 d[j]=(.5/l)*(f(q+e)-f(q-e));
             }
             double a=dot(d[0],cross(d[1],d[2]));
-            if(!(std::abs(a)>1e-10*b.R*b.R*b.R)) refuse("tumble: tangent contact on the closing seam");
+            if(!(instr::abs(a)>1e-10*b.R*b.R*b.R)) refuse("tumble: tangent contact on the closing seam");
             V3 delta=(1/a)*V3{dot(h,cross(d[1],d[2])),dot(h,cross(d[2],d[0])),dot(h,cross(d[0],d[1]))};
             if(norm(delta)<2e-11 && norm(h)<2e-11*b.R) return q-delta;
-            double m=std::max({std::abs(delta[0]),std::abs(delta[1]),std::abs(delta[2])});
+            double m=std::max({instr::abs(delta[0]),instr::abs(delta[1]),instr::abs(delta[2])});
             double step=std::min(1.,.02/m);
             if(i>=50) while(step>1e-4 && norm(f(q-step*delta))>norm(h)) step*=.5;
             q=q-step*delta;
@@ -98,7 +95,7 @@ void close(Shell& s,Seam seam) {
     for(int i=1;i<=n;++i) {
         double t=t0+2*PI*i/n;
         auto q=seam.loose(t);
-        if(std::max(std::abs(q[0]),std::abs(q[1]))>.5*b.r/b.R)
+        if(std::max(instr::abs(q[0]),instr::abs(q[1]))>.5*b.r/b.R)
             refuse("tumble: end rings lie too far apart");
         for(int j:{0,1}) if((prior[j]<0)!=(q[j]<0)) {
             double l=t-2*PI/n,h=t;
@@ -124,11 +121,9 @@ void close(Shell& s,Seam seam) {
     };
     // The short cap-cap intersection and the short lateral-lateral intersection are connected by two long mixed
     // intersection lines.
-    auto cache=std::make_shared<std::map<double,V3>>();
+    auto known=std::make_shared<Memo<double,V3>>();
     auto slice=[=](double t,int flank) {
-        auto it=cache->try_emplace(t,V3{});
-        if(it.second) it.first->second=seam.loose(t);
-        auto q=it.first->second;
+        const V3 q=(*known)(t,[&]{return seam.loose(t);});
         return V2{seam.angle(t,q,flank),q[flank>0?0:1]};
     };
     double start=(bound(0)+bound(1))/2;
@@ -187,7 +182,7 @@ struct Fold {
         auto p=b.point(flank,-1,x[0],-x[1]);
         auto y=roll(p-b.B,b.n,-b.w*t),z=roll(b.c-b.A,b.z,b.v*t);
         constexpr int N=18;
-        if(std::max(std::abs(b.w*h),std::abs(b.v*h))>.45)
+        if(std::max(instr::abs(b.w*h),instr::abs(b.v*h))>.45)
             refuse("tumble: contact outside the local range of the end crease");
         V3 q[N]{};
         q[0]=y+b.B-b.A-z;
@@ -270,28 +265,24 @@ V2 cut_fold(Shell& s,Roll b,V2 apex,V2 node,double l,double r,double H) {
     // Between double contact and end cap only the torus equation remains. Intersect along rays to follow the turning
     // point in the azimuth.
     double angle=dmath::atan2(h,node[0]-m);
-    auto cache=std::make_shared<std::map<double,V2>>();
+    auto on_cap=std::make_shared<Memo<double,V2>>();
     auto cap_line=[=](double u) {
-        auto i=cache->try_emplace(u,V2{});
-        if(i.second) {
+        return (*on_cap)(u,[&] {
             double a=angle*(1-u);
             auto point=[&](double t){return V2{m+t*dmath::cos(a),t*dmath::sin(a)};};
             double t=zero([&](double t){auto q=point(t);return p.contact(q,q[1])[0];},0,1.3*d);
-            i.first->second=point(t);
-        }
-        return i.first->second;
+            return point(t);
+        });
     };
     double L=left-d,U=r+std::max(d,1.15*H);
     for(int j=0;j<3;++j) {
-        auto arc=std::make_shared<std::map<double,V2>>();
-        auto edge=[=](double u) {
+        auto arc=std::make_shared<Memo<double,V2>>();
+        auto edge=[=](double u)->V2 {
             if(j==2) return cap_line(u);
-            auto i=arc->try_emplace(u,V2{});
-            if(i.second) {
+            return (*arc)(u,[&]()->V2 {
                 V2 x=j==0?V2{left,0}:apex,y=j==0?apex:node;
-                i.first->second=p.is_double({mix(x[0],y[0],u),mix(x[1],y[1],u)},h*(j-1+u));
-            }
-            return i.first->second;
+                return p.is_double({mix(x[0],y[0],u),mix(x[1],y[1],u)},h*(j-1+u));
+            });
         };
         s.piece([=](double u,double v) {
             auto x=edge(u);
@@ -338,13 +329,12 @@ std::vector<double> lens(Shell& s,Roll b,int k,int n) {
     }
     if(visible.size()!=1) refuse("tumble: no single visible inner arc at the end");
     double l=visible[0][0],r=visible[0][1];
-    auto cache=std::make_shared<std::map<double,V3>>();
+    auto known=std::make_shared<Memo<double,V3>>();
     auto edge=[=](double u) {
-        auto i=cache->try_emplace(u,V3{});
-        if(i.second) {
+        return (*known)(u,[&]()->V3 {
             double a=mix(l,r,u);
             auto f=[&](double t) {
-                if(t*std::max(std::abs(b.v),std::abs(b.w))<.2) return p.contact({a,t},t)[0];
+                if(t*std::max(instr::abs(b.v),instr::abs(b.w))<.2) return p.contact({a,t},t)[0];
                 return b.distance(b.point(k,-1,a,-t),k>0?b.b:b.a);
             };
             double h=0;
@@ -358,9 +348,8 @@ std::vector<double> lens(Shell& s,Roll b,int k,int n) {
             }
             auto q=p.on_cap({a,h});
             q[0]+=2*PI*std::round((mix(l,r-2*PI,u)-q[0])/(2*PI));
-            i.first->second={h,q[0],q[1]};
-        }
-        return i.first->second;
+            return {h,q[0],q[1]};
+        });
     };
     double prior=l;
     for(int i=1;i<=128;++i) {
@@ -392,7 +381,7 @@ void lenses(Shell& s,Roll b) {
     auto g=lens(s,b,-1,n),h=lens(s,b,1,n);
     // Link the division of both end rings with as little torsion as possible.
     auto difference=[&](double a) {return std::remainder(a-g[0],2*PI);};
-    auto small=[&](double a,double c){return std::abs(difference(a))<std::abs(difference(c));};
+    auto small=[&](double a,double c){return instr::abs(difference(a))<instr::abs(difference(c));};
     std::rotate(h.begin(),std::min_element(h.begin(),h.end(),small),h.end());
     g.push_back(g[0]+2*PI);
     h.push_back(h[0]);
@@ -478,7 +467,7 @@ bool tumble_local(const Json& tool,const Json& m) {
     if(norm(m[3][1].v3())==0 || norm(m[4][1].v3())==0) return true;
     Roll b{m[3][0].v3(),m[4][0].v3(),unit(m[3][1].v3()),unit(m[4][1].v3()),ring.c,{},{},
           ring.R,ring.r,m[3][2].num(),m[4][2].num(),m[1].num()*PI/180,m[2].num()*PI/180};
-    if(!(std::abs(b.v)*(b.b-b.a)<4*PI && std::abs(b.w)*(b.b-b.a)<=2*PI+1e-12)) return true;
+    if(!(instr::abs(b.v)*(b.b-b.a)<4*PI && instr::abs(b.w)*(b.b-b.a)<=2*PI+1e-12)) return true;
     if(norm(cross(ring.axis,b.z))>1e-12 || !(b.a<b.b)) return true;
     for(int sign:{1,-1}) {
         auto speed=[&](double t) {
@@ -496,7 +485,7 @@ bool tumble_local(const Json& tool,const Json& m) {
             prior=t_now;
         }
     }
-    if(std::abs(std::abs(b.w)*(b.b-b.a)-2*PI)>1e-12) return true;
+    if(instr::abs(instr::abs(b.w)*(b.b-b.a)-2*PI)>1e-12) return true;
     auto p=roll(b.c-b.A,b.z,b.a*b.v)-roll(b.c-b.A,b.z,b.b*b.v);
     return norm(p)<.1*b.r && norm(p)>1e-6*b.r;
 }
@@ -507,7 +496,7 @@ void tumble(Shell& s,const Json& tool,const Json& m) {
     if(norm(m[3][1].v3())==0 || norm(m[4][1].v3())==0) refuse("tumble: invalid axis");
     Roll b{m[3][0].v3(),m[4][0].v3(),unit(m[3][1].v3()),unit(m[4][1].v3()),ring.c,{},{},
           ring.R,ring.r,m[3][2].num(),m[4][2].num(),m[1].num()*PI/180,m[2].num()*PI/180};
-    if(!(std::abs(b.v)*(b.b-b.a)<4*PI && std::abs(b.w)*(b.b-b.a)<=2*PI+1e-12))
+    if(!(instr::abs(b.v)*(b.b-b.a)<4*PI && instr::abs(b.w)*(b.b-b.a)<=2*PI+1e-12))
         refuse("tumble: multiple turns");
     if(norm(cross(ring.axis,b.z))>1e-12 || !(b.a<b.b)) refuse("tumble: first axis not parallel to the ring axis");
     // D.e of the center circle is the projection of the velocity of its center onto the ray e. For both perpendicular
@@ -528,7 +517,7 @@ void tumble(Shell& s,const Json& tool,const Json& m) {
             prior=t_now;
         }
     }
-    if(std::abs(std::abs(b.w)*(b.b-b.a)-2*PI)>1e-12) {
+    if(instr::abs(instr::abs(b.w)*(b.b-b.a)-2*PI)>1e-12) {
         open_trace(s,b);
     } else {
         auto p=roll(b.c-b.A,b.z,b.a*b.v)-roll(b.c-b.A,b.z,b.b*b.v);

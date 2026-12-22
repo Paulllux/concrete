@@ -12,6 +12,7 @@
 #include <cmath>
 #include <cstdint>
 #include <string>
+#include "core/instr.h"
 
 namespace wkern::sketch_arc {
 
@@ -89,7 +90,7 @@ inline Arc center_point(double ax,double ay,double bx,double by,double r,double 
     const double dx=bx-ax,dy=by-ay,L=dmath::hypot(dx,dy);
     if (D.sign()>0) {
         const double d=D.approximation();
-        out.h=std::sqrt(s.decimal?d*dmath::pow(10.,2*s.low):std::ldexp(d,2*s.low))/2;
+        out.h=instr::sqrt(s.decimal?d*dmath::pow(10.,2*s.low):std::ldexp(d,2*s.low))/2;
     }
     if (!L2.sign()) return out;
     const algebra::BigInt P=D*L2,w=P.root_floor();

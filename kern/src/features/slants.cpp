@@ -20,7 +20,7 @@ R elliptic_e(const R& k) {
 }
 
 bool slant9(const Ops& ops,Model& m) {
-    if (ops.size()!=3 || ops[0].shape!="cyl" || ops[1].kind!="snij" || ops[1].shape!="box" ||
+    if (ops.size()!=3 || ops[0].shape!="cyl" || ops[1].kind!="intersect" || ops[1].shape!="box" ||
         !ops[1].rotate || ops[2].kind!="offset" || ops[2].cut || ops[2].d<=0) return false;
     auto& cyl=ops[0];
     if (cyl.rotate || cyl.axis<0) return false;
@@ -161,10 +161,10 @@ R strip_area(R r,R d1,R d2,bool round) {
 
 bool half9(const Ops& ops,Model& m) {
     if (ops.size()!=3 || ops[0].shape!="cyl" || ops[0].rotate || ops[0].axis!=2 ||
-        ops[1].kind!="snij" || ops[1].shape!="box" || ops[1].rotate) return false;
+        ops[1].kind!="intersect" || ops[1].shape!="box" || ops[1].rotate) return false;
     auto& o=ops[2];
-    bool round=o.kind=="afrond";
-    if ((!round && o.kind!="afschuin") || o.edges.size()!=1 || o.course.size()!=2) return false;
+    bool round=o.kind=="fillet";
+    if ((!round && o.kind!="chamfer") || o.edges.size()!=1 || o.course.size()!=2) return false;
     auto r=ops[0].radius,h=ops[0].length;
     auto p=ops[0].angle;
     auto a=ops[1].angle-p,b=a+ops[1].sizes;

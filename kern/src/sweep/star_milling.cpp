@@ -30,6 +30,7 @@
 #include <string>
 #include <unordered_map>
 #include "core/libm.h"
+#include "core/instr.h"
 
 namespace wkern::body_sweep {
 namespace {
@@ -53,10 +54,10 @@ template<class F> double root(F f,double a,double b,double fa,double fb) {
     double c=a,fc=fa,d=b-a,e=d;
     for(int i=0;i<200;++i) {
         if((fb>0)==(fc>0)) {c=a;fc=fa;d=e=b-a;}
-        if(std::abs(fc)<std::abs(fb)) {a=b;b=c;c=a;fa=fb;fb=fc;fc=fa;}
-        double tol=4e-16*std::abs(b)+1e-300,m=.5*(c-b);
-        if(std::abs(m)<=tol || fb==0) return b;
-        if(std::abs(e)>=tol && std::abs(fa)>std::abs(fb)) {
+        if(instr::abs(fc)<instr::abs(fb)) {a=b;b=c;c=a;fa=fb;fb=fc;fc=fa;}
+        double tol=4e-16*instr::abs(b)+1e-300,m=.5*(c-b);
+        if(instr::abs(m)<=tol || fb==0) return b;
+        if(instr::abs(e)>=tol && instr::abs(fa)>instr::abs(fb)) {
             double s=fb/fa,p,q;
             if(a==c) {p=2*m*s;q=1-s;}
             else {
@@ -66,11 +67,11 @@ template<class F> double root(F f,double a,double b,double fa,double fb) {
                 q=(q-1)*(r-1)*(s-1);
             }
             if(p>0) q=-q; else p=-p;
-            if(2*p<std::min(3*m*q-std::abs(tol*q),std::abs(e*q))) {e=d;d=p/q;}
+            if(2*p<std::min(3*m*q-instr::abs(tol*q),instr::abs(e*q))) {e=d;d=p/q;}
             else {d=m;e=d;}
         } else {d=m;e=d;}
         a=b;fa=fb;
-        b+=std::abs(d)>tol?d:(m>0?tol:-tol);
+        b+=instr::abs(d)>tol?d:(m>0?tol:-tol);
         fb=f(b);
         if(!std::isfinite(fb)) refuse("star: root outside the domain");
     }
@@ -80,8 +81,7 @@ template<class F> double root(F f,double a,double b,double fa,double fb) {
 // Stereographic from the south pole: unit disk <-> directions with u_z >= 0.
 inline V3 direction(P2 q) {double s=q[0]*q[0]+q[1]*q[1],k=1/(1+s); return {2*q[0]*k,2*q[1]*k,(1-s)*k};}
 inline P2 chart_point(V3 u) {u=unit(u); double k=1/(1+u[2]); return {u[0]*k,u[1]*k};}
-inline V3 perpendicular(V3 z) {V3 a=std::abs(z[2])<.7?V3{0,0,1}:V3{1,0,0}; return unit(cross(z,a));}
-inline V3 roll3(V3 p,V3 k,double a) {double c=dmath::cos(a),s=dmath::sin(a); return c*p+s*cross(k,p)+((1-c)*dot(k,p))*k;}
+inline V3 perpendicular(V3 z) {V3 a=instr::abs(z[2])<.7?V3{0,0,1}:V3{1,0,0}; return unit(cross(z,a));}
 inline double angle3(V3 a,V3 b) {return dmath::atan2(norm(cross(a,b)),dot(a,b));}
 
 // A piece of G: entry distance along the ray in direction u.
@@ -107,12 +107,12 @@ struct Piece {
     double branch(double ue,double lv,double s) const {
         double b=dc*ue+s*Rc*lv,k=rt*rt-dc*dc-Rc*Rc+b*b;
         if(!(k>=0)) return NaN;
-        double t=b-std::sqrt(k);
+        double t=b-instr::sqrt(k);
         return t>0?t:NaN;
     }
     double hu(V3 u) const {
         switch(kind) {
-        case 0: {double b=dot(c,u),k=r*r-dot(c,c)+b*b; if(!(k>0)) return NaN; double t=b-std::sqrt(k); return t>0?t:NaN;}
+        case 0: {double b=dot(c,u),k=r*r-dot(c,c)+b*b; if(!(k>0)) return NaN; double t=b-instr::sqrt(k); return t>0?t:NaN;}
         case 1: {
             double ue,lv; V3 vh;
             half_face(u,ue,lv,vh);
@@ -121,24 +121,24 @@ struct Piece {
             return t;
         }
         case 2: {double un=dot(u,n); return un>0?d/un:NaN;}
-        case 3: {double ue=dot(u,e),lv=std::sqrt(std::max(0.,1-ue*ue)); return lv>0?a/lv:NaN;}
+        case 3: {double ue=dot(u,e),lv=instr::sqrt(std::max(0.,1-ue*ue)); return lv>0?a/lv:NaN;}
         }
         return NaN;
     }
     // Gradient of the entry distance to u (as a function of the vector u in the formulas of hu).
     V3 dhu(V3 u) const {
         switch(kind) {
-        case 0: {double b=dot(c,u),k=r*r-dot(c,c)+b*b; return (1-b/std::sqrt(k))*c;}
+        case 0: {double b=dot(c,u),k=r*r-dot(c,c)+b*b; return (1-b/instr::sqrt(k))*c;}
         case 1: {
             double ue,lv; V3 vh;
             half_face(u,ue,lv,vh);
             double s=1;
             if(!band && !arc) {double t=branch(ue,lv,1),t2=branch(ue,lv,-1); if(std::isfinite(t2) && !(t<=t2)) s=-1;}
             double b=dc*ue+s*Rc*lv,k=rt*rt-dc*dc-Rc*Rc+b*b;
-            return (1-b/std::sqrt(k))*(dc*e+(s*Rc)*vh);
+            return (1-b/instr::sqrt(k))*(dc*e+(s*Rc)*vh);
         }
         case 2: {double un=dot(u,n); return (-d/(un*un))*n;}
-        case 3: {double ue=dot(u,e),l2=std::max(0.,1-ue*ue); return (a*ue/(l2*std::sqrt(l2)))*e;}
+        case 3: {double ue=dot(u,e),l2=std::max(0.,1-ue*ue); return (a*ue/(l2*instr::sqrt(l2)))*e;}
         }
         return {NaN,NaN,NaN};
     }
@@ -163,7 +163,7 @@ struct Piece {
             return k;
         }
         case 2: return dot(u,n);
-        case 3: return 1-std::abs(dot(u,e));
+        case 3: return 1-instr::abs(dot(u,e));
         }
         return -1;
     }
@@ -209,7 +209,7 @@ struct Piece {
 
 // A piece symmetric about the z axis: only such a face can run around the pole.
 bool around_z(const Piece& S) {
-    auto along_z=[](V3 a){return std::abs(a[0])<=1e-12 && std::abs(a[1])<=1e-12;};
+    auto along_z=[](V3 a){return instr::abs(a[0])<=1e-12 && instr::abs(a[1])<=1e-12;};
     switch(S.kind) {
     case 0: return dmath::hypot(S.c[0],S.c[1])<=1e-12*norm(S.c);
     case 1: return !S.band && !S.arc && along_z(S.e);
@@ -229,7 +229,7 @@ void cap(const Piece& S,V3& m,double& w) {
     case 1: {
         double dist=dmath::hypot(S.dc,S.Rc),sil=dmath::asin(std::min(1.,S.rt/dist));
         if(!S.band) {m=S.e; w=std::min(PI,PI/2-dmath::atan2(S.dc,S.Rc)+sil); return;}
-        V3 rm=roll3(S.r0,S.e,S.Phi/2);
+        V3 rm=roll(S.r0,S.e,S.Phi/2);
         V3 C0=S.dc*S.e+S.Rc*S.r0,Cm=S.dc*S.e+S.Rc*rm;
         m=unit(Cm);
         w=angle3(C0,Cm)+sil;
@@ -246,8 +246,8 @@ bool sphere_bound(double dist,double rr,double bmin,double bmax,double& lo,doubl
     double sil=dmath::asin(std::min(1.,rr/dist));
     if(bmin>=sil) return false;
     double s=dmath::sin(bmin);
-    lo=dist*dmath::cos(bmin)-std::sqrt(std::max(0.,rr*rr-dist*dist*s*s));
-    if(bmax<sil) {s=dmath::sin(bmax); up=dist*dmath::cos(bmax)-std::sqrt(std::max(0.,rr*rr-dist*dist*s*s));}
+    lo=dist*dmath::cos(bmin)-instr::sqrt(std::max(0.,rr*rr-dist*dist*s*s));
+    if(bmax<sil) {s=dmath::sin(bmax); up=dist*dmath::cos(bmax)-instr::sqrt(std::max(0.,rr*rr-dist*dist*s*s));}
     else up=INFINITE;
     return true;
 }
@@ -262,10 +262,10 @@ bool bounds(const Piece& S,V3 uc,double w,double& lower,double& upper) {
     case 1: {
         double dist=dmath::hypot(S.dc,S.Rc),thC=dmath::atan2(S.dc,S.Rc);
         double del=dmath::asin(std::clamp(dot(uc,S.e),-1.,1.));
-        double D=std::abs(del-thC),lo1=0,up1=INFINITE;
+        double D=instr::abs(del-thC),lo1=0,up1=INFINITE;
         bool on=sphere_bound(dist,S.rt,std::max(0.,D-w),D+w,lo1,up1);
         if(!S.band && !S.arc) {
-            double D2=std::abs(PI-thC-del),lo2,up2;
+            double D2=instr::abs(PI-thC-del),lo2,up2;
             if(sphere_bound(dist,S.rt,std::max(0.,D2-w),D2+w,lo2,up2)) {
                 if(!on) {lo1=lo2;up1=up2;on=true;}
                 else {lo1=std::min(lo1,lo2);up1=std::min(up1,up2);}
@@ -277,8 +277,8 @@ bool bounds(const Piece& S,V3 uc,double w,double& lower,double& upper) {
         if(S.band) {
             V3 v=uc-dot(uc,S.e)*S.e;
             double lv=norm(v),spread=PI,phi=0;
-            if(lv>1e-12 && std::abs(del)+w<PI/2-1e-9)
-                spread=1.02*dmath::asin(std::min(1.,dmath::sin(w)/dmath::cos(std::abs(del)+w)));
+            if(lv>1e-12 && instr::abs(del)+w<PI/2-1e-9)
+                spread=1.02*dmath::asin(std::min(1.,dmath::sin(w)/dmath::cos(instr::abs(del)+w)));
             if(lv>1e-12) {
                 V3 vh=(1/lv)*v;
                 phi=dmath::atan2(dot(cross(S.r0,vh),S.e),dot(S.r0,vh));
@@ -309,12 +309,12 @@ bool bounds(const Piece& S,V3 uc,double w,double& lower,double& upper) {
     }
     case 3: {
         // Height along the axis on the cylinder: a·tan(el); bounded heights [lo, hi] limit el.
-        double els=dmath::asin(std::clamp(dot(uc,S.e),-1.,1.)),el=std::abs(els);
+        double els=dmath::asin(std::clamp(dot(uc,S.e),-1.,1.)),el=instr::abs(els);
         double e0=els-w,e1=els+w;
         if(std::isfinite(S.lo)) e0=std::max(e0,dmath::atan2(S.lo,S.a));
         if(std::isfinite(S.hi)) e1=std::min(e1,dmath::atan2(S.hi,S.a));
         if(e0>e1) return false;
-        double emin=e0<=0 && e1>=0?0.:std::min(std::abs(e0),std::abs(e1));
+        double emin=e0<=0 && e1>=0?0.:std::min(instr::abs(e0),instr::abs(e1));
         if(emin>=PI/2) return false;
         lower=S.a/dmath::cos(emin);
         if(S.ends.empty() && el+w<PI/2) upper=S.a/dmath::cos(el+w);
@@ -366,18 +366,18 @@ struct Track {
                 double lo=std::min(0.,Phi),hi=std::max(0.,Phi);
                 double best_val=t;
                 for(double s2:{t-2*PI,t,t+2*PI}) if(s2>=lo && s2<=hi) best_val=s2;
-                if(best_val<lo || best_val>hi) best_val=std::abs(t-lo)<std::abs(t-hi)?lo:hi;
+                if(best_val<lo || best_val>hi) best_val=instr::abs(t-lo)<instr::abs(t-hi)?lo:hi;
                 t=std::clamp(best_val,lo,hi);
-                if(capsule(roll3(a0,k,lo),cd) || capsule(roll3(a0,k,hi),cd)) return true;
+                if(capsule(roll(a0,k,lo),cd) || capsule(roll(a0,k,hi),cd)) return true;
             }
-            return capsule(roll3(a0,k,t),cd);
+            return capsule(roll(a0,k,t),cd);
         }
         case 1: return capsule(a,cin);
         case 2: {
             double rho=dmath::hypot(p[0],p[1]),hh=p[2]-z;
             if(hh<-m || hh>L+m) return false;
-            double t=std::max(0.,hh),pr=t<rc?r-rc+std::sqrt(std::max(0.,rc*rc-(rc-t)*(rc-t))):r;
-            return std::abs(rho-R)<=pr+m;
+            double t=std::max(0.,hh),pr=t<rc?r-rc+instr::sqrt(std::max(0.,rc*rc-(rc-t)*(rc-t))):r;
+            return instr::abs(rho-R)<=pr+m;
         }
         case 3: {
             double ax=dot(p,a);
@@ -403,7 +403,7 @@ struct Star {
     double eps=1e-12,epsf=1e-12,scale=1;
     P2 tc{1,0},nc{0,1};
     bool check=false;
-    // Only for the check output (WKERN_VEEGTOETS).
+    // Only for the check output (WKERN_SWEEP_CHECK).
     double time_cross=0,time_mars=0,time_prune=0;
     size_t count_cells=0,count_swap=0;
     std::map<std::string,std::pair<size_t,size_t>> pair_count;
@@ -457,7 +457,7 @@ void Star::cap_cell(V3 m,double w,int& i0,int& i1,int& j0,int& j1) const {
     const int N=96;
     for(int i=0;i<=N;++i) {
         double t=2*PI*i/N;
-        V3 u=dmath::cos(w)*m+dmath::sin(w)*(dmath::cos(t)*x+dmath::sin(t)*y);
+        V3 u=on_circle(w,m,on_circle(t,x,y));
         P2 q=chart_point(u);
         for(int k=0;k<2;++k) {lo[k]=std::min(lo[k],q[k]);hi[k]=std::max(hi[k],q[k]);}
     }
@@ -621,7 +621,7 @@ void Star::trace(int P,int Q,const std::vector<int>& cells) {
             double det=hxx*hyy-hxy*hxy;
             if(!(det<0)) continue;
             P2 x{m[0]-(hyy*gx-hxy*gy)/det,m[1]-(-hxy*gx+hxx*gy)/det};
-            if(std::abs(x[0]-m[0])>.75*hK || std::abs(x[1]-m[1])>.75*hK) continue;
+            if(instr::abs(x[0]-m[0])>.75*hK || instr::abs(x[1]-m[1])>.75*hK) continue;
             // Newton on the exact gradient of F (Hessian with central differences of that gradient): the crossing is
             // then fixed to rounding accuracy, so that the branches leave it smoothly.
             auto G=[&](P2 q){P2 ga=A.dh(q),gb=B.dh(q); return P2{ga[0]-gb[0],ga[1]-gb[1]};};
@@ -634,7 +634,7 @@ void Star::trace(int P,int Q,const std::vector<int>& cells) {
                 if(!std::isfinite(g[0]+g[1]+gx1[0]+gx0[0]+gy1[0]+gy0[0]+gx1[1]+gx0[1]+gy1[1]+gy0[1])) break;
                 double a=(gx1[0]-gx0[0])/(2*e),b=(gy1[0]-gy0[0])/(2*e),c=(gx1[1]-gx0[1])/(2*e),d=(gy1[1]-gy0[1])/(2*e);
                 double dt=a*d-b*c;
-                if(!(std::abs(dt)>0)) break;
+                if(!(instr::abs(dt)>0)) break;
                 P2 step{(d*g[0]-b*g[1])/dt,(-c*g[0]+a*g[1])/dt};
                 x=x-step;
                 smallest=std::min(smallest,length(step));
@@ -644,7 +644,7 @@ void Star::trace(int P,int Q,const std::vector<int>& cells) {
             if(!ok && !(smallest<1e-12)) continue;
             const double edge_=1e-9;
             if(x[0]<g0+i*hK-edge_ || x[0]>=g0+(i+1)*hK+edge_ || x[1]<g0y+j*hK-edge_ || x[1]>=g0y+(j+1)*hK+edge_) continue;
-            if(!(std::abs(F(x))<=tolX)) continue;
+            if(!(instr::abs(F(x))<=tolX)) continue;
             // On a cell bound the same crossing can be found from two cells.
             bool is_double=false;
             for(auto& y:xs) if(length(y-x)<1e-8) is_double=true;
@@ -991,7 +991,7 @@ void Star::circles() {
             V3 C=L.dc*L.e+L.Rc*re;
             double dist=norm(C);
             V3 g=(-1/dist)*C;
-            V3 v=std::abs(dot(L.e,g))<.9?L.e:re;
+            V3 v=instr::abs(dot(L.e,g))<.9?L.e:re;
             V3 gp=unit(v-dot(v,g)*g);
             double pm=dmath::acos(std::min(1.,L.rt/dist));
             auto pt=[&](double psi){return C+(L.rt*dmath::cos(psi))*g+(L.rt*dmath::sin(psi))*gp;};
@@ -1105,22 +1105,22 @@ struct Tool {
 
 bool star(Shell& s,const Json& o) {
     auto t0=std::chrono::steady_clock::now();
-    const bool check=environment_set("WKERN_VEEGTOETS");
+    const bool check=environment_set("WKERN_SWEEP_CHECK");
     // The chain of sweeps, outermost first; only differences with a milling program.
     std::vector<const Json*> sweeping;
     const Json* w=&o;
     const Json* block=nullptr;
     for(;;) {
-        auto op=w->field("bewerking");
-        if(op && op->s!="verschil") return false;
-        auto bw=w->field("beweging");
-        auto g=w->field("gereedschap");
-        auto ws=w->field("werkstuk");
-        if(!bw || !g || !ws || !is_kind(*bw,"pad")) return false;
-        if(!is_kind(*g,"cilinder_met_voetronding") && !is_kind(*g,"cilinder") && !is_kind(*g,"boor")) return false;
+        auto op=w->field("operation");
+        if(op && op->s!="difference") return false;
+        auto bw=w->field("motion");
+        auto g=w->field("tool");
+        auto ws=w->field("workpiece");
+        if(!bw || !g || !ws || !is_kind(*bw,"path")) return false;
+        if(!is_kind(*g,"cylinder_with_root_fillet") && !is_kind(*g,"cylinder") && !is_kind(*g,"drill")) return false;
         sweeping.push_back(w);
-        if(is_kind(*ws,"veeg")) {w=&(*ws)[1];continue;}
-        if(!is_kind(*ws,"cilinder")) return false;
+        if(is_kind(*ws,"sweep")) {w=&(*ws)[1];continue;}
+        if(!is_kind(*ws,"cylinder")) return false;
         block=ws;
         break;
     }
@@ -1147,15 +1147,15 @@ bool star(Shell& s,const Json& o) {
     double rmin=INFINITE,cmax=0;
 
     for(const Json* v:sweeping) {
-        auto& j=*v->field("gereedschap");
+        auto& j=*v->field("tool");
         Tool G;
         V3 p0=j[1].v3(),p1=j[2].v3();
         G.t0=p0;G.L=norm(p1-p0);
         if(!(G.L>0)) refuse("star: tool without length");
         G.a=(1/G.L)*(p1-p0);
         G.r=j[3].num();
-        if(is_kind(j,"cilinder_met_voetronding")) {G.kind=0;G.rc=j[4].num();}
-        else if(is_kind(j,"cilinder")) G.kind=1;
+        if(is_kind(j,"cylinder_with_root_fillet")) {G.kind=0;G.rc=j[4].num();}
+        else if(is_kind(j,"cylinder")) G.kind=1;
         else {
             G.kind=2;
             double angle=j[4].num()*PI/360;
@@ -1163,23 +1163,23 @@ bool star(Shell& s,const Json& o) {
             G.tank=dmath::tan(angle);
         }
         if(!(G.r>0) || G.rc<0 || G.rc>G.r*(1+1e-12)) refuse("star: sizes of the tool");
-        const bool sphere=G.kind==0 && std::abs(G.rc-G.r)<=1e-12*G.r;
-        auto& m=*v->field("beweging");
+        const bool sphere=G.kind==0 && instr::abs(G.rc-G.r)<=1e-12*G.r;
+        auto& m=*v->field("motion");
         if(m.size()<3) refuse("star: empty path");
         V3 T=m[1].v3()-b0,A=G.a;  // the tip of the cutter (p0 in its description) starts at the first point of the path
         for(size_t i=2;i<m.size();++i) {
             auto& mv=m[i];
             V3 T1=T,A1=A;
-            bool shift=is_kind(mv,"schuif");
+            bool shift=is_kind(mv,"translate");
             V3 dv{},k{};
             double angle=0;
             if(shift) {dv=mv[1].v3();T1=T+dv;}
-            else if(is_kind(mv,"draai")) {
+            else if(is_kind(mv,"rotate")) {
                 V3 c=mv[1][0].v3()-b0;
                 k=unit(mv[1][1].v3());
                 angle=mv[2].num()*PI/180;
                 if(norm(c-dot(c,k)*k)>tol) refuse("star: rotation axis not through the center of the floor of the workpiece");
-                T1=roll3(T,k,angle);A1=roll3(A,k,angle);
+                T1=roll(T,k,angle);A1=roll(A,k,angle);
             } else refuse("star: unknown motion in the path");
             // Outside the bounding sphere of the workpiece: nothing. A rotation about an axis through O keeps the
             // distance to O: the distance of the solid cylinder about the axis (which contains every tool) is then
@@ -1208,7 +1208,7 @@ bool star(Shell& s,const Json& o) {
                     V3 Cp=C0-dc*k;
                     double Rc=norm(Cp);
                     Track b;
-                    b.kind=0;b.k=k;b.a0=A;b.Phi=angle;b.full=std::abs(angle)>=2*PI-1e-12;b.cd=cd;b.r=G.r;b.top=cd-G.r+G.L;
+                    b.kind=0;b.k=k;b.a0=A;b.Phi=angle;b.full=instr::abs(angle)>=2*PI-1e-12;b.cd=cd;b.r=G.r;b.top=cd-G.r+G.L;
                     tracks.push_back(b);
                     cmax=std::max(cmax,cd);
                     if(Rc<=tol) {Piece p; p.kind=0;p.c=C0;p.r=G.r; st.push_back(p);}
@@ -1218,10 +1218,10 @@ bool star(Shell& s,const Json& o) {
                         V3 r0=(1/Rc)*Cp;
                         if(b.full) {p.e=k;p.dc=dc;p.band=false;}
                         else {
-                            if(std::abs(angle)>=PI-1e-9) refuse("star: rotation of a ball mill between 180 and 360 degrees");
+                            if(instr::abs(angle)>=PI-1e-9) refuse("star: rotation of a ball mill between 180 and 360 degrees");
                             p.e=angle>0?k:-1*k;
                             p.dc=dot(C0,p.e);
-                            p.band=true;p.Phi=std::abs(angle);p.r0=r0;p.r1=roll3(r0,p.e,p.Phi);
+                            p.band=true;p.Phi=instr::abs(angle);p.r0=r0;p.r1=roll(r0,p.e,p.Phi);
                             Piece e0,e1;
                             e0.kind=0;e0.c=C0;e0.r=G.r;
                             e1.kind=0;e1.c=p.dc*p.e+Rc*p.r1;e1.r=G.r;
@@ -1236,7 +1236,7 @@ bool star(Shell& s,const Json& o) {
             } else if(upright && G.kind==0) {
                 if(shift && dv[0]==0 && dv[1]==0) {
                     dives.push_back({T[2]<T1[2]?T:T1,G});
-                } else if(!shift && norm(k-V3{0,0,1})<=1e-12 && std::abs(angle)>=2*PI-1e-12) {
+                } else if(!shift && norm(k-V3{0,0,1})<=1e-12 && instr::abs(angle)>=2*PI-1e-12) {
                     double R=dmath::hypot(T[0],T[1]);
                     Track b;
                     b.kind=2;b.R=R;b.z=T[2];b.r=G.r;b.rc=G.rc;b.L=G.L;
@@ -1256,16 +1256,16 @@ bool star(Shell& s,const Json& o) {
     for(auto& d:dives) {
         if(d.tip[2]+d.g.L<Hw-tol) refuse("star: cutter does not reach above the workpiece in a plunge");
         bool inner=false;
-        for(auto& r:rings) if(std::abs(dmath::hypot(d.tip[0],d.tip[1])-r.R)<=tol && std::abs(d.tip[2]-r.z)<=tol &&
-                               std::abs(r.g.r-d.g.r)<=tol && std::abs(r.g.rc-d.g.rc)<=tol) inner=true;
+        for(auto& r:rings) if(instr::abs(dmath::hypot(d.tip[0],d.tip[1])-r.R)<=tol && instr::abs(d.tip[2]-r.z)<=tol &&
+                               instr::abs(r.g.r-d.g.r)<=tol && instr::abs(r.g.rc-d.g.rc)<=tol) inner=true;
         if(!inner) refuse("star: vertical plunge without a circuit at the same place");
     }
     // Circuits: merged per height into the trace of overlapping rings.
     std::stable_sort(rings.begin(),rings.end(),[](auto& x,auto& y){return x.z!=y.z?x.z<y.z:x.R<y.R;});
     for(size_t i=0;i<rings.size();) {
         size_t j=i+1;
-        while(j<rings.size() && std::abs(rings[j].z-rings[i].z)<=tol && std::abs(rings[j].g.r-rings[i].g.r)<=tol &&
-              std::abs(rings[j].g.rc-rings[i].g.rc)<=tol && rings[j].R-rings[j-1].R<=2*rings[i].g.r+tol) ++j;
+        while(j<rings.size() && instr::abs(rings[j].z-rings[i].z)<=tol && instr::abs(rings[j].g.r-rings[i].g.r)<=tol &&
+              instr::abs(rings[j].g.rc-rings[i].g.rc)<=tol && rings[j].R-rings[j-1].R<=2*rings[i].g.r+tol) ++j;
         const auto& G=rings[i].g;
         double z=rings[i].z,Rin=rings[i].R,Diamond=rings[j-1].R,f=G.r-G.rc;
         if(Rin-G.r<=tol) refuse("star: circuit across the axis");
@@ -1302,7 +1302,7 @@ bool star(Shell& s,const Json& o) {
         for(size_t i=0;i<N;++i) {
             if(st[i].kind!=0) continue;
             for(size_t j=0;j<i;++j) if(st[j].kind==0 && same[j]<0 && norm(st[j].c-st[i].c)<=1e-9*scale &&
-                                         std::abs(st[j].r-st[i].r)<=tol) {same[i]=int(j);break;}
+                                         instr::abs(st[j].r-st[i].r)<=tol) {same[i]=int(j);break;}
         }
         std::vector<char> away(N,0);
         for(size_t i=0;i<N;++i) {
@@ -1351,7 +1351,7 @@ bool star(Shell& s,const Json& o) {
         bool done=false;
         for(auto& g:groups) if(norm(g.a-b.a)<=1e-9) {
             bool is_double=false;
-            for(auto& x:g.b) if(std::abs(x.r-b.r)<=tol && std::abs(x.tip-b.tip)<=tol && std::abs(x.tank-b.tank)<=1e-12) is_double=true;
+            for(auto& x:g.b) if(instr::abs(x.r-b.r)<=tol && instr::abs(x.tip-b.tip)<=tol && instr::abs(x.tank-b.tank)<=1e-12) is_double=true;
             if(!is_double) g.b.push_back(b);
             done=true;
         }
@@ -1398,14 +1398,14 @@ bool star(Shell& s,const Json& o) {
         for(auto& p:st) {
             if(p.kind==0 && dmath::hypot(p.c[0],p.c[1])>tol) append(length_(p.c),0);
             if(p.kind==1 && p.band) {
-                V3 rm=roll3(p.r0,p.e,p.Phi/2);
+                V3 rm=roll(p.r0,p.e,p.Phi/2);
                 V3 Cm=p.dc*p.e+p.Rc*rm;
                 if(dmath::hypot(Cm[0],Cm[1])>tol) append(length_(Cm),0);
-                if(std::abs(p.e[2])<1-1e-9) append(dmath::atan2(p.e[0],-p.e[1]),0);
+                if(instr::abs(p.e[2])<1-1e-9) append(dmath::atan2(p.e[0],-p.e[1]),0);
             }
             if(p.kind==4) {
                 double bf=dmath::atan2(p.rb,p.lo),lat=dmath::asin(std::clamp(p.e[2],-1.,1.));
-                double sp=std::abs(lat)+bf<PI/2-1e-6?dmath::asin(std::min(1.,dmath::sin(bf)/dmath::cos(std::abs(lat)+bf))):PI;
+                double sp=instr::abs(lat)+bf<PI/2-1e-6?dmath::asin(std::min(1.,dmath::sin(bf)/dmath::cos(instr::abs(lat)+bf))):PI;
                 append(length_(p.e),1.05*sp);
             }
         }
@@ -1486,7 +1486,7 @@ bool star(Shell& s,const Json& o) {
     const size_t firstEdge=bg.size();
     {
         std::vector<std::pair<double,int>> op;
-        for(size_t v=0;v<kn.size();++v) if(std::abs(length(kn[v].p)-1)<1e-9) op.push_back({dmath::atan2(kn[v].p[1],kn[v].p[0]),int(v)});
+        for(size_t v=0;v<kn.size();++v) if(instr::abs(length(kn[v].p)-1)<1e-9) op.push_back({dmath::atan2(kn[v].p[1],kn[v].p[0]),int(v)});
         std::stable_sort(op.begin(),op.end());
         for(size_t i=0;i<op.size();++i) {
             auto [a,va]=op[i];
@@ -1511,7 +1511,7 @@ bool star(Shell& s,const Json& o) {
     // Cut through the pole.
     {
         std::vector<std::pair<double,int>> op;
-        for(size_t v=0;v<kn.size();++v) if(std::abs(in2(kn[v].p,S.nc))<1e-9 && length(kn[v].p)<=1+1e-9)
+        for(size_t v=0;v<kn.size();++v) if(instr::abs(in2(kn[v].p,S.nc))<1e-9 && length(kn[v].p)<=1+1e-9)
             op.push_back({in2(kn[v].p,S.tc),int(v)});
         std::stable_sort(op.begin(),op.end());
         for(size_t i=0;i+1<op.size();++i) {
@@ -1643,7 +1643,7 @@ bool star(Shell& s,const Json& o) {
             const Piece& L=st[size_t(g.P)];
             V3 re=g.end==0?L.r0:L.r1;
             V3 C=L.dc*L.e+L.Rc*re;
-            V3 x=unit(-1*C),v=std::abs(dot(L.e,x))<.9?L.e:re,y=unit(v-dot(v,x)*x);
+            V3 x=unit(-1*C),v=instr::abs(dot(L.e,x))<.9?L.e:re,y=unit(v-dot(v,x)*x);
             auto angle2=[&](int vv){V3 q=point3(vv)-C; return dmath::atan2(dot(q,y),dot(q,x));};
             double a=angle2(g.va),e=angle2(g.vb),r=L.rt;
             uitk.push_back([=](double t){double p=a+t*(e-a); return C+(r*dmath::cos(p))*x+(r*dmath::sin(p))*y;});
@@ -1679,7 +1679,7 @@ bool star(Shell& s,const Json& o) {
             }
             P2 a=p[i0],e=p[j2],d=e-a;
             double l=length(d),dev=0;
-            for(size_t q=i0+1;q<j2;++q) dev=std::max(dev,std::abs(kr2(d,p[q]-a))/l);
+            for(size_t q=i0+1;q<j2;++q) dev=std::max(dev,instr::abs(kr2(d,p[q]-a))/l);
             double w2=2*dev+.02*l+1e-12;
             P2 nrm{-d[1]/l,d[0]/l};
             bool xs=g.xa && i0==0,xe=g.xb && j2+1==p.size();
@@ -1699,10 +1699,10 @@ bool star(Shell& s,const Json& o) {
                         if(!std::isfinite(f+df) || df==0) break;
                         step=f/df;
                         sN-=step;
-                        if(!(std::abs(sN)<=ww)) break;
-                        if(std::abs(step)<=1e-15) return c+sN*nrm;
+                        if(!(instr::abs(sN)<=ww)) break;
+                        if(instr::abs(step)<=1e-15) return c+sN*nrm;
                     }
-                    if(std::abs(sN)<=ww && std::abs(step)<=1e-13) return c+sN*nrm;
+                    if(instr::abs(sN)<=ww && instr::abs(step)<=1e-13) return c+sN*nrm;
                 }
                 P2 u;
                 if(!project(F,c,nrm,ww,u)) refuse("star: edge of a cell cannot be followed");
@@ -1736,10 +1736,10 @@ bool star(Shell& s,const Json& o) {
                 if(!(l1>0 && l2<0)) refuse("star: crossing without two branches");
                 const double th0=.5*dmath::atan2(2*Bh,Ah-Ch);
                 const P2 e1{dmath::cos(th0),dmath::sin(th0)},e2{-dmath::sin(th0),dmath::cos(th0)};
-                P2 r1=std::sqrt(-l2)*e1+std::sqrt(l1)*e2,r2=std::sqrt(-l2)*e1+(-std::sqrt(l1))*e2;
+                P2 r1=instr::sqrt(-l2)*e1+instr::sqrt(l1)*e2,r2=instr::sqrt(-l2)*e1+(-instr::sqrt(l1))*e2;
                 r1=(1/length(r1))*r1;r2=(1/length(r2))*r2;
                 P2 ch=z==0?Z.p1-Z.p0:Z.p0-Z.p1;
-                P2 r=std::abs(in2(r1,ch))>=std::abs(in2(r2,ch))?r1:r2;
+                P2 r=instr::abs(in2(r1,ch))>=instr::abs(in2(r2,ch))?r1:r2;
                 if(in2(r,ch)<0) r=(-1)*r;
                 if(in2(r,ch)<.9*length(ch)) refuse("star: branch from a crossing deviates from its tangent");
                 Z.m0=(length(ch)/th)*r;
@@ -1831,7 +1831,7 @@ bool star(Shell& s,const Json& o) {
         size_t ia=0,ib=1;
         double best=-1;
         for(size_t x=0;x<kv.size();++x) for(size_t y=x+1;y<kv.size();++y) {
-            double dpsi=std::abs(std::remainder(psi(point3(kv[x]))-psi(point3(kv[y])),2*PI));
+            double dpsi=instr::abs(std::remainder(psi(point3(kv[x]))-psi(point3(kv[y])),2*PI));
             if(dpsi>best) {best=dpsi;ia=x;ib=y;}
         }
         if(best<.5) refuse("star: footprint of a bore too small");
@@ -1907,10 +1907,10 @@ bool star(Shell& s,const Json& o) {
             if(B.kind==0) {
                 if(B.full) {
                     double el=dmath::asin(std::clamp(dot(B.a0,B.k),-1.,1.));
-                    m=B.k;wk=std::min(PI,PI/2-std::abs(el)+dmath::asin(std::min(1.,B.r/B.cd))+.01);
+                    m=B.k;wk=std::min(PI,PI/2-instr::abs(el)+dmath::asin(std::min(1.,B.r/B.cd))+.01);
                     if(el<0) m=-1*m;
                 } else {
-                    V3 am=roll3(B.a0,B.k,B.Phi/2);
+                    V3 am=roll(B.a0,B.k,B.Phi/2);
                     m=am;wk=angle3(B.a0,am)+dmath::asin(std::min(1.,B.r/B.cd))+.01;
                 }
             } else if(B.kind==1) {m=B.a;wk=dmath::asin(std::min(1.,B.r/B.cin))+.01;}

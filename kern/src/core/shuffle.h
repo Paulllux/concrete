@@ -1,5 +1,5 @@
 #pragma once
-// Shuffle test: with WKERN_SCHUD=<seed> (an integer), lists whose order must not change the result are traversed in
+// Shuffle test: with WKERN_SHUFFLE=<seed> (an integer), lists whose order must not change the result are traversed in
 // another fixed order (Fisher-Yates with splitmix64). This exposes results that still depend on the order (a warm
 // start, a sum in list order). Without the variable nothing changes.
 #include <cstdint>
@@ -13,7 +13,7 @@ struct State {
     bool on=false;
     std::uint64_t s=0;
     State() {
-        if (const char* z=std::getenv("WKERN_SCHUD"); z && *z) { on=true; s=std::strtoull(z,nullptr,10)*0x9e3779b97f4a7c15ULL+1; }
+        if (const char* z=std::getenv("WKERN_SHUFFLE"); z && *z) { on=true; s=std::strtoull(z,nullptr,10)*0x9e3779b97f4a7c15ULL+1; }
     }
     std::uint64_t next() {
         std::uint64_t z=(s+=0x9e3779b97f4a7c15ULL);

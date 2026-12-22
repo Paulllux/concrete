@@ -107,15 +107,15 @@ void check_profile(const std::vector<V>& p) {
 }
 
 Result prism(const Recipe& sizes) {
-    const auto& xy=sizes.at("periodiek3");
-    const auto& height=sizes.at("hoogte");
-    const bool round=sizes.count("afronding")!=0,slanted=sizes.count("afschuining")!=0;
+    const auto& xy=sizes.at("periodic3");
+    const auto& height=sizes.at("height");
+    const bool round=sizes.count("fillet")!=0,slanted=sizes.count("chamfer")!=0;
     require(height.size()==1 && xy.size()%2==0 && xy.size()>=8 && xy.size()<=128 &&
         sizes.size()==(round||slanted?3u:2u),"invalid periodic section or edge operation");
     const double h=height[0];
     double r=0;
     if (round || slanted) {
-        auto& d=sizes.at(round?"afronding":"afschuining");
+        auto& d=sizes.at(round?"fillet":"chamfer");
         require(d.size()==1 && d[0]>0,"invalid edge size");
         r=d[0];
     }

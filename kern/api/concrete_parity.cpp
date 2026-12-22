@@ -1,6 +1,6 @@
 // Allplan parity: construction, booleans with lists, cutting and splitting, open faces (see concrete.h and
 // docs/ALLPLAN_API.md). Every operation is composed of general kernel operations:
-//   - patches::boolean (with options: separate parts, an open sheet solid as tool, imprinting);
+//   - patches::boolean (with options: separate parts, an open sheet solid as tool, imprint);
 //   - nurbs::Solid (faces, patches, ruled surfaces), rolling_ball, noffset::shell;
 //   - the exact kernel via the existing API (Solid::block, intersection, shell ...).
 #include "concrete_parity.h"
@@ -98,6 +98,26 @@ Row break_points(const nurbs::Curve& c) {
     for (double t:c.k) if (t>0 && t<1 && (b.empty() || t>b.back())) b.push_back(t);
     return b;
 }
+} // namespace
+std::vector<nurbs::Curve> cut(const nurbs::Curve& c,const std::vector<double>& at) {
+    HCurve h=to_h(c);
+    for (double t:at) for (auto m=std::count(h.k.begin(),h.k.end(),t);m<h.g;++m) insert(h,t);
+    std::vector<nurbs::Curve> out;
+    const std::size_t p=std::size_t(h.g);
+    double from=0;
+    std::size_t first=0; // the pole at `from`
+    for (std::size_t i=0;i<=at.size();++i) {
+        const double to=i<at.size()?at[i]:1;
+        const std::size_t last=std::size_t(std::find(h.k.begin()+1,h.k.end(),to)-h.k.begin())-1;
+        HCurve q{h.g,Row(p+1,0.),{h.p.begin()+std::ptrdiff_t(first),h.p.begin()+std::ptrdiff_t(last)+1}};
+        for (double t:h.k) if (t>from && t<to) q.k.push_back((t-from)/(to-from));
+        q.k.insert(q.k.end(),p+1,1.);
+        out.push_back(out_h(q));
+        from=to; first=last;
+    }
+    return out;
+}
+namespace {
 // Two curves with the same degree and knots (same shape): piecewise Bézier on the union of the breakpoints.
 std::pair<nurbs::Curve,nurbs::Curve> compatible(const nurbs::Curve& a,const nurbs::Curve& b) {
     if (a.g==b.g && a.k==b.k) return {a,b};
@@ -258,7 +278,7 @@ void open_size(const nurbs::Solid& g,Mass& m) {
             }
     }
     m.volume=0; m.volume_error=0;
-    m.total_area=A;
+    m.area=A;
     m.area_error=exact?1e-13*A:1e-4*A;
     m.exact=exact;
     if (A>0) m.centroid=mul(S,1/A);
@@ -408,7 +428,33 @@ Curve api(const nurbs::Curve& c) {
 }
 bool closed(const Path& p) {
     if (p.empty()) return false;
-    return length(min(p.back().ending(),p.front().begin()))<=1e-9*std::max(1.,length(p.front().begin()));
+    return length(min(p.back().end(),p.front().start()))<=1e-9*std::max(1.,length(p.front().start()));
+}
+
+PlanarLoops planar_loops(const std::vector<Path>& edges,const std::string& what) {
+    auto require=[&](bool ok,const char* reason) { parity::require(ok,what+": "+reason); };
+    require(!edges.empty(),"no boundary");
+    PlanarLoops f;
+    for (std::size_t j=0;j<edges.size();++j) {
+        require(closed(edges[j]),j?"hole not closed":"boundary not closed");
+        auto loop=kernel(edges[j]);
+        loop.back().p.back()=loop.front().p.front();
+        // Normal (Newell) and planarity over sampled points.
+        std::vector<NP> q;
+        for (auto& k:loop) for (int i=0;i<16;++i) q.push_back(k(i/16.));
+        NP n{},c{};
+        for (std::size_t i=0;i<q.size();++i) { n=n+wkern::free11::cross(q[i],q[(i+1)%q.size()]); c=c+q[i]; }
+        if (!j) {
+            const double ln=wkern::free11::norm(n);
+            require(ln>0,"boundary without area");
+            f.c=c/double(q.size());
+            f.n=n/ln;
+            for (auto& x:q) f.size=std::max(f.size,wkern::free11::norm(x-f.c));
+        } else if (wkern::free11::dot(n,f.n)>0) loop=nurbs::times(loop);
+        for (auto& k:loop) for (auto& x:k.p) require(std::abs(wkern::free11::dot(x-f.c,f.n))<=1e-9*f.size,"boundary not in one plane");
+        f.loops.push_back(std::move(loop));
+    }
+    return f;
 }
 
 Solid free_solid(nurbs::Solid g,bool open) {
@@ -475,7 +521,7 @@ Path as_path(const Sketch& s) {
 
 bool is_open(const Solid& l) { return l.state() && l.state()->open; }
 
-Solid face_loose(const Solid& l,int f) {
+Solid single_face(const Solid& l,int f) {
     const auto& g=shape(l,"single face");
     require(f>=0 && std::size_t(f)<g.fields.size(),"single face: unknown face "+std::to_string(f));
     return free_solid(cutout(g,{std::size_t(f)}),true);
@@ -531,9 +577,9 @@ Solid difference(const Solid& a,const std::vector<Solid>& b) {
     for (auto& x:b) r=r.difference(x);
     return r;
 }
-Solid section(const Solid& a,const std::vector<Solid>& b) {
+Solid intersection(const Solid& a,const std::vector<Solid>& b) {
     Solid r=a;
-    for (auto& x:b) r=r.section(x);
+    for (auto& x:b) r=r.intersection(x);
     return r;
 }
 
@@ -566,7 +612,7 @@ P around_axis(P q,P c,P axis,double degrees) {
 }
 }
 
-std::pair<Solid,Solid> cut_with_face(const Solid& l,P p,P n) {
+std::pair<Solid,Solid> cut_with_plane(const Solid& l,P p,P n) {
     require(!l.empty(),"cut with a plane: empty solid");
     require(!is_open(l),"cut with a plane: open sheet solid");
     // A rotated solid (symbolic: the solid before the rotations and the rotations themselves): the plane first
@@ -587,7 +633,7 @@ std::pair<Solid,Solid> cut_with_face(const Solid& l,P p,P n) {
         nl={direction(nl.x),direction(nl.y),direction(nl.z)};
         pl={nm(pl.x),nm(pl.y),nm(pl.z)};
         try {
-            auto [a,b]=cut_with_face(Solid(t.local),pl,nl);
+            auto [a,b]=cut_with_plane(Solid(t.local),pl,nl);
             // Rotated back as geometry (every point, pole and surface once), keeping the rotations
             // symbolically; not the recipe again through the exact kernel with rotated shapes: there the faces
             // that coincided exactly here nearly coincide again.
@@ -699,7 +745,7 @@ std::pair<Solid,Solid> cut_with_face(const Solid& l,P p,P n) {
             if (c[k]>0) { a[k]=face; m[k]=std::max(hi[k]-face,0.)+edge; }
             else { m[k]=std::max(face-lo[k],0.)+edge; a[k]=face-m[k]; }
             const Solid block=Solid::block({a[0],a[1],a[2]},{m[0],m[1],m[2]});
-            return halves([&]{ return l.section(block); },[&]{ return l.difference(block); });
+            return halves([&]{ return l.intersection(block); },[&]{ return l.difference(block); });
         }
     }
     // The half space in front of the plane as a block: large enough to contain the solid.
@@ -721,7 +767,7 @@ std::pair<Solid,Solid> cut_with_face(const Solid& l,P p,P n) {
     if (on_raster) try {
         const double px=inp(p,ex)-cx,py=inp(p,ey)-cy;
         const Solid cyl=Solid::cylinder(p,n0,R+wkern::dmath::hypot(px,py),R);
-        return halves([&]{ return l.section(cyl); },[&]{ return l.difference(cyl); });
+        return halves([&]{ return l.intersection(cyl); },[&]{ return l.difference(cyl); });
     } catch (const Error&) {}
     Solid block;
     if (!l.state()->ops.empty()) {
@@ -730,8 +776,8 @@ std::pair<Solid,Solid> cut_with_face(const Solid& l,P p,P n) {
             const P q=plus(plus(mul(ex,cx),mul(ey,cy)),mul(n,h));
             const Solid b0=Solid::block({-R,-R,0},{2*R,2*R,R}).rotated({0,0,0},axis,degrees);
             // After rotating, the axes of the block need not lie along ex, ey: the block is large enough.
-            block=b0.shifted(q);
-            return halves([&]{ return l.section(block); },[&]{ return l.difference(block); });
+            block=b0.translated(q);
+            return halves([&]{ return l.intersection(block); },[&]{ return l.difference(block); });
         } catch (const Error&) {}
     }
     // The general B-rep: a block that encloses the solid with a tenth of its size all around. It computes its
@@ -741,10 +787,10 @@ std::pair<Solid,Solid> cut_with_face(const Solid& l,P p,P n) {
     const double m=.1*scale,bx=(d.high.x-d.low.x)/2+m,by=(d.high.y-d.low.y)/2+m,bz=d.high.z-h+m;
     const P o=plus(plus(mul(ex,cx-bx),mul(ey,cy-by)),mul(n,h));
     block=free_solid(box(o,ex,ey,n,2*bx,2*by,bz));
-    return halves([&]{ return l.section(block); },[&]{ return l.difference(block); });
+    return halves([&]{ return l.intersection(block); },[&]{ return l.difference(block); });
 }
 
-std::vector<Solid> cut_with_faces(const Solid& l,const Solid& v) {
+std::vector<Solid> cut_with_sheet(const Solid& l,const Solid& v) {
     require(!l.empty() && !v.empty(),"cut with faces: empty solid");
     require(!is_open(l),"cut with faces: the solid is itself an open sheet solid");
     const auto& a=shape(l,"cut with faces");
@@ -763,41 +809,13 @@ std::vector<Solid> cut_with_faces(const Solid& l,const Solid& v) {
 }
 
 // ---------------------------------------------------------------- open faces
-Solid face_piece(const Path& edge,const std::vector<Path>& holes) {
-    require(closed(edge),"planar face: boundary not closed");
+Solid planar_face(const Path& edge,const std::vector<Path>& holes) {
     return capture("planar face",[&]{
-        auto loop=kernel(edge);
-        loop.back().p.back()=loop.front().p.front();
-        // Normal (Newell) and planarity over sampled points.
-        std::vector<NP> q;
-        for (auto& k:loop) for (int i=0;i<16;++i) q.push_back(k(i/16.));
-        NP n{},c{};
-        for (std::size_t i=0;i<q.size();++i) { n=n+wkern::free11::cross(q[i],q[(i+1)%q.size()]); c=c+q[i]; }
-        c=c/double(q.size());
-        const double ln=wkern::free11::norm(n);
-        require(ln>0,"planar face: boundary without area");
-        n=n/ln;
-        double magnitude=0;
-        for (auto& x:q) magnitude=std::max(magnitude,wkern::free11::norm(x-c));
-        auto face_check=[&](const std::vector<nurbs::Curve>& l) {
-            for (auto& k:l) for (auto& x:k.p) require(std::abs(wkern::free11::dot(x-c,n))<=1e-9*magnitude,"planar face: boundary not in one plane");
-        };
-        face_check(loop);
-        std::vector<nurbs::Loop> gl;
-        for (auto& gp:holes) {
-            require(closed(gp),"planar face: hole not closed");
-            auto l=kernel(gp);
-            l.back().p.back()=l.front().p.front();
-            face_check(l);
-            NP m{};
-            std::vector<NP> h;
-            for (auto& k:l) for (int i=0;i<16;++i) h.push_back(k(i/16.));
-            for (std::size_t i=0;i<h.size();++i) m=m+wkern::free11::cross(h[i],h[(i+1)%h.size()]);
-            if (wkern::free11::dot(m,n)>0) l=nurbs::times(l);
-            gl.push_back(l);
-        }
+        std::vector<Path> all{edge};
+        all.insert(all.end(),holes.begin(),holes.end());
+        const auto f=planar_loops(all,"planar face");
         nurbs::Solid g;
-        g.face(loop,gl);
+        g.face(f.loops.front(),{f.loops.begin()+1,f.loops.end()});
         return free_solid(std::move(g),true);
     });
 }
@@ -856,13 +874,13 @@ Patch coons(std::vector<nurbs::Curve> r) {
 }
 }
 
-std::vector<Solid> patches_from_edges(const std::vector<Path>& edges) {
+std::vector<Solid> patches(const std::vector<Path>& edges) {
     require(!edges.empty(),"patch from edges: no edges");
     std::vector<Solid> out;
     for (auto& path:edges) {
         require(closed(path),"patch from edges: path not closed");
         // Planar path: a planar face.
-        try { out.push_back(face_piece(path)); continue; }
+        try { out.push_back(planar_face(path)); continue; }
         catch (const Error& f) { if (std::string(f.what()).find("not in one plane")==std::string::npos) throw; }
         out.push_back(capture("patch from edges",[&]{
             auto k=kernel(path);
@@ -891,168 +909,6 @@ Solid pyramid_frustum(P o,P u,P v,double L,double B,double H,double s) {
     const Sketch lower=Sketch::rectangle(o,eu,ev,L,B);
     const Sketch upper=Sketch::rectangle(plus(o,plus(mul(w,H),plus(mul(eu,s),mul(ev,s)))),eu,ev,L-2*s,B-2*s);
     return Solid::loft({lower,upper});
-}
-
-Solid revolution(const Sketch& s,P o,P axis,double degrees) {
-    require(degrees>0 && degrees<=360,"revolve: angle between 0 and 360 degrees");
-    const P z=unit(axis,"revolution");
-    std::vector<std::optional<NP>> center_points;
-    const auto k=capture("revolution",[&]{ return sketch_curves(s,center_points); });
-    // The sketch lies in a half plane through the axis: x points from the axis to the sketch, y = z x x.
-    P x{};
-    double magnitude=0;
-    for (auto& c:k) for (int i=0;i<8;++i) {
-        const P r=min(cp(c(i/8.)),o);
-        const P d=min(r,mul(z,inp(r,z)));
-        if (length(d)>length(x)) x=d;
-        magnitude=std::max(magnitude,length(r));
-    }
-    x=unit(x,"revolve (sketch on the axis)");
-    const P y=uitp(z,x);
-    const double tol=1e-9*std::max(1.,magnitude);
-    // On the axis: only up to the rounding of the inner product itself (1e-14 of the size), not 1e-9: a profile
-    // point 6e-9 mm from the axis is not on the axis (the narrow piece would silently drop out). Further than
-    // the rounding on the other side of the axis: refuse.
-    const double on_the_axis=1e-14*std::max(1.,magnitude);
-    // Every piece of the sketch about the axis (nurbs::rotate in the axes x, y, z). The sketch runs
-    // counter-clockwise in (rho, a): the normal of every patch then points outward. For a partial revolution
-    // two planar caps close it (the sketch in the begin and end half plane, with the pieces on the axis).
-    return capture("revolution",[&]{
-        // Per piece: the curve in (rho, 0, z) and the center of an arc in the same coordinates.
-        struct Piece { nurbs::Curve c; std::optional<NP> m; double r=0; };
-        std::vector<Piece> lok;
-        double area=0;
-        for (std::size_t i=0;i<k.size();++i) {
-            auto c=k[i];
-            for (auto& q:c.p) {
-                const P r=min(cp(q),o);
-                require(std::abs(inp(r,y))<=tol,"revolve: the sketch does not lie in a plane through the axis");
-                require(inp(r,x)>=-on_the_axis,"revolve: sketch on both sides of the axis");
-                q={inp(r,x)<=on_the_axis?0.:inp(r,x),0.,inp(r,z)};
-            }
-            for (int j=0;j<16;++j) { const NP a=c(j/16.),b=c((j+1)/16.); area+=a.x*b.z-b.x*a.z; }
-            Piece st{std::move(c),{},0};
-            if (i<center_points.size() && center_points[i] && i<s.nodes.size()) {
-                const P r=min(cp(*center_points[i]),o);
-                if (inp(r,y)==0) { st.m=NP{inp(r,x),0.,inp(r,z)}; st.r=std::abs(s.nodes[i].r); }
-            }
-            lok.push_back(std::move(st));
-        }
-        require(std::abs(area)>1e-12*magnitude*magnitude,"revolve: sketch without area");
-        if (area<0) { std::reverse(lok.begin(),lok.end()); for (auto& st:lok) st.c=nurbs::times(st.c); }
-        auto back=[&](NP q){ return np(plus(o,plus(mul(x,q.x),plus(mul(y,q.y),mul(z,q.z))))); };
-        const double angle=degrees*wkern::pi_d/180;
-        // A multiple of 90 degrees exactly (nurbs::rotate_quarters): the seam after a full revolution and the
-        // caps after a half one then lie exactly where the input means them (cos 180° = -1, not
-        // -0.99999999999999982).
-        const int quarters=std::fmod(degrees,90.)==0?int(degrees/90):0;
-        nurbs::Solid g;
-        nurbs::Loop begin,end;
-        // The exact surface of a piece (as label, like the extrusion): a segment parallel to the axis gives a
-        // cylinder, an oblique segment a cone, an arc with its center on the axis a sphere, otherwise a torus.
-        // The sizes come exactly from the input (center: sweep/sketch_arc.h); if they are not exact, the patch
-        // stays without a label.
-        auto label=[&](const Piece& st,const nurbs::Patch& l)->std::shared_ptr<nurbs::Analytic> {
-            const auto& c=st.c;
-            auto a=std::make_shared<nurbs::Analytic>();
-            const NP p0=c.p.front(),p1=c.p.back();
-            if (c.g==1 && c.p.size()==2) {
-                if (p0.x==p1.x) { a->kind=1; a->o=back({0,0,p0.z}); a->z=np(z); a->r=p0.x; }
-                else {
-                    const double t=(p1.x-p0.x)/(p1.z-p0.z);
-                    a->kind=2; a->o=back({0,0,p0.z}); a->z=np(t>0?z:mul(z,-1)); a->r=p0.x; a->k=std::abs(t);
-                    if (!(a->k>0) || !std::isfinite(a->k)) return nullptr;
-                }
-            } else if (st.m) {
-                const NP m=*st.m;
-                if (!(st.r>0)) return nullptr;
-                if (m.x==0) { a->kind=3; a->o=back({0,0,m.z}); a->z=np(z); a->r=st.r; }
-                else if (m.x>st.r) { a->kind=4; a->o=back({0,0,m.z}); a->z=np(z); a->k=m.x; a->r=st.r; }
-                else return nullptr; // spindle torus: no surface in STEP
-            } else return nullptr;
-            // Direction x to the point in the middle of the patch; sense: the normal of the patch against the
-            // outward normal of the surface (away from the axis, the center or the center circle).
-            const auto J=l(.5,.5);
-            const NP n=wkern::free11::cross(J.du,J.dv);
-            const NP az=a->z/wkern::free11::norm(a->z);
-            NP w=J.p-a->o;
-            w=w-az*wkern::free11::dot(w,az);
-            if (!(wkern::free11::norm(w)>0) || !(wkern::free11::norm(n)>0)) return nullptr;
-            a->x=np(x);
-            NP outer=w;
-            if (a->kind==3) outer=J.p-a->o;
-            else if (a->kind==4) outer=J.p-(a->o+w*(a->k/wkern::free11::norm(w)));
-            else if (a->kind==2) outer=w-az*(wkern::free11::norm(w)*a->k);
-            a->sense=wkern::free11::dot(n,outer)>0;
-            return a;
-        };
-        for (auto& st:lok) {
-            const auto& c=st.c;
-            bool on_axis=true;
-            for (auto& q:c.p) on_axis=on_axis && q.x==0;
-            auto b0=c;
-            for (auto& q:b0.p) q=back(q);
-            if (on_axis) { begin.push_back(b0); end.push_back(b0); continue; } // a piece on the axis sweeps nothing
-            // A full revolution in two half patches (0 - 180 and 180 - 360 degrees): no patch runs around its
-            // axis, so no seam occurs twice in one loop (the boundary of a face stays a polygon in its chart).
-            std::vector<nurbs::Patch> laps;
-            if (quarters==4) { laps.push_back(nurbs::rotate_quarters(c,0,2)); laps.push_back(nurbs::rotate_quarters(c,2,2)); }
-            else laps.push_back(quarters?nurbs::rotate_quarters(c,0,quarters):nurbs::rotate(c,0,angle));
-            for (auto& l:laps) for (auto& row:l.p) for (auto& q:row) q=back(q);
-            const auto& l=laps.front();
-            auto b1=c;
-            b1.p=laps.back().p.back();
-            b1.w.clear();
-            for (std::size_t j2=0;j2<c.p.size();++j2) b1.w.push_back(laps.back().w.back()[j2]);
-            b0.p=l.p.front();
-            begin.push_back(b0); end.push_back(b1);
-            // A segment perpendicular to the axis sweeps a planar face (disk, ring or sector): a plane with its
-            // edges, no patch. A boolean then recognizes coincidence with a face of another solid exactly.
-            if (c.g==1 && c.p.size()==2 && c.p.front().z==c.p.back().z) {
-                const NP r0=c.p.front(),r1=c.p.back();
-                if (quarters==4) {
-                    // Full revolution: the outer circle (two halves) as outer loop, the inner one as hole.
-                    const nurbs::Loop k0{nurbs::edge(laps[0],0),nurbs::edge(laps[1],0)};
-                    const nurbs::Loop k2{nurbs::edge(laps[1],2),nurbs::edge(laps[0],2)};
-                    const bool zero0=r0.x==0,zero1=r1.x==0;
-                    std::vector<nurbs::Loop> holes;
-                    if (!(r0.x>r1.x?zero1:zero0)) holes.push_back(r0.x>r1.x?k2:k0);
-                    g.face(r0.x>r1.x?k0:k2,holes);
-                } else g.face({nurbs::edge(l,0),nurbs::edge(l,1),nurbs::edge(l,2),nurbs::edge(l,3)});
-                auto a=std::make_shared<nurbs::Analytic>();
-                // The normal is the axis (exactly from the input), with the sense of the loop.
-                a->kind=0; a->o=back({0,0,r0.z}); a->x=np(x); a->sense=true;
-                a->z=np(wkern::free11::dot(g.fields.back().n,np(z))>0?z:mul(z,-1));
-                g.fields.back().analytic=a;
-                continue;
-            }
-            for (auto& patch:laps) {
-                g.append(patch);
-                if (auto a=label(st,patch)) g.fields.back().analytic=a;
-            }
-        }
-        require(!g.fields.empty(),"revolve: the sketch lies on the axis");
-        if (degrees<360) {
-            g.face(begin);
-            g.face(nurbs::times(end));
-            // At a multiple of 90 degrees the caps lie exactly in the half planes at 0 and at the angle: their
-            // surface (normal -y at the begin, (-sin, cos) times -1 at the end) is exact.
-            if (quarters) {
-                static const int cs[4][2]={{1,0},{0,1},{-1,0},{0,-1}};
-                const P nb=mul(y,-1),ne=plus(mul(x,-cs[quarters%4][1]),mul(y,cs[quarters%4][0]));
-                for (int z2=0;z2<2;++z2) {
-                    auto& v=g.fields[g.fields.size()-2+std::size_t(z2)];
-                    auto a=std::make_shared<nurbs::Analytic>();
-                    const P n=z2?ne:nb;
-                    a->kind=0; a->o=np(o); a->x=np(z); a->sense=true;
-                    a->z=np(wkern::free11::dot(v.n,np(n))>0?n:mul(n,-1));
-                    v.analytic=a;
-                }
-            }
-        }
-        require(directed_volume(g)>0,"revolve: solid oriented inward");
-        return free_solid(std::move(g));
-    });
 }
 
 Solid loft(const std::vector<Sketch>& outer,const std::vector<Sketch>& inner) {
@@ -1103,12 +959,12 @@ Solid shell(const Solid& l,const std::vector<int>& open,double thickness) {
         const auto r=hull(shape(l,"shell"));
         return free_solid(wkern::rolling_ball::solid(wkern::noffset::shell(r,points,thickness)));
     } catch (const std::exception& e) {
-        throw Error(std::string("schil: ")+e.what()+(reason.empty()?"":" (exact kernel: "+reason+")"));
+        throw Error(std::string("shell: ")+e.what()+(reason.empty()?"":" (exact kernel: "+reason+")"));
     }
 }
 
 // ---------------------------------------------------------------- face operations
-Imprint imprinting(const Solid& l,const std::vector<int>& faces,const Path& profile,P direction) {
+Imprint imprint(const Solid& l,const std::vector<int>& faces,const Path& profile,P direction) {
     require(!l.empty(),"imprint: empty solid");
     require(!is_open(l),"imprint: open sheet solid");
     require(!faces.empty(),"imprint: no faces chosen");
@@ -1154,7 +1010,7 @@ Imprint imprinting(const Solid& l,const std::vector<int>& faces,const Path& prof
         out.solid=free_solid(wkern::patches::boolean(g,s,'+',o));
         // The new faces: their interior point lies on a chosen face of the solid.
         const double tol=1e-7*std::max(1.,length(min(b.high,b.low)));
-        for (int f=0;f<out.solid.num_faces();++f) {
+        for (int f=0;f<out.solid.face_count();++f) {
             const auto v=closest_point(l,out.solid.point_in_face(f));
             if (v.distance<=tol && std::find(faces.begin(),faces.end(),v.face)!=faces.end()) out.new_faces.push_back(f);
         }
@@ -1162,7 +1018,7 @@ Imprint imprinting(const Solid& l,const std::vector<int>& faces,const Path& prof
     });
 }
 
-Solid faces_shifted(const Solid& l,const std::vector<int>& faces,double distance) {
+Solid offset_faces(const Solid& l,const std::vector<int>& faces,double distance) {
     require(!l.empty(),"move faces: empty solid");
     require(!faces.empty(),"move faces: no faces chosen");
     require(distance!=0 && std::isfinite(distance),"move faces: zero distance");
@@ -1172,7 +1028,7 @@ Solid faces_shifted(const Solid& l,const std::vector<int>& faces,double distance
     if (!l.state()->ops.empty()) {
         auto ops=l.state()->ops;
         ExactOp o;
-        o.kind="verschuif";
+        o.kind="offset_faces";
         o.face_points=points;
         o.size=distance;
         ops.push_back(o);
@@ -1189,7 +1045,7 @@ Solid faces_shifted(const Solid& l,const std::vector<int>& faces,double distance
     }
 }
 
-Solid faces_away(const Solid& l,const std::vector<int>& faces) {
+Solid delete_faces(const Solid& l,const std::vector<int>& faces) {
     require(!l.empty(),"delete faces: empty solid");
     require(!faces.empty(),"delete faces: no faces chosen");
     std::string reason;
@@ -1198,7 +1054,7 @@ Solid faces_away(const Solid& l,const std::vector<int>& faces) {
     if (!l.state()->ops.empty()) {
         auto ops=l.state()->ops;
         ExactOp o;
-        o.kind="verwijder";
+        o.kind="delete_faces";
         o.face_points=points;
         ops.push_back(o);
         try { return Solid(capture("delete faces",[&]{ return exact_recipe(std::move(ops)); })); }
@@ -1208,7 +1064,9 @@ Solid faces_away(const Solid& l,const std::vector<int>& faces) {
         std::vector<NP> q;
         for (auto& p:points) q.push_back(np(p));
         const auto r=hull(shape(l,"delete faces"));
-        return free_solid(wkern::rolling_ball::solid(wkern::noffset::remove_faces(r,q)));
+        // A 2.5D body first; otherwise any body whose openings close (offset/delete_face.cpp).
+        try { return free_solid(wkern::rolling_ball::solid(wkern::noffset::remove_faces(r,q))); }
+        catch (const wkern::Unsupported&) { return free_solid(wkern::rolling_ball::solid(wkern::noffset::remove_general(r,q))); }
     } catch (const std::exception& e) {
         throw Error(std::string("delete faces: ")+e.what()+(reason.empty()?"":" (exact kernel: "+reason+")"));
     }
@@ -1330,7 +1188,7 @@ double magnitude(const std::vector<nurbs::Curve>& a,const std::vector<nurbs::Cur
 }
 }
 
-Solid rail_sweep(const Path& profile,const Path& rail1,const Path& rail2,bool scale_by) {
+Solid rail_sweep(const Path& profile,const Path& rail1,const Path& rail2,bool scale) {
     const auto prof=capture("rail sweep",[&]{ return kernel(profile); });
     const Track r1{capture("rail sweep",[&]{ return kernel(rail1); })};
     const bool is_closed=closed(profile);
@@ -1394,7 +1252,7 @@ Solid rail_sweep(const Path& profile,const Path& rail1,const Path& rail2,bool sc
         double S[3][3];
         for (int i=0;i<3;++i) for (int j=0;j<3;++j) {
             const double ei[3]={e0.x,e0.y,e0.z};
-            S[i][j]=scale_by?(i==j?s:0.):(i==j?1.:0.)+(s-1)*ei[i]*ei[j];
+            S[i][j]=scale?(i==j?s:0.):(i==j?1.:0.)+(s-1)*ei[i]*ei[j];
         }
         for (int i=0;i<3;++i) for (int j=0;j<3;++j) { M[i][j]=0; for (int m=0;m<3;++m) M[i][j]+=R[i][m]*S[m][j]; }
         v={a.x-(M[0][0]*A0.x+M[0][1]*A0.y+M[0][2]*A0.z),a.y-(M[1][0]*A0.x+M[1][1]*A0.y+M[1][2]*A0.z),
@@ -1403,8 +1261,8 @@ Solid rail_sweep(const Path& profile,const Path& rail1,const Path& rail2,bool sc
     return capture("rail sweep",[&]{ return sweep_affine(prof,T,b,is_closed,size,"rail sweep"); });
 }
 
-Solid sweep_along(const Path& profile,const Path& path,bool corotate) {
-    if (!corotate) {
+Solid sweep_along(const Path& profile,const Path& path,bool follow) {
+    if (!follow) {
         // Without rotation: translated in parallel, the path as rail from the begin point of the profile.
         const auto prof=capture("sweep along a path",[&]{ return kernel(profile); });
         const auto k=capture("sweep along a path",[&]{ return kernel(path); });
@@ -1450,6 +1308,12 @@ Solid sweep_along(const Path& profile,const Path& path,bool corotate) {
             require(std::abs(w)>wkern::pi_d,reason);
         }
     }
+    return carried(profile,path,"sweep along a path");
+}
+Solid parity::carried(const Path& profile,const Path& path,const std::string& what,std::function<NP(NP)>* at_end) {
+    const auto prof=capture(what,[&]{ return kernel(profile); });
+    const Track b{capture(what,[&]{ return kernel(path); })};
+    const double size=magnitude(prof,b.k);
     // Rotation-minimizing frame along the path (double reflection, Wang et al. 2008) on a fine table; between
     // two table points one step from the previous one.
     const int N=2048*int(b.k.size());
@@ -1491,7 +1355,38 @@ Solid sweep_along(const Path& profile,const Path& path,bool corotate) {
         v={p.x-(M[0][0]*X0.x+M[0][1]*X0.y+M[0][2]*X0.z),p.y-(M[1][0]*X0.x+M[1][1]*X0.y+M[1][2]*X0.z),
            p.z-(M[2][0]*X0.x+M[2][1]*X0.y+M[2][2]*X0.z)};
     };
-    return capture("sweep along a path",[&]{ return sweep_affine(prof,T,b.fractions(),closed(profile),size,"sweep along a path"); });
+    if (at_end) {
+        // The solid does not fold over itself where every point of the profile leaves its plane to the same side at every
+        // moment: none lies on or beyond the axis the profile turns about.
+        const NP plane=planar_loops({profile},what).n;
+        std::vector<NP> q;
+        for (auto& c:prof) for (int i=0;i<16;++i) q.push_back(c(i/16.));
+        auto apply=[](const double (&M)[3][3],NP x) {
+            return NP{M[0][0]*x.x+M[0][1]*x.y+M[0][2]*x.z,M[1][0]*x.x+M[1][1]*x.y+M[1][2]*x.z,M[2][0]*x.x+M[2][1]*x.y+M[2][2]*x.z};
+        };
+        int side=0;
+        constexpr int steps=256;
+        for (int i=0;i<steps;++i) {
+            double A[3][3],B[3][3];
+            NP va,vb;
+            T(double(i)/steps,A,va); T((i+1.)/steps,B,vb);
+            const NP n=apply(A,plane)+apply(B,plane);
+            for (NP x:q) {
+                const double forward=wkern::free11::dot(apply(B,x)+vb-(apply(A,x)+va),n);
+                if (!side) side=forward>0?1:-1;
+                require(forward*side>1e-12*size,what+": the profile reaches past the center of curvature of the path");
+            }
+        }
+        std::array<double,9> R{};
+        double M[3][3];
+        NP v;
+        T(1.,M,v);
+        for (int i=0;i<9;++i) R[std::size_t(i)]=M[i/3][i%3];
+        *at_end=[R,v](NP q) {
+            return NP{R[0]*q.x+R[1]*q.y+R[2]*q.z+v.x,R[3]*q.x+R[4]*q.y+R[5]*q.z+v.y,R[6]*q.x+R[7]*q.y+R[8]*q.z+v.z};
+        };
+    }
+    return capture(what,[&]{ return sweep_affine(prof,T,b.fractions(),closed(profile),size,what.c_str()); });
 }
 
 } // namespace concrete

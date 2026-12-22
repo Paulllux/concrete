@@ -3,11 +3,11 @@
 //
 //   using namespace concrete;
 //   Project p;
-//   p.kind("koker", Model::read(text));                    // a kind: a model with parameters
-//   p.place("k1", "koker", {{0, 0, 0}});                   // an element: kind + placement
-//   p.place("k2", "koker", {{0, 1000, 0}});
+//   p.kind("culvert", Model::read(text));                    // a kind: a model with parameters
+//   p.place("k1", "culvert", {{0, 0, 0}});                   // an element: kind + placement
+//   p.place("k2", "culvert", {{0, 1000, 0}});
 //   p.set_parameter("k2", "L", 1200);                      // own value for one element
-//   p.set_kind_parameter("koker", "B", 2200);              // all elements of the kind follow
+//   p.set_kind_parameter("culvert", "B", 2200);              // all elements of the kind follow
 //   p.compute();                                           // only what changed, divided over the threads
 //   const Display& w = p.display(p.index("k1"));           // mesh in the element's own frame
 //   auto pairs = p.clashes();                              // overlaps (exact), via the spatial index

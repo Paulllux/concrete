@@ -11,17 +11,23 @@
 // 5. Kept regions become faces of the shell: a planar part stays analytic, a free part gets the patch as surface on
 //    its bounding rectangle in the parameters.
 #include "sweep/trim.h"
+#include "core/threads.h"
 #include "exact/krawczyk.h"
 #include <algorithm>
 #include <cstdint>
 #include <cstdlib>
+#include <exception>
 #include <iostream>
 #include <map>
+#include <mutex>
+#include <numeric>
+#include <optional>
 #include <tuple>
 #include <set>
 #include <memory>
 #include <unordered_map>
 #include "core/libm.h"
+#include "core/instr.h"
 
 namespace wkern::body_sweep {
 namespace {
@@ -32,16 +38,22 @@ V2 mul2(double s,V2 a){return {s*a[0],s*a[1]};}
 double kr2(V2 a,V2 b){return a[0]*b[1]-a[1]*b[0];}
 double in2(V2 a,V2 b){return a[0]*b[0]+a[1]*b[1];}
 double length2(V2 a){return dmath::hypot(a[0],a[1]);}
-bool trace() {static bool s=std::getenv("WKERN_TRIMSPOOR")!=nullptr; return s;}
+bool trace() {static bool s=std::getenv("WKERN_TRIM_TRACE")!=nullptr; return s;}
+// The tasks of one phase. Every task reads what earlier phases made and writes only its own slot; the phase applies the
+// slots afterwards in order. With the trace on they run one after the other, so that the log keeps its order.
+template<class F> void each(size_t n,const F& f) {
+    if(trace()) for(size_t i=0;i<n;++i) f(i);
+    else threads::for_all(n,f);
+}
 
 template<int N> bool loose(std::array<std::array<double,N>,N> A,std::array<double,N> b,std::array<double,N>& x) {
     double scale=0;
-    for(auto& r:A) for(double v:r) scale=std::max(scale,std::abs(v));
+    for(auto& r:A) for(double v:r) scale=std::max(scale,instr::abs(v));
     if(!(scale>0)) return false;
     for(int c=0;c<N;++c) {
         int p=c;
-        for(int r=c+1;r<N;++r) if(std::abs(A[r][c])>std::abs(A[p][c])) p=r;
-        if(!(std::abs(A[p][c])>1e-14*scale)) return false;
+        for(int r=c+1;r<N;++r) if(instr::abs(A[r][c])>instr::abs(A[p][c])) p=r;
+        if(!(instr::abs(A[p][c])>1e-14*scale)) return false;
         std::swap(A[p],A[c]);
         std::swap(b[p],b[c]);
         for(int r=c+1;r<N;++r) {
@@ -75,19 +87,22 @@ double lagrange0(const std::vector<double>& e,const std::vector<double>& y) {
     return lagrange(e,z,0.)[0];
 }
 
-struct Patch {
-    const Candidate* k=nullptr;
-    std::vector<V2> dom;
-    bool square=true;
-    std::vector<bool> pole;   // side collapses to a point
-    std::vector<V3> angle3;
-    // net
+// The triangle mesh of a patch, for the starting points and the tangent places.
+struct Net {
     std::vector<V2> uv;
     std::vector<V3> xyz;
     std::vector<std::array<int,3>> tri;
     std::vector<uint32_t> near;   // bit z: at side z, bit 16+h: at corner h
     std::vector<std::array<int,2>> grid_cell; // grid (i,j); for a polygon (-1,-1)
     std::vector<V2> middle;
+};
+
+struct Patch : Net {
+    const Candidate* k=nullptr;
+    std::vector<V2> dom;
+    bool square=true;
+    std::vector<bool> pole;   // side collapses to a point
+    std::vector<V3> angle3;
     double magnitude=0;              // cell size in parameters for a polygon
     bool away=false;
     V3 f(V2 p) const {return k->f(p[0],p[1]);}
@@ -219,154 +234,189 @@ struct Work : std::enable_shared_from_this<Work> {
     void preselection() {
         if(trace()) for(size_t i=0;i<patch.size();++i) std::cerr<<"patch "<<i<<" "<<patch[i].k->name<<"\n";
         // A patch that lies inside the result at all test points does not take part.
-        for(auto& l:patch) {
-            if(command.margin && l.square) {
-                constexpr int n=48;
-                std::vector<V3> x((n+1)*(n+1));
-                for(int j=0;j<=n;++j) for(int i=0;i<=n;++i) x[j*(n+1)+i]=l.f({double(i)/n,double(j)/n});
-                double h=0;
-                for(int j=0;j<n;++j) for(int i=0;i<n;++i)
-                    h=std::max(h,norm(x[j*(n+1)+i]-x[(j+1)*(n+1)+i+1]));
-                h=std::max(h,0.)*.75+1e-9*S;
-                // The measure is 1-Lipschitz: first a coarse grid (every eighth node); a fine point inside a coarse
-                // cell for which the bound of one corner already lies above h with margin need not be computed.
-                bool away=true;
-                std::vector<double> mv(x.size(),-1e300);
-                std::vector<char> known(x.size(),0);
-                constexpr int g=8;
-                for(int j=0;j<=n && away;j+=g) for(int i=0;i<=n && away;i+=g) {
-                    size_t k=size_t(j*(n+1)+i);
-                    mv[k]=command.margin(x[k],l.k->part);
-                    known[k]=1;
-                    if(!(mv[k]>h)) away=false;
-                }
-                for(int j=0;j<=n && away;++j) for(int i=0;i<=n && away;++i) {
-                    size_t k=size_t(j*(n+1)+i);
-                    if(known[k]) continue;
-                    double bound=-1e300;
-                    int i0=i/g*g,j0=j/g*g;
-                    for(int jj:{j0,std::min(j0+g,n)}) for(int ii:{i0,std::min(i0+g,n)}) {
-                        size_t c=size_t(jj*(n+1)+ii);
-                        bound=std::max(bound,mv[c]-norm(x[k]-x[c]));
-                    }
-                    if(bound>h+1e-6*S) continue;
-                    if(!(command.margin(x[k],l.k->part)>h)) away=false;
-                }
-                l.away=away;
-                continue;
-            }
-            bool everything=true;
-            for(int i=1;i<8 && everything;++i) for(int j=1;j<8 && everything;++j) {
-                V2 p;
-                if(l.square) p={i/8.,j/8.};
-                else {
-                    V2 c{0,0};
-                    for(auto q:l.dom) c=plus2(c,q);
-                    c=mul2(1./l.n(),c);
-                    int z=(i*7+j)%l.n();
-                    double a=i/8.,b=j/8.*(1-a);
-                    p=plus2(c,plus2(mul2(a,min2(l.dom[z],c)),mul2(b,min2(l.dom[(z+1)%l.n()],c))));
-                }
-                if(command.choose(l.f(p),l.k->part)!=-1) everything=false;
-            }
-            // along the sides too: a corner of the patch can stick out alone
-            for(int z=0;z<l.n() && everything;++z) for(int i=0;i<16 && everything;++i)
-                if(command.choose(l.f(l.side(z,i/16.)),l.k->part)!=-1) everything=false;
-            l.away=everything;
-        }
+        each(patch.size(),[&](size_t i){patch[i].away=drops_out(patch[i]);});
     }
-
-    void meshes() {
-        for(auto& l:patch) {
-            if(l.away) continue;
-            if(l.square) {
-                // Cell size follows the largest length of the isolines.
-                double lu=0,lv=0;
-                constexpr int m=16;
-                for(int j=0;j<=m;++j) {
-                    double a=0,b=0;
-                    for(int i=0;i<m;++i) {
-                        a+=norm(l.f({(i+1.)/m,double(j)/m})-l.f({double(i)/m,double(j)/m}));
-                        b+=norm(l.f({double(j)/m,(i+1.)/m})-l.f({double(j)/m,double(i)/m}));
-                    }
-                    lu=std::max(lu,a);
-                    lv=std::max(lv,b);
+    bool drops_out(const Patch& l) const {
+        if(command.margin && l.square) {
+            constexpr int n=48;
+            std::vector<V3> x((n+1)*(n+1));
+            for(int j=0;j<=n;++j) for(int i=0;i<=n;++i) x[j*(n+1)+i]=l.f({double(i)/n,double(j)/n});
+            double h=0;
+            for(int j=0;j<n;++j) for(int i=0;i<n;++i)
+                h=std::max(h,norm(x[j*(n+1)+i]-x[(j+1)*(n+1)+i+1]));
+            h=std::max(h,0.)*.75+1e-9*S;
+            // The measure is 1-Lipschitz: first a coarse grid (every eighth node); a fine point inside a coarse
+            // cell for which the bound of one corner already lies above h with margin need not be computed.
+            bool away=true;
+            std::vector<double> mv(x.size(),-1e300);
+            std::vector<char> known(x.size(),0);
+            constexpr int g=8;
+            for(int j=0;j<=n && away;j+=g) for(int i=0;i<=n && away;i+=g) {
+                size_t k=size_t(j*(n+1)+i);
+                mv[k]=command.margin(x[k],l.k->part);
+                known[k]=1;
+                if(!(mv[k]>h)) away=false;
+            }
+            for(int j=0;j<=n && away;++j) for(int i=0;i<=n && away;++i) {
+                size_t k=size_t(j*(n+1)+i);
+                if(known[k]) continue;
+                double bound=-1e300;
+                int i0=i/g*g,j0=j/g*g;
+                for(int jj:{j0,std::min(j0+g,n)}) for(int ii:{i0,std::min(i0+g,n)}) {
+                    size_t c=size_t(jj*(n+1)+ii);
+                    bound=std::max(bound,mv[c]-norm(x[k]-x[c]));
                 }
-                int t_now=std::clamp(int(std::ceil(lu/hcel)),8,180),nv=std::clamp(int(std::ceil(lv/hcel)),8,180);
-                for(int j=0;j<=nv;++j) for(int i=0;i<=t_now;++i) {
-                    V2 p{double(i)/t_now,double(j)/nv};
-                    l.uv.push_back(p);
-                    l.xyz.push_back(l.f(p));
-                }
-                auto id=[&](int i,int j){return j*(t_now+1)+i;};
-                constexpr int r=2;
-                for(int j=0;j<nv;++j) for(int i=0;i<t_now;++i) {
-                    uint32_t m=0;
-                    if(j<r) m|=1u;
-                    if(i>=t_now-r) m|=2u;
-                    if(j>=nv-r) m|=4u;
-                    if(i<r) m|=8u;
-                    if(i<r && j<r) m|=1u<<16;
-                    if(i>=t_now-r && j<r) m|=1u<<17;
-                    if(i>=t_now-r && j>=nv-r) m|=1u<<18;
-                    if(i<r && j>=nv-r) m|=1u<<19;
-                    for(int t=0;t<2;++t) {
-                        l.tri.push_back(t?std::array<int,3>{id(i,j),id(i+1,j+1),id(i,j+1)}
-                                         :std::array<int,3>{id(i,j),id(i+1,j),id(i+1,j+1)});
-                        l.near.push_back(m);
-                        l.grid_cell.push_back({i,j});
-                        l.middle.push_back({(i+.5)/t_now,(j+.5)/nv});
-                    }
-                }
-            } else {
+                if(bound>h+1e-6*S) continue;
+                if(!(command.margin(x[k],l.k->part)>h)) away=false;
+            }
+            return away;
+        }
+        bool everything=true;
+        for(int i=1;i<8 && everything;++i) for(int j=1;j<8 && everything;++j) {
+            V2 p;
+            if(l.square) p={i/8.,j/8.};
+            else {
                 V2 c{0,0};
                 for(auto q:l.dom) c=plus2(c,q);
                 c=mul2(1./l.n(),c);
-                double large=0;
-                for(int z=0;z<l.n();++z) large=std::max(large,norm(l.angle3[z]-l.f(c)));
-                int m=std::clamp(int(std::ceil(large/hcel)),2,60);
-                double uv_size=0;
-                for(auto q:l.dom) uv_size=std::max(uv_size,length2(min2(q,c)));
-                l.magnitude=uv_size/m;
-                for(int z=0;z<l.n();++z) {
-                    V2 a=l.dom[z],b=l.dom[(z+1)%l.n()];
-                    int base=int(l.uv.size());
-                    std::vector<std::vector<int>> id(m+1);
-                    for(int i=0;i<=m;++i) for(int j=0;j<=m-i;++j) {
-                        V2 p=plus2(c,plus2(mul2(double(i)/m,min2(a,c)),mul2(double(j)/m,min2(b,c))));
-                        id[i].push_back(int(l.uv.size()));
-                        l.uv.push_back(p);
-                        l.xyz.push_back(l.f(p));
+                int z=(i*7+j)%l.n();
+                double a=i/8.,b=j/8.*(1-a);
+                p=plus2(c,plus2(mul2(a,min2(l.dom[z],c)),mul2(b,min2(l.dom[(z+1)%l.n()],c))));
+            }
+            if(command.choose(l.f(p),l.k->part)!=-1) everything=false;
+        }
+        // along the sides too: a corner of the patch can stick out alone
+        for(int z=0;z<l.n() && everything;++z) for(int i=0;i<16 && everything;++i)
+            if(command.choose(l.f(l.side(z,i/16.)),l.k->part)!=-1) everything=false;
+        return everything;
+    }
+
+    void meshes() {
+        // The sizes first, then the memory from this thread alone: vectors that several threads allocate leave the heap
+        // half used.
+        std::vector<std::array<int,2>> n(patch.size(),{0,0});
+        each(patch.size(),[&](size_t i) {
+            try {if(!patch[i].away) n[i]=mesh_size(patch[i]);}
+            catch(...) {}   // comes back below, in the order of the patches
+        });
+        for(size_t i=0;i<patch.size();++i) if(n[i][0]) {
+            Patch& l=patch[i];
+            const size_t u=size_t(n[i][0]),v=size_t(n[i][1]),z=size_t(l.n());
+            const size_t points=l.square?(u+1)*(v+1):z*((u+1)*(u+2)/2),triangles=l.square?2*u*v:z*u*u;
+            l.uv.reserve(points);
+            l.xyz.reserve(points);
+            l.tri.reserve(triangles);
+            l.near.reserve(triangles);
+            l.grid_cell.reserve(triangles);
+            l.middle.reserve(triangles);
+        }
+        each(patch.size(),[&](size_t i){if(!patch[i].away) mesh(patch[i],n[i][0]?n[i]:mesh_size(patch[i]));});
+    }
+    static V2 center(const Patch& l) {
+        V2 c{0,0};
+        for(auto q:l.dom) c=plus2(c,q);
+        return mul2(1./l.n(),c);
+    }
+    // Number of cells along u and v; for a polygon the number of rows from the center to a side.
+    std::array<int,2> mesh_size(const Patch& l) const {
+        if(l.square) {
+            // Cell size follows the largest length of the isolines.
+            double lu=0,lv=0;
+            constexpr int m=16;
+            for(int j=0;j<=m;++j) {
+                double a=0,b=0;
+                for(int i=0;i<m;++i) {
+                    a+=norm(l.f({(i+1.)/m,double(j)/m})-l.f({double(i)/m,double(j)/m}));
+                    b+=norm(l.f({double(j)/m,(i+1.)/m})-l.f({double(j)/m,double(i)/m}));
+                }
+                lu=std::max(lu,a);
+                lv=std::max(lv,b);
+            }
+            return {std::clamp(int(std::ceil(lu/hcel)),8,180),std::clamp(int(std::ceil(lv/hcel)),8,180)};
+        }
+        const V2 c=center(l);
+        double large=0;
+        for(int z=0;z<l.n();++z) large=std::max(large,norm(l.angle3[z]-l.f(c)));
+        const int m=std::clamp(int(std::ceil(large/hcel)),2,60);
+        return {m,m};
+    }
+    static void mesh(Patch& l,std::array<int,2> size) {
+        if(l.square) {
+            const auto [t_now,nv]=size;
+            for(int j=0;j<=nv;++j) for(int i=0;i<=t_now;++i) {
+                V2 p{double(i)/t_now,double(j)/nv};
+                l.uv.push_back(p);
+                l.xyz.push_back(l.f(p));
+            }
+            auto id=[w=t_now+1](int i,int j){return j*w+i;};
+            constexpr int r=2;
+            for(int j=0;j<nv;++j) for(int i=0;i<t_now;++i) {
+                uint32_t m=0;
+                if(j<r) m|=1u;
+                if(i>=t_now-r) m|=2u;
+                if(j>=nv-r) m|=4u;
+                if(i<r) m|=8u;
+                if(i<r && j<r) m|=1u<<16;
+                if(i>=t_now-r && j<r) m|=1u<<17;
+                if(i>=t_now-r && j>=nv-r) m|=1u<<18;
+                if(i<r && j>=nv-r) m|=1u<<19;
+                for(int t=0;t<2;++t) {
+                    l.tri.push_back(t?std::array<int,3>{id(i,j),id(i+1,j+1),id(i,j+1)}
+                                     :std::array<int,3>{id(i,j),id(i+1,j),id(i+1,j+1)});
+                    l.near.push_back(m);
+                    l.grid_cell.push_back({i,j});
+                    l.middle.push_back({(i+.5)/t_now,(j+.5)/nv});
+                }
+            }
+        } else {
+            const V2 c=center(l);
+            const int m=size[0];
+            double uv_size=0;
+            for(auto q:l.dom) uv_size=std::max(uv_size,length2(min2(q,c)));
+            l.magnitude=uv_size/m;
+            for(int z=0;z<l.n();++z) {
+                V2 a=l.dom[z],b=l.dom[(z+1)%l.n()];
+                auto id=[m,base=int(l.uv.size())](int i,int j){return base+i*(m+1)-i*(i-1)/2+j;};
+                for(int i=0;i<=m;++i) for(int j=0;j<=m-i;++j) {
+                    V2 p=plus2(c,plus2(mul2(double(i)/m,min2(a,c)),mul2(double(j)/m,min2(b,c))));
+                    l.uv.push_back(p);
+                    l.xyz.push_back(l.f(p));
+                }
+                auto append=[&](int p,int q,int s) {
+                    V2 mid=mul2(1./3,plus2(l.uv[p],plus2(l.uv[q],l.uv[s])));
+                    uint32_t msk=0;
+                    for(int y=0;y<l.n();++y) {
+                        if(instr::abs(l.inner(y,mid))<2.5*l.magnitude) msk|=1u<<y;
+                        if(length2(min2(mid,l.dom[y]))<2.5*l.magnitude) msk|=1u<<(16+y);
                     }
-                    (void)base;
-                    auto append=[&](int p,int q,int s) {
-                        V2 mid=mul2(1./3,plus2(l.uv[p],plus2(l.uv[q],l.uv[s])));
-                        uint32_t msk=0;
-                        for(int y=0;y<l.n();++y) {
-                            if(std::abs(l.inner(y,mid))<2.5*l.magnitude) msk|=1u<<y;
-                            if(length2(min2(mid,l.dom[y]))<2.5*l.magnitude) msk|=1u<<(16+y);
-                        }
-                        l.tri.push_back({p,q,s});
-                        l.near.push_back(msk);
-                        l.grid_cell.push_back({-1,-1});
-                        l.middle.push_back(mid);
-                    };
-                    for(int i=0;i<m;++i) for(int j=0;j<m-i;++j) {
-                        append(id[i][j],id[i+1][j],id[i][j+1]);
-                        if(j+1<m-i) append(id[i+1][j],id[i+1][j+1],id[i][j+1]);
-                    }
+                    l.tri.push_back({p,q,s});
+                    l.near.push_back(msk);
+                    l.grid_cell.push_back({-1,-1});
+                    l.middle.push_back(mid);
+                };
+                for(int i=0;i<m;++i) for(int j=0;j<m-i;++j) {
+                    append(id(i,j),id(i+1,j),id(i,j+1));
+                    if(j+1<m-i) append(id(i+1,j),id(i+1,j+1),id(i,j+1));
                 }
             }
         }
     }
 
+    // Side z of patch l at the parameters i/48, the first look of project().
+    using Row=std::array<V3,49>;
+    static Row side_row(const Patch& l,int z) {
+        Row r;
+        for(size_t i=0;i<r.size();++i) r[i]=l.f(l.side(z,double(i)/48));
+        return r;
+    }
     // Project x onto side z of patch l: parameter and distance.
-    std::pair<double,double> project(const Patch& l,int z,V3 x) {
+    static std::pair<double,double> project(const Patch& l,int z,V3 x) {return project(l,z,x,side_row(l,z));}
+    static std::pair<double,double> project(const Patch& l,int z,V3 x,const Row& row) {
         int k=0;
         double best=1e300;
         constexpr int n=48;
         for(int i=0;i<=n;++i) {
-            double d=norm(l.f(l.side(z,double(i)/n))-x);
+            double d=norm(row[size_t(i)]-x);
             if(d<best){best=d;k=i;}
         }
         double a=std::max(0.,double(k-1)/n),b=std::min(1.,double(k+1)/n);
@@ -380,7 +430,7 @@ struct Work : std::enable_shared_from_this<Work> {
 
     // Like project, but with every local minimum of the sampling: a side that almost returns onto itself in space
     // (across a fold of the surface) has more than one valley in the distance.
-    std::pair<double,double> project_everywhere(const Patch& l,int z,V3 x) {
+    static std::pair<double,double> project_everywhere(const Patch& l,int z,V3 x) {
         constexpr int n=192;
         std::vector<double> d(n+1);
         for(int i=0;i<=n;++i) d[i]=norm(l.f(l.side(z,double(i)/n))-x);
@@ -398,84 +448,89 @@ struct Work : std::enable_shared_from_this<Work> {
         return best;
     }
 
+    // Two sides that share at least three of five test points touch; with all five they are one shared side.
     void contacts() {
-        int n=int(patch.size());
-        // bounding boxes of the sides
-        std::vector<std::vector<std::array<V3,2>>> box(n);
-        for(int a=0;a<n;++a) for(int z=0;z<patch[a].n();++z) {
-            V3 lo=patch[a].angle3[z],hi=lo;
-            for(int i=1;i<=16;++i) {
-                V3 p=patch[a].f(patch[a].side(z,i/16.));
-                for(int k=0;k<3;++k){lo[k]=std::min(lo[k],p[k]);hi[k]=std::max(hi[k],p[k]);}
-            }
-            for(int k=0;k<3;++k){double m=.05*hcel;lo[k]-=m;hi[k]+=m;}
-            box[a].push_back({lo,hi});
-        }
-        auto touches=[](const std::array<V3,2>& p,const std::array<V3,2>& q) {
-            for(int k=0;k<3;++k) if(p[1][k]<q[0][k] || q[1][k]<p[0][k]) return false;
-            return true;
+        const int n=int(patch.size());
+        struct Side {
+            V3 lo,hi;                // bounding box, with margin
+            Row row;
+            double gap=0;            // largest distance between two consecutive points of the row
+            std::array<V3,5> five;
         };
-        // Test points per side (the same as in project) and the largest distance between two consecutive ones: if a
-        // point lies further than twice that distance from all test points, it is certainly not within 1e-7 S of the
-        // side.
-        std::vector<std::vector<std::vector<V3>>> sample_point(n);
-        std::vector<std::vector<double>> hole(n);
-        std::vector<std::vector<std::array<V3,5>>> five(n);
-        for(int a=0;a<n;++a) for(int z=0;z<patch[a].n();++z) {
-            std::vector<V3> m;
-            double g=0;
-            for(int i=0;i<=48;++i) {
-                m.push_back(patch[a].f(patch[a].side(z,double(i)/48)));
-                if(i) g=std::max(g,norm(m[size_t(i)]-m[size_t(i)-1]));
+        std::vector<std::vector<Side>> side(patch.size());
+        each(patch.size(),[&](size_t a) {
+            const Patch& A=patch[a];
+            for(int z=0;z<A.n();++z) {
+                Side s;
+                s.row=side_row(A,z);
+                s.lo=s.hi=A.angle3[size_t(z)];
+                for(size_t i=3;i<s.row.size();i+=3) for(int k=0;k<3;++k) {
+                    s.lo[k]=std::min(s.lo[k],s.row[i][k]);
+                    s.hi[k]=std::max(s.hi[k],s.row[i][k]);
+                }
+                for(int k=0;k<3;++k){double m=.05*hcel;s.lo[k]-=m;s.hi[k]+=m;}
+                for(size_t i=1;i<s.row.size();++i) s.gap=std::max(s.gap,norm(s.row[i]-s.row[i-1]));
+                for(size_t i=1;i<=5;++i) s.five[i-1]=s.row[8*i];
+                side[a].push_back(s);
             }
-            sample_point[a].push_back(std::move(m));
-            hole[a].push_back(g);
-            std::array<V3,5> v;
-            for(int i=1;i<=5;++i) v[size_t(i)-1]=patch[a].f(patch[a].side(z,i/6.));
-            five[a].push_back(v);
-        }
+        });
+        auto apart=[](const Side& p,const Side& q) {
+            for(int k=0;k<3;++k) if(p.hi[k]<q.lo[k] || q.hi[k]<p.lo[k]) return true;
+            return false;
+        };
+        // If a point lies further than twice the gap from all points of the row, it is certainly not within 1e-7 S of
+        // the side.
         auto on_side=[&](int b,int zb,V3 x) {
+            const Side& s=side[size_t(b)][size_t(zb)];
             double best=1e300;
-            for(auto& q:sample_point[b][size_t(zb)]) best=std::min(best,norm(q-x));
-            if(best>1e-7*S+2*hole[b][size_t(zb)]) return false;
-            return project(patch[b],zb,x).second<1e-7*S;
+            for(auto& q:s.row) best=std::min(best,norm(q-x));
+            if(best>1e-7*S+2*s.gap) return false;
+            return project(patch[b],zb,x,s.row).second<1e-7*S;
         };
-        for(int a=0;a<n;++a) for(int b=a;b<n;++b) {
-            auto& A=patch[a];
-            auto& B=patch[b];
-            std::vector<std::pair<uint32_t,uint32_t>> c;
-            // shared sides
-            for(int za=0;za<A.n();++za) if(!A.pole[za]) for(int zb=0;zb<B.n();++zb) if(!B.pole[zb]) {
-                if(a==b && za==zb) continue;
-                if(!touches(box[a][za],box[b][zb])) continue;
-                int touch=0;
-                for(int i=1;i<=5;++i) if(on_side(b,zb,five[a][size_t(za)][size_t(i)-1])) ++touch;
-                if(touch>=3) {
-                    c.push_back({1u<<za,1u<<zb});
-                    if(touch==5) {
-                        neighbor[{a,za}]={b,zb};
-                        neighbor[{b,zb}]={a,za};
-                    }
-                }
+        auto points=[](const Patch& l) {
+            std::vector<std::pair<V3,uint32_t>> r;
+            for(int z=0;z<l.n();++z) {
+                uint32_t m=1u<<(16+z);
+                int v=(z+l.n()-1)%l.n();
+                if(l.pole[z]) m|=(1u<<z)|(1u<<(16+(z+1)%l.n()));
+                if(l.pole[v]) m|=1u<<v;
+                r.push_back({l.angle3[z],m});
             }
-            // shared corners and poles
-            auto points=[](const Patch& l) {
-                std::vector<std::pair<V3,uint32_t>> r;
-                for(int z=0;z<l.n();++z) {
-                    uint32_t m=1u<<(16+z);
-                    int v=(z+l.n()-1)%l.n();
-                    if(l.pole[z]) m|=(1u<<z)|(1u<<(16+(z+1)%l.n()));
-                    if(l.pole[v]) m|=1u<<v;
-                    r.push_back({l.angle3[z],m});
+            return r;
+        };
+        struct Found {int b;std::vector<std::pair<uint32_t,uint32_t>> masks;std::vector<std::array<int,2>> shared;};
+        std::vector<std::vector<Found>> found(patch.size());
+        each(patch.size(),[&](size_t task) {
+            const int a=int(task);
+            const Patch& A=patch[a];
+            const auto pa=points(A);
+            for(int b=a;b<n;++b) {
+                const Patch& B=patch[b];
+                Found c{b,{},{}};
+                // shared sides
+                for(int za=0;za<A.n();++za) if(!A.pole[za]) for(int zb=0;zb<B.n();++zb) if(!B.pole[zb]) {
+                    if(a==b && za==zb) continue;
+                    if(apart(side[task][size_t(za)],side[size_t(b)][size_t(zb)])) continue;
+                    int touch=0;
+                    for(int i=0;i<5 && touch+5-i>=3;++i) if(on_side(b,zb,side[task][size_t(za)].five[size_t(i)])) ++touch;
+                    if(touch>=3) c.masks.push_back({1u<<za,1u<<zb});
+                    if(touch==5) c.shared.push_back({za,zb});
                 }
-                return r;
-            };
-            auto pa=points(A),pb=points(B);
-            for(size_t i=0;i<pa.size();++i) for(size_t j=0;j<pb.size();++j) {
-                if(a==b && i==j) continue;
-                if(norm(pa[i].first-pb[j].first)<1e-7*S) c.push_back({pa[i].second,pb[j].second});
+                // shared corners and poles
+                const auto pb=points(B);
+                for(size_t i=0;i<pa.size();++i) for(size_t j=0;j<pb.size();++j) {
+                    if(a==b && i==j) continue;
+                    if(norm(pa[i].first-pb[j].first)<1e-7*S) c.masks.push_back({pa[i].second,pb[j].second});
+                }
+                if(!c.masks.empty()) found[task].push_back(std::move(c));
             }
-            if(!c.empty()) contact[{a,b}]=c;
+        });
+        for(int a=0;a<n;++a) for(auto& c:found[size_t(a)]) {
+            for(auto [za,zb]:c.shared) {
+                neighbor[{a,za}]={c.b,zb};
+                neighbor[{c.b,zb}]={a,za};
+            }
+            contact[{a,c.b}]=std::move(c.masks);
         }
         if(trace()) for(int a=0;a<n;++a) {
             std::cerr<<"neighbors "<<a<<":";
@@ -491,6 +546,16 @@ struct Work : std::enable_shared_from_this<Work> {
     struct Start {int a,b;V2 ua,ub;};
     std::vector<Start> starts;
 
+    // Do all corners of triangle u lie on one side of the plane of t, so clearly that the side test of tritri() below
+    // sees the same? Both compute n.(u_i - t_0) up to a factor, with an error of at most 16 roundings (1.8e-15) of
+    // |n| times the largest coordinate.
+    static bool beside(const V3 t[3],const V3 u[3],double reach) {
+        const V3 n=cross(t[1]-t[0],t[2]-t[0]);
+        const double d=dot(n,t[0]),e=1e-14*reach*(instr::abs(n[0])+instr::abs(n[1])+instr::abs(n[2]));
+        const double a=dot(n,u[0])-d,b=dot(n,u[1])-d,c=dot(n,u[2])-d;
+        return (a>e && b>e && c>e) || (a<-e && b<-e && c<-e);
+    }
+    // Where two triangles cross: the middle of the common segment in the barycentric coordinates of both.
     static bool tritri(const V3 p[3],const V3 q[3],double bp[2][3],double bq[2][3]) {
         auto face=[](const V3 t[3],V3& n,double& d) {
             n=cross(t[1]-t[0],t[2]-t[0]);
@@ -543,72 +608,109 @@ struct Work : std::enable_shared_from_this<Work> {
     }
 
     void start_points() {
-        struct T {int l,t;V3 lo,hi;};
-        std::vector<T> all;
-        for(int i=0;i<int(patch.size());++i) {
-            auto& L=patch[i];
-            for(int t=0;t<int(L.tri.size());++t) {
+        struct T {int l=-1,t=0;V3 lo{},hi{};};   // triangle t of patch l with its box; l=-1: degenerate, left out
+        double H=2*hcel;
+        auto grid_cell=[&](double v){return (long long)std::floor(v/H);};
+        std::vector<size_t> base{0};
+        for(auto& L:patch) base.push_back(base.back()+L.tri.size());
+        std::vector<T> all(base.back());
+        // f(cell) for every grid cell with a part of the box of e. A cell is 20 bits per axis, enough to tell apart the
+        // cells of two triangles near each other, and 3 bits: bit m if this is the lowest cell of e along axis m.
+        auto cells=[&](const T& e,auto&& f) {
+            if(e.l<0) return;
+            std::array<long long,3> u,v;
+            for(int k=0;k<3;++k) {u[k]=grid_cell(e.lo[k]);v[k]=grid_cell(e.hi[k]);}
+            constexpr long long m=(1LL<<20)-1;
+            for(long long x=u[0];x<=v[0];++x) for(long long y=u[1];y<=v[1];++y) for(long long z=u[2];z<=v[2];++z)
+                f(std::uint64_t((x&m)<<43|(y&m)<<23|(z&m)<<3|(x==u[0])<<2|(y==u[1])<<1|(z==u[2])));
+        };
+        std::vector<double> far(patch.size(),0);
+        std::vector<size_t> many(patch.size(),0);
+        each(patch.size(),[&](size_t l) {
+            const Patch& L=patch[l];
+            for(auto& p:L.xyz) for(double v:p) far[l]=std::max(far[l],instr::abs(v));
+            for(size_t t=0;t<L.tri.size();++t) {
                 V3 a=L.xyz[L.tri[t][0]],b=L.xyz[L.tri[t][1]],c=L.xyz[L.tri[t][2]];
                 if(!(norm(cross(b-a,c-a))>1e-14*S*S)) continue;
-                T e{i,t,a,a};
+                T& e=all[base[l]+t];
+                e={int(l),int(t),a,a};
                 for(auto p:{b,c}) for(int k=0;k<3;++k) {e.lo[k]=std::min(e.lo[k],p[k]);e.hi[k]=std::max(e.hi[k],p[k]);}
-                all.push_back(e);
+                cells(e,[&](std::uint64_t){++many[l];});
             }
+        });
+        const double reach=*std::max_element(far.begin(),far.end());
+        // Counting sort of the cells into buckets, straight from the triangles: this table is the largest one of the
+        // whole trimming, so there is no second copy and an entry takes 12 bytes.
+        struct Entry {
+            std::uint32_t high,low;
+            int i;
+            std::uint64_t cell() const {return std::uint64_t(high)<<32|low;}
+        };
+        const size_t entries=std::accumulate(many.begin(),many.end(),size_t(0));
+        int bits=4;
+        while((size_t(4)<<bits)<entries) ++bits;
+        auto bucket=[&](std::uint64_t cell){return size_t((cell>>3)*0x9E3779B97F4A7C15ULL>>(64-bits));};
+        std::vector<size_t> cuts((size_t(1)<<bits)+1,0);   // bucket b: row[cuts[b]] .. row[cuts[b+1]-1]
+        for(auto& e:all) cells(e,[&](std::uint64_t c){++cuts[bucket(c)];});
+        for(size_t b=1;b<cuts.size();++b) cuts[b]+=cuts[b-1];
+        std::vector<Entry> row(entries);
+        for(size_t i=all.size();i-->0;) cells(all[i],[&](std::uint64_t c) {
+            row[--cuts[bucket(c)]]={std::uint32_t(c>>32),std::uint32_t(c),int(i)};
+        });
+        // contact, as a table: 0, or 1 + the place in `masks`
+        std::vector<int> touching(patch.size()*patch.size(),0);
+        std::vector<const std::vector<std::pair<uint32_t,uint32_t>>*> masks;
+        for(auto& [ab,c]:contact) {
+            masks.push_back(&c);
+            touching[size_t(ab.first)*patch.size()+size_t(ab.second)]=int(masks.size());
         }
-        double H=2*hcel;
-        auto key=[](long long x,long long y,long long z){return (x*73856093LL)^(y*19349663LL)^(z*83492791LL);};
-        std::map<long long,std::vector<int>> grid;  // ordered: the order of the pairs is fixed on every platform
-        auto grid_cell=[&](double v){return (long long)std::floor(v/H);};
-        for(int i=0;i<int(all.size());++i) {
-            auto& e=all[i];
-            for(long long x=grid_cell(e.lo[0]);x<=grid_cell(e.hi[0]);++x)
-            for(long long y=grid_cell(e.lo[1]);y<=grid_cell(e.hi[1]);++y)
-            for(long long z=grid_cell(e.lo[2]);z<=grid_cell(e.hi[2]);++z) grid[key(x,y,z)].push_back(i);
-        }
+        // A starting point where triangles e and f intersect; counts the pairs examined.
+        auto examine=[&](const T& e,const T& f,std::vector<Start>& out,long long& checked) {
+            for(int m=0;m<3;++m) if(e.hi[m]<f.lo[m] || f.hi[m]<e.lo[m]) return;
+            const T* p=&e;
+            const T* q=&f;
+            if(p->l>q->l) std::swap(p,q);
+            auto& A=patch[p->l];
+            auto& B=patch[q->l];
+            if(p->l==q->l) {
+                auto c1=A.grid_cell[p->t],c2=A.grid_cell[q->t];
+                if(c1[0]>=0) {if(instr::abs(c1[0]-c2[0])<=2 && instr::abs(c1[1]-c2[1])<=2) return;}
+                else if(length2(min2(A.middle[p->t],A.middle[q->t]))<3*A.magnitude) return;
+            }
+            const int c=touching[size_t(p->l)*patch.size()+size_t(q->l)];
+            if(c) for(auto [ma,mb]:*masks[size_t(c)-1])
+                if(((A.near[p->t]&ma) && (B.near[q->t]&mb)) ||
+                   (p->l==q->l && (A.near[q->t]&ma) && (B.near[p->t]&mb))) return;
+            ++checked;
+            V3 tp[3],tq[3];
+            for(int m=0;m<3;++m) {tp[m]=A.xyz[A.tri[p->t][m]];tq[m]=B.xyz[B.tri[q->t][m]];}
+            double bp[2][3],bq[2][3];
+            if(beside(tp,tq,reach) || beside(tq,tp,reach) || !tritri(tp,tq,bp,bq)) return;
+            V2 ua{0,0},ub{0,0};
+            for(int m=0;m<3;++m) {
+                ua=plus2(ua,mul2(bp[0][m],A.uv[A.tri[p->t][m]]));
+                ub=plus2(ub,mul2(bq[0][m],B.uv[B.tri[q->t][m]]));
+            }
+            out.push_back({p->l,q->l,ua,ub});
+        };
+        constexpr size_t block=256;   // buckets per task
+        std::vector<std::vector<Start>> part((cuts.size()-2)/block+1);
+        std::vector<long long> pairs(part.size(),0);
+        each(part.size(),[&](size_t task) {
+            const size_t last=std::min((task+1)*block,cuts.size()-1);
+            // A pair counts only in the cell of the lowest point of the overlap of its boxes: along every axis that is
+            // the lowest cell of one of the two.
+            for(size_t b=task*block;b<last;++b) for(size_t x=cuts[b];x<cuts[b+1];++x) {
+                const std::uint64_t c=row[x].cell();
+                for(size_t y=x+1;y<cuts[b+1];++y) {
+                    const std::uint64_t d=row[y].cell();
+                    if((c^d)<8 && ((c|d)&7)==7) examine(all[size_t(row[x].i)],all[size_t(row[y].i)],part[task],pairs[task]);
+                }
+            }
+        });
+        for(auto& p:part) starts.insert(starts.end(),p.begin(),p.end());
         long long checked=0;
-        for(auto& [k,list]:grid) {
-            for(size_t x=0;x<list.size();++x) for(size_t y=x+1;y<list.size();++y) {
-                auto& e=all[list[x]];
-                auto& f=all[list[y]];
-                bool loose_=false;
-                for(int m=0;m<3;++m) if(e.hi[m]<f.lo[m] || f.hi[m]<e.lo[m]) loose_=true;
-                if(loose_) continue;
-                // Only in the cell of the lowest point of the overlap.
-                V3 o;
-                for(int m=0;m<3;++m) o[m]=std::max(e.lo[m],f.lo[m]);
-                if(key(grid_cell(o[0]),grid_cell(o[1]),grid_cell(o[2]))!=k) continue;
-                const T* p=&e;
-                const T* q=&f;
-                if(p->l>q->l) std::swap(p,q);
-                auto& A=patch[p->l];
-                auto& B=patch[q->l];
-                if(p->l==q->l) {
-                    auto c1=A.grid_cell[p->t],c2=A.grid_cell[q->t];
-                    if(c1[0]>=0) {if(std::abs(c1[0]-c2[0])<=2 && std::abs(c1[1]-c2[1])<=2) continue;}
-                    else if(length2(min2(A.middle[p->t],A.middle[q->t]))<3*A.magnitude) continue;
-                }
-                auto it=contact.find({p->l,q->l});
-                if(it!=contact.end()) {
-                    bool away=false;
-                    for(auto [ma,mb]:it->second) {
-                        if(((A.near[p->t]&ma) && (B.near[q->t]&mb)) ||
-                           (p->l==q->l && (A.near[q->t]&ma) && (B.near[p->t]&mb))) {away=true;break;}
-                    }
-                    if(away) continue;
-                }
-                ++checked;
-                V3 tp[3],tq[3];
-                for(int m=0;m<3;++m) {tp[m]=A.xyz[A.tri[p->t][m]];tq[m]=B.xyz[B.tri[q->t][m]];}
-                double bp[2][3],bq[2][3];
-                if(!tritri(tp,tq,bp,bq)) continue;
-                V2 ua{0,0},ub{0,0};
-                for(int m=0;m<3;++m) {
-                    ua=plus2(ua,mul2(bp[0][m],A.uv[A.tri[p->t][m]]));
-                    ub=plus2(ub,mul2(bq[0][m],B.uv[B.tri[q->t][m]]));
-                }
-                starts.push_back({p->l,q->l,ua,ub});
-            }
-        }
+        for(long long p:pairs) checked+=p;
         if(trace()) std::cerr<<"bounding: "<<all.size()<<" triangles, "<<checked<<" pairs, "<<starts.size()<<" starting points\n";
         // Canonical order: the curves do not depend on how the grid offered the pairs.
         std::stable_sort(starts.begin(),starts.end(),[](const Start& p,const Start& q) {
@@ -616,10 +718,10 @@ struct Work : std::enable_shared_from_this<Work> {
         });
         shake();
     }
-    // Check of order independence: WKERN_TRIMSCHUD=<seed> shakes the candidate pairs (Fisher-Yates with a fixed linear
+    // Check of order independence: WKERN_TRIM_SHUFFLE=<seed> shakes the candidate pairs (Fisher-Yates with a fixed linear
     // congruence). The solid may not depend on it.
     void shake() {
-        const char* z=std::getenv("WKERN_TRIMSCHUD");
+        const char* z=std::getenv("WKERN_TRIM_SHUFFLE");
         if(!z) return;
         unsigned long long r=std::strtoull(z,nullptr,10)*2862933555777941757ULL+3037000493ULL;
         for(size_t i=starts.size();i>1;--i) {
@@ -636,6 +738,8 @@ struct Work : std::enable_shared_from_this<Work> {
         F=pa-pb;
         J[0]=ua;J[1]=va;J[2]=-1*ub;J[3]=-1*vb;
     }
+    // Distance in space between the two patches at x.
+    static double gap(const Patch& A,const Patch& B,const X4& x) {return norm(A.f({x[0],x[1]})-B.f({x[2],x[3]}));}
     // Tangent vector in the parameters, unit speed in space.
     bool touch(const Patch& A,const Patch& B,const X4& x,X4& t) const {
         V3 F,J[4];
@@ -657,7 +761,8 @@ struct Work : std::enable_shared_from_this<Work> {
     bool newton_lm(const Patch& A,const Patch& B,X4& x,const X4& c,double c0) const {
         auto rest=[&](const X4& y,std::array<double,4>& r,std::array<std::array<double,4>,4>* M) {
             V3 F,J[4];
-            system(A,B,y,F,J);
+            if(M) system(A,B,y,F,J);
+            else F=A.f({y[0],y[1]})-B.f({y[2],y[3]});
             double g=-c0;
             for(int j=0;j<4;++j) g+=c[j]*y[j];
             for(int i=0;i<3;++i) r[i]=F[i];
@@ -691,7 +796,7 @@ struct Work : std::enable_shared_from_this<Work> {
             if(ey<e) {
                 x=y;e=ey;lambda*=.2;
                 rest(x,r,&M);
-                if(std::sqrt(e)<1e-12*S) break;
+                if(instr::sqrt(e)<1e-12*S) break;
             } else {
                 lambda*=10;
                 if(lambda>1e30) break;
@@ -699,7 +804,7 @@ struct Work : std::enable_shared_from_this<Work> {
         }
         std::array<double,4> rr;
         V3 F=rest(x,rr,nullptr);
-        return norm(F)<1e-11*S && std::abs(rr[3])<1e-9*S;
+        return norm(F)<1e-11*S && instr::abs(rr[3])<1e-9*S;
     }
     bool newton(const Patch& A,const Patch& B,X4& x,const X4& c,double c0,int max=30) const {
         for(int it=0;it<max;++it) {
@@ -716,18 +821,12 @@ struct Work : std::enable_shared_from_this<Work> {
             r[3]=-g;
             if(!loose<4>(M,r,d)) return false;
             double large=0;
-            for(double v:d) large=std::max(large,std::abs(v));
+            for(double v:d) large=std::max(large,instr::abs(v));
             double s=large>.05?.05/large:1;
             for(int j=0;j<4;++j) x[j]+=s*d[j];
-            if(s==1 && large<1e-14) {
-                V3 G,K[4];
-                system(A,B,x,G,K);
-                return norm(G)<1e-11*S;
-            }
+            if(s==1 && large<1e-14) break;
         }
-        V3 G,K[4];
-        system(A,B,x,G,K);
-        return norm(G)<1e-11*S;
+        return gap(A,B,x)<1e-11*S;
     }
     // Shortest Newton step to the intersection curve.
     bool to(const Patch& A,const Patch& B,X4& x) const {
@@ -744,14 +843,12 @@ struct Work : std::enable_shared_from_this<Work> {
             if(!loose<3>(M,r,y)) return false;
             X4 d;
             double large=0;
-            for(int k=0;k<4;++k) {d[k]=J[k][0]*y[0]+J[k][1]*y[1]+J[k][2]*y[2];large=std::max(large,std::abs(d[k]));}
+            for(int k=0;k<4;++k) {d[k]=J[k][0]*y[0]+J[k][1]*y[1]+J[k][2]*y[2];large=std::max(large,instr::abs(d[k]));}
             double s=large>.05?.05/large:1;
             for(int k=0;k<4;++k) x[k]+=s*d[k];
             if(s==1 && large<1e-15) break;
         }
-        V3 F,J[4];
-        system(A,B,x,F,J);
-        return norm(F)<1e-11*S;
+        return gap(A,B,x)<1e-11*S;
     }
     V3 point(const Patch& A,const X4& x) const {return A.f({x[0],x[1]});}
     // Gauss-Newton: the point of patch L closest to p.
@@ -840,7 +937,7 @@ struct Work : std::enable_shared_from_this<Work> {
                 const auto& [ea,xa]=hist[hist.size()-2];
                 const auto& [eb,xb]=hist.back();
                 for(int m=0;m<4;++m) p[m]=xb[m]+(xb[m]-xa[m])*(eps-eb)/(eb-ea);
-            } else if(std::abs(vx)>1e-12) for(int m=0;m<4;++m) p[m]+=tx[m]*(eps-bx)/vx;
+            } else if(instr::abs(vx)>1e-12) for(int m=0;m<4;++m) p[m]+=tx[m]*(eps-bx)/vx;
             return p;
         };
         // A step counts only if Newton stays close to the prediction (within a quarter of the step); otherwise a
@@ -871,7 +968,7 @@ struct Work : std::enable_shared_from_this<Work> {
         for(int i=0;i<16 && e0>0 && before.size()+row.size()<3;++i) {
             double eps=e0*std::ldexp(1.,-i);
             X4 p;
-            if(!before.empty() || !row.empty() || std::abs(vx)>1e-12) {
+            if(!before.empty() || !row.empty() || instr::abs(vx)>1e-12) {
                 // with predictor and check on the branch, like the row above
                 double e=step(eps,p);
                 if(!(e>0)) break;
@@ -885,7 +982,7 @@ struct Work : std::enable_shared_from_this<Work> {
                 // ill-conditioned there: stop at a jump.
                 double dd=0;
                 for(int m=0;m<4;++m) dd+=(p[m]-q[m])*(p[m]-q[m]);
-                if(!(std::sqrt(dd)<8*eps*std::max(1.,length2(d)))) break;
+                if(!(instr::sqrt(dd)<8*eps*std::max(1.,length2(d)))) break;
             }
             q=p;
             row.push_back(q);
@@ -992,7 +1089,7 @@ struct Work : std::enable_shared_from_this<Work> {
                 const auto& [ea,xa]=hist[hist.size()-2];
                 const auto& [eb,xb]=hist.back();
                 for(int m=0;m<4;++m) p[m]=xb[m]+(xb[m]-xa[m])*(eps-eb)/(eb-ea);
-            } else if(std::abs(vx)>1e-12) for(int m=0;m<4;++m) p[m]+=tx[m]*(eps-b0)/vx;
+            } else if(instr::abs(vx)>1e-12) for(int m=0;m<4;++m) p[m]+=tx[m]*(eps-b0)/vx;
             return p;
         };
         auto step=[&](double eps,X4& p) {
@@ -1030,8 +1127,8 @@ struct Work : std::enable_shared_from_this<Work> {
         const double sv=std::clamp(lagrange0(e3,p1),0.,1.),tv=std::clamp(lagrange0(e3,p2),0.,1.);
         // which patch folds: sign change of J along the side in a window around the estimate
         const double w1=std::min(.25,2*e3[0]/ld);
-        double w2=std::abs(p2[0]-tv);
-        for(double q:p2) w2=std::max(w2,2*std::abs(q-tv));
+        double w2=instr::abs(p2[0]-tv);
+        for(double q:p2) w2=std::max(w2,2*instr::abs(q-tv));
         w2=std::min(.25,std::max(w2,w1));
         auto Jz=[&](const Patch& L,int zz,double s,V3 r){return sense4(L,L.side(zz,s),r);};
         auto swap_ends=[&](const Patch& L,int zz,double m,double w,double& r,V3& n0) {
@@ -1088,7 +1185,7 @@ struct Work : std::enable_shared_from_this<Work> {
         // Steps in the arc length of the parameters (four coordinates): at a pinch point of a swept edge the speed in
         // space is zero, the parameters run through it regularly.
         auto unit=[](X4& t) {
-            double n=std::sqrt(t[0]*t[0]+t[1]*t[1]+t[2]*t[2]+t[3]*t[3]);
+            double n=instr::sqrt(t[0]*t[0]+t[1]*t[1]+t[2]*t[2]+t[3]*t[3]);
             for(auto& c:t) c/=n;
             return n;
         };
@@ -1116,7 +1213,7 @@ struct Work : std::enable_shared_from_this<Work> {
                 double tt=0,dp=0;
                 for(int k=0;k<4;++k) {tt+=ty[k]*t[k];dp+=(y[k]-x[k])*(y[k]-x[k]);}
                 if(tt<0) {for(auto& c:ty) c=-c;tt=-tt;}
-                dp=std::sqrt(dp);
+                dp=instr::sqrt(dp);
                 py=point(A,y);
                 d=norm(py-prev3);
                 if(!(tt>.995) || !(dp<2*h) || !(dp>.2*h) || !(d<hcel)) ok=false;
@@ -1254,7 +1351,7 @@ struct Work : std::enable_shared_from_this<Work> {
                                 if(!row.empty()) {
                                     double dd=0;
                                     for(int m=0;m<4;++m) dd+=(pq[m]-q[m])*(pq[m]-q[m]);
-                                    if(!(std::sqrt(dd)<8*eps)) break;
+                                    if(!(instr::sqrt(dd)<8*eps)) break;
                                 }
                                 q=pq;
                                 row.push_back(q);
@@ -1458,7 +1555,7 @@ struct Work : std::enable_shared_from_this<Work> {
         // (a sheet that folds over itself).
         if(nl==other && length2(min2(uo,patch[nl].side(nz,project(patch[nl],nz,p).first)))<1e-6) return;
         // If the point also lies on the boundary of the other patch, there is no unique continuation.
-        for(int z=0;z<patch[other].n();++z) if(std::abs(patch[other].inner(z,uo))<1e-6) return;
+        for(int z=0;z<patch[other].n();++z) if(instr::abs(patch[other].inner(z,uo))<1e-6) return;
         if(known(other,nl,p)) return;
         const Patch& N=patch[nl];
         double s=project(N,nz,p).first;
@@ -1470,7 +1567,7 @@ struct Work : std::enable_shared_from_this<Work> {
         X4 t;
         if(!touch(patch[other],N,x,t)) return;
         double in=-d[1]*t[2]+d[0]*t[3];
-        if(std::abs(in)<1e-9*length2(d)) return;
+        if(instr::abs(in)<1e-9*length2(d)) return;
         if(trace()) std::cerr<<"continuation "<<other<<" x "<<nl<<" from curve "<<source/2<<" ("<<c.a<<","<<c.b<<") uo="<<uo[0]<<","<<uo[1]<<" un="<<un[0]<<","<<un[1]<<"\n";
         Cut n;
         n.a=other;n.b=nl;
@@ -1490,27 +1587,43 @@ struct Work : std::enable_shared_from_this<Work> {
         save(std::move(n),open,from);
     }
 
+    // The point on the intersection curve near a starting point, if that is usable.
+    std::optional<X4> on_curve(const Start& st) const {
+        X4 x{st.ua[0],st.ua[1],st.ub[0],st.ub[1]};
+        if(!to(patch[st.a],patch[st.b],x) || !inner(st.a,st.b,x)) return {};
+        // Almost tangent patches (also two pieces of the same face that touch at a point) give no usable starting
+        // point.
+        V3 p,u,v,q,w,z;
+        patch[st.a].afg({x[0],x[1]},p,u,v);
+        patch[st.b].afg({x[2],x[3]},q,w,z);
+        V3 after=cross(u,v),nb=cross(w,z);
+        if(!(norm(cross(after,nb))>.02*norm(after)*norm(nb))) return {};
+        if(st.a==st.b && length2(min2({x[0],x[1]},{x[2],x[3]}))<1e-6) return {};
+        return x;
+    }
     void curves() {
         std::vector<bool> used(starts.size(),false);
-        for(size_t i=0;i<starts.size();++i) {
-            if(used[i]) continue;
-            used[i]=true;
-            auto st=starts[i];
-            X4 x{st.ua[0],st.ua[1],st.ub[0],st.ub[1]};
-            if(!to(patch[st.a],patch[st.b],x) || !inner(st.a,st.b,x)) continue;
-            {
-                // Almost tangent patches (also two pieces of the same face that touch at a point) give no usable
-                // starting point.
-                V3 p,u,v,q,w,z;
-                patch[st.a].afg({x[0],x[1]},p,u,v);
-                patch[st.b].afg({x[2],x[3]},q,w,z);
-                V3 after=cross(u,v),nb=cross(w,z);
-                if(!(norm(cross(after,nb))>.02*norm(after)*norm(nb))) continue;
+        // With several threads the next unused starting points are solved together, ahead of the curves that may still
+        // consume them: on_curve() depends on the patches alone, and what a consumed point gave is dropped.
+        struct Solved {size_t i;std::optional<X4> x;std::exception_ptr error;};
+        std::vector<Solved> next;
+        const size_t ahead=threads::count()>1?64:1;
+        for(size_t i=0;i<starts.size();) {
+            next.clear();
+            for(;i<starts.size() && next.size()<ahead;++i) if(!used[i]) next.push_back({i,{},{}});
+            each(next.size(),[&](size_t k) {
+                try {next[k].x=on_curve(starts[next[k].i]);}
+                catch(...) {next[k].error=std::current_exception();}
+            });
+            for(auto& s:next) {
+                if(used[s.i]) continue;
+                used[s.i]=true;
+                if(s.error) std::rethrow_exception(s.error);
+                if(!s.x) continue;
+                size_t formerly=cut.size();
+                seed(starts[s.i].a,starts[s.i].b,*s.x);
+                for(size_t c=formerly;c<cut.size();++c) consumption(cut[c],used);
             }
-            if(st.a==st.b && length2(min2({x[0],x[1]},{x[2],x[3]}))<1e-6) continue;
-            size_t formerly=cut.size();
-            seed(st.a,st.b,x);
-            for(size_t c=formerly;c<cut.size();++c) consumption(cut[c],used);
         }
         if(trace()) {
             std::cerr<<"bounding: "<<cut.size()<<" intersection curves\n";
@@ -1595,13 +1708,18 @@ struct Work : std::enable_shared_from_this<Work> {
                 const int r=direction;
                 const double fixed=lo[1-r]+(hi[1-r]-lo[1-r])*(j+.5)/NL;
                 auto pt=[&](double s){V2 p;p[r]=lo[r]+(hi[r]-lo[r])*s;p[1-r]=fixed;return p;};
+                std::array<int,NM+1> verdict{};
+                each(verdict.size(),[&](size_t i) {
+                    const V2 p=pt(double(i)/NM);
+                    if(patch[l].contains(p,0)) verdict[i]=command.choose(patch[l].f(p),patch[l].k->part);
+                });
                 int prior=0;
                 double s_prev=0;
                 for(int i=0;i<=NM;++i) {
                     const double s=double(i)/NM;
                     const V2 p=pt(s);
                     if(!patch[l].contains(p,0)) {prior=0;continue;}
-                    const int k=command.choose(patch[l].f(p),patch[l].k->part);
+                    const int k=verdict[size_t(i)];
                     if(k==0) continue;
                     if(prior!=0 && k!=prior && !declared(l,pt(s_prev),p)) find_tangent(l,r,fixed,s_prev,s,prior,k,pt);
                     prior=k;
@@ -1703,7 +1821,7 @@ struct Work : std::enable_shared_from_this<Work> {
             }
             if(!loose<6>(M,r,d)) return false;
             double large=0;
-            for(double q:d) large=std::max(large,std::abs(q));
+            for(double q:d) large=std::max(large,instr::abs(q));
             double s=large>.05?.05/large:1;
             for(int k=0;k<6;++k) y[k]+=s*d[k];
             // Stay inside the domains: outside a patch lies the continuation of its formula, with (invalid) solutions
@@ -1742,7 +1860,7 @@ struct Work : std::enable_shared_from_this<Work> {
         if(!A.contains({y[0],y[1]},1e-9) || !B.contains({y[2],y[3]},1e-9)) return -1;
         V3 pa,au,av;
         A.afg({y[0],y[1]},pa,au,av);
-        const double gap=std::abs(dot(pa-B.f({y[2],y[3]}),unit(cross(au,av))));
+        const double gap=instr::abs(dot(pa-B.f({y[2],y[3]}),unit(cross(au,av))));
         if(trace()) std::cerr<<"touch point "<<la<<" x "<<lb<<" @"<<y[0]<<","<<y[1]<<" / "<<y[2]<<","<<y[3]<<" distance "<<gap<<"\n";
         if(!(gap<1e-9*S)) return 0;
         const bool zk=certain::krawczyk<4>(g,y,1e-6,h,1e-9);
@@ -1759,7 +1877,7 @@ struct Work : std::enable_shared_from_this<Work> {
             if(!(det>0)) return -1;
             double du=(gg*r1-f*r2)/det,dv=(e*r2-f*r1)/det;
             y[2]+=du;y[3]+=dv;
-            if(std::abs(du)+std::abs(dv)<1e-15) break;
+            if(instr::abs(du)+instr::abs(dv)<1e-15) break;
         }
         if(!(norm(target-B.f({y[2],y[3]}))<1e-12*S)) return -1;
         return 1;
@@ -1844,13 +1962,16 @@ struct Work : std::enable_shared_from_this<Work> {
     // coincidence point S. The middle m = (u0+u1)/2 is even in the separation rho, so S follows from points with small
     // rho (Richardson in rho^2). An auxiliary edge from S to the boundary of the patch, on the side that stays, splits
     // the face that would otherwise use the edge of regression on both sides.
+    // The shell keeps this object alive, the meshes have done their work.
+    void drop_nets() {for(Net& n:patch) n=Net{};}
+
     void swallows() {
         const size_t n0=cut.size();
         for(size_t ci=0;ci<n0;++ci) {
             if(cut[ci].a!=cut[ci].b || cut[ci].is_closed) continue;
             {
                 const X4 &u=cut[ci].x.front(),&v=cut[ci].x.back();
-                if(!(std::abs(u[0]-v[2])+std::abs(u[1]-v[3])+std::abs(u[2]-v[0])+std::abs(u[3]-v[1])<1e-6)) continue;
+                if(!(instr::abs(u[0]-v[2])+instr::abs(u[1]-v[3])+instr::abs(u[2]-v[0])+instr::abs(u[3]-v[1])<1e-6)) continue;
             }
             Cut& c=cut[ci];
             const int l=c.a;
@@ -1923,7 +2044,7 @@ struct Work : std::enable_shared_from_this<Work> {
                 for(size_t k=0;k<row.size();++k) {
                     X4 y=st.point(rho[k]);
                     double d=0;
-                    for(int m=0;m<4;++m) d=std::max(d,std::abs(y[m]-row[k][m]));
+                    for(int m=0;m<4;++m) d=std::max(d,instr::abs(y[m]-row[k][m]));
                     error=std::max(error,d*dmath::pow(rho[k]/rq,3));
                 }
                 if(trace()) std::cerr<<"  tail fit error "<<error<<"\n";
@@ -2034,7 +2155,7 @@ struct Work : std::enable_shared_from_this<Work> {
                 for(int zz=0;zz<L.n();++zz) {
                     V2 a0=L.dom[zz],a1=L.dom[(zz+1)%L.n()],e=min2(a1,a0);
                     double den=kr2(d,e);
-                    if(std::abs(den)<1e-14) continue;
+                    if(instr::abs(den)<1e-14) continue;
                     double t=kr2(min2(a0,S0),e)/den,u=kr2(min2(a0,S0),d)/den;
                     if(t>1e-9 && u>=-1e-12 && u<=1+1e-12 && t<tmin) {tmin=t;zmin=zz;}
                 }
@@ -2088,7 +2209,7 @@ struct Work : std::enable_shared_from_this<Work> {
         for(auto& c:cut) {
             if(c.a!=c.b || c.is_closed) continue;
             const X4 &u=c.x.front(),&v=c.x.back();
-            if(std::abs(u[0]-v[2])+std::abs(u[1]-v[3])+std::abs(u[2]-v[0])+std::abs(u[3]-v[1])<1e-6)
+            if(instr::abs(u[0]-v[2])+instr::abs(u[1]-v[3])+instr::abs(u[2]-v[0])+instr::abs(u[3]-v[1])<1e-6)
                 refuse("bounding: swallowtail (self-intersection that ends on an edge of regression)");
         }
         // A curve that touches a collapsed side in the middle of its course passes the point where the patch
@@ -2305,7 +2426,7 @@ struct Work : std::enable_shared_from_this<Work> {
             for(size_t k=1;k<c.p.size();++k) {
                 double q=0;
                 for(int m=0;m<4;++m) q+=(c.x[k][m]-c.x[k-1][m])*(c.x[k][m]-c.x[k-1][m]);
-                c.arc[k]=c.arc[k-1]+std::sqrt(q);
+                c.arc[k]=c.arc[k-1]+instr::sqrt(q);
             }
             // Towards a degenerate end (two patches that touch along their shared side) the points lie on lines
             // parallel to that side, at halving distances: take the arc length there proportional to the distance to
@@ -2350,7 +2471,10 @@ struct Work : std::enable_shared_from_this<Work> {
     struct Chart {
         const Work* w;
         int c;
-        std::shared_ptr<std::map<double,X4>> memory=std::make_shared<std::map<double,X4>>();
+        // Points solved earlier, shared by the two faces at the curve and by every thread that draws them. After
+        // smooth() a point depends on s alone, so it does not matter who solves it first.
+        struct Memory {std::mutex lock;std::map<double,X4> at;};
+        std::shared_ptr<Memory> memory=std::make_shared<Memory>();
         // Smooth pieces (smooth()): per piece of the curve a Chebyshev series in s.
         struct Smooth {double s0=0,s1=0;std::vector<X4> a;X4 e0{},e1{};};
         std::shared_ptr<std::vector<Smooth>> smoothed;
@@ -2423,7 +2547,7 @@ struct Work : std::enable_shared_from_this<Work> {
                     for(int m=0;m<4;++m) a[size_t(q)][m]=f*sum[m];
                 }
                 double tail=0;
-                for(int q=D+1;q<=N;++q) for(int m=0;m<4;++m) tail=std::max(tail,std::abs(a[size_t(q)][m]));
+                for(int q=D+1;q<=N;++q) for(int m=0;m<4;++m) tail=std::max(tail,instr::abs(a[size_t(q)][m]));
                 if(!(tail>1e-12)) continue;
                 ++checked;
                 Smooth gl;
@@ -2436,7 +2560,7 @@ struct Work : std::enable_shared_from_this<Work> {
                     const double t=-dmath::cos(PI*j/(2*N));
                     X4 r=cheb(gl.a,t);
                     for(int m=0;m<4;++m) r[m]+=.5*(1-t)*gl.e0[m]+.5*(1+t)*gl.e1[m];
-                    if(!(norm(A.f({r[0],r[1]})-B.f({r[2],r[3]}))<1e-12*w->S) || !A.contains({r[0],r[1]},1e-9) || !B.contains({r[2],r[3]},1e-9)) good=false;
+                    if(!(gap(A,B,r)<1e-12*w->S) || !A.contains({r[0],r[1]},1e-9) || !B.contains({r[2],r[3]},1e-9)) good=false;
                 }
                 if(good) {out->push_back(std::move(gl));++handled;}
             }
@@ -2512,13 +2636,13 @@ struct Work : std::enable_shared_from_this<Work> {
             X4 t;
             if(!w->touch(A,B,k.x[j],t)) return fd;
             {
-                double n=std::sqrt(t[0]*t[0]+t[1]*t[1]+t[2]*t[2]+t[3]*t[3]);
+                double n=instr::sqrt(t[0]*t[0]+t[1]*t[1]+t[2]*t[2]+t[3]*t[3]);
                 for(auto& q:t) q/=n;
             }
             double tf=0,tt=0,ff=0;
             for(int m=0;m<4;++m) {tf+=t[m]*fd[m];tt+=t[m]*t[m];ff+=fd[m]*fd[m];}
             if(tf<0) {for(auto& q:t) q=-q;tf=-tf;}
-            if(!(tf>.95*std::sqrt(tt*ff))) return fd;
+            if(!(tf>.95*instr::sqrt(tt*ff))) return fd;
             return t;
         }
         // Towards a degenerate end (two patches that touch along their shared side) the system is ill-conditioned:
@@ -2539,7 +2663,7 @@ struct Work : std::enable_shared_from_this<Work> {
             };
             for(double t:{.25,.5,.75}) {
                 X4 x0=guide(t);
-                if(!(norm(A.f({x0[0],x0[1]})-B.f({x0[2],x0[3]}))<1e-11*w->S)) return false;
+                if(!(gap(A,B,x0)<1e-11*w->S)) return false;
             }
             r=guide(l);
             return true;
@@ -2571,8 +2695,11 @@ struct Work : std::enable_shared_from_this<Work> {
         }
         X4 x(double s) const {
             {X4 r;if(smooth_x(s,r)) return r;}
-            auto it=memory->find(s);
-            if(it!=memory->end()) return it->second;
+            {
+                std::lock_guard<std::mutex> hold(memory->lock);
+                auto it=memory->at.find(s);
+                if(it!=memory->at.end()) return it->second;
+            }
             const Cut& k=w->cut[c];
             const Patch& A=w->patch[k.a];
             const Patch& B=w->patch[k.b];
@@ -2626,7 +2753,7 @@ struct Work : std::enable_shared_from_this<Work> {
                 // With a degenerate system (a fold on the boundary) Newton can run to another branch; if the guide
                 // itself lies on the curve, it holds.
                 auto guide_good=[&]{
-                    return norm(A.f({x0[0],x0[1]})-B.f({x0[2],x0[3]}))<1e-9*w->S && A.contains({x0[0],x0[1]},1e-9) && B.contains({x0[2],x0[3]},1e-9);
+                    return gap(A,B,x0)<1e-9*w->S && A.contains({x0[0],x0[1]},1e-9) && B.contains({x0[2],x0[3]},1e-9);
                 };
                 if(succeeded && !(A.contains({r[0],r[1]},1e-7) && B.contains({r[2],r[3]},1e-7)) && guide_good()) r=x0;
                 if(!succeeded && guide_good()) {r=x0;succeeded=true;}
@@ -2640,16 +2767,18 @@ struct Work : std::enable_shared_from_this<Work> {
                 for(int m=0;m<4;++m) {jump+=(r[m]-x0[m])*(r[m]-x0[m]);chord+=dir[m]*dir[m];}
                 // At a pole or an almost tangent pair the place in the parameters is ill-conditioned: then judge the
                 // jump in space.
-                bool space=norm(A.f({r[0],r[1]})-A.f({x0[0],x0[1]}))<.25*norm(k.p[j+1]-k.p[j]);
+                const bool jumps=jump>.0625*chord+1e-20 &&
+                    !(norm(A.f({r[0],r[1]})-A.f({x0[0],x0[1]}))<.25*norm(k.p[j+1]-k.p[j]));
                 // If the guide itself lies on both patches (at a pole where both patches degenerate), the guide holds.
-                if(jump>.0625*chord+1e-20 && !space && guide_good()) r=x0;
-                else if(jump>.0625*chord+1e-20 && !space) {
+                if(jumps && guide_good()) r=x0;
+                else if(jumps) {
                     if(trace()) std::cerr<<"jump curve "<<c<<" ("<<k.a<<" "<<A.k->name<<" x "<<k.b<<" "<<B.k->name<<") s="<<s<<" j="<<j<<"/"<<k.x.size()
-                                         <<" jump "<<std::sqrt(jump)<<" chord "<<std::sqrt(chord)<<" x0="<<x0[0]<<","<<x0[1]<<","<<x0[2]<<","<<x0[3]<<" r="<<r[0]<<","<<r[1]<<","<<r[2]<<","<<r[3]<<"\n";
+                                         <<" jump "<<instr::sqrt(jump)<<" chord "<<instr::sqrt(chord)<<" x0="<<x0[0]<<","<<x0[1]<<","<<x0[2]<<","<<x0[3]<<" r="<<r[0]<<","<<r[1]<<","<<r[2]<<","<<r[3]<<"\n";
                     refuse("bounding: point on an intersection curve jumps to another branch");
                 }
             }
-            memory->emplace(s,r);
+            std::lock_guard<std::mutex> hold(memory->lock);
+            memory->at.emplace(s,r);
             return r;
         }
     };
@@ -2664,9 +2793,27 @@ struct Work : std::enable_shared_from_this<Work> {
         double angle=0;             // departure direction
     };
 
+    struct Cycle {std::vector<int> h;double area;std::vector<V2> many;};
+    // The subdivision of one patch: its edges, the cycles they form and the regions that stay.
+    struct Subdivision {
+        struct Region {
+            int cycle;
+            std::vector<int> holes;
+            bool invert;
+            V2 lo{1e300,1e300},hi{-1e300,-1e300};   // rectangle of the surface in the parameters
+            bool fold=false;                        // it contains a piece of the fold
+        };
+        std::vector<LocalEdge> edges;
+        std::vector<Cycle> cycles;
+        std::vector<Region> kept;
+        int total=0;
+        std::exception_ptr error;   // comes after the regions found before it
+    };
+    // Nodes on the sides: (patch, side) -> (parameter, node).
+    using Nodes=std::map<std::pair<int,int>,std::vector<std::pair<double,int>>>;
+
     void regions(Shell& shell) {
-        // nodes per side
-        std::map<std::pair<int,int>,std::vector<std::pair<double,int>>> off_side;
+        Nodes off_side;
         for(auto& c:cut) for(int e=0;e<2;++e) {
             if(c.is_closed || c.end[e].patch<0) continue;
             int vid=c.node[e?c.x.size()-1:0];
@@ -2678,7 +2825,7 @@ struct Work : std::enable_shared_from_this<Work> {
             const X4& x=c.x[e?c.x.size()-1:0];
             const V2 uv{x[2*d],x[2*d+1]};
             for(int z=0;z<patch[o].n();++z) {
-                if(patch[o].pole[z] || !(std::abs(patch[o].inner(z,uv))<1e-7) || !patch[o].contains(uv,1e-7)) continue;
+                if(patch[o].pole[z] || !(instr::abs(patch[o].inner(z,uv))<1e-7) || !patch[o].contains(uv,1e-7)) continue;
                 auto pr=project(patch[o],z,knots[vid]);
                 if(pr.second<1e-8*S) off_side[{o,z}].push_back({pr.first,vid});
             }
@@ -2696,244 +2843,262 @@ struct Work : std::enable_shared_from_this<Work> {
                 off_side[{b,zb}].push_back({pr.first,vid});
             }
         }
+        std::vector<std::vector<int>> angle_id(patch.size());
+        for(size_t l=0;l<patch.size();++l) if(!patch[l].away) for(V3 q:patch[l].angle3) angle_id[l].push_back(node(q));
+        std::vector<Subdivision> part(patch.size());
+        each(patch.size(),[&](size_t l) {
+            if(patch[l].away) return;
+            try {subdivide(int(l),angle_id[l],off_side,part[l]);}
+            catch(...) {part[l].error=std::current_exception();}
+        });
         int kept=0,total=0;
         for(int l=0;l<int(patch.size());++l) {
-            auto& L=patch[l];
-            if(L.away) continue;
-            const int n=L.n();
-            std::vector<int> angle_id(n);
-            for(int z=0;z<n;++z) angle_id[z]=node(L.angle3[z]);
-            struct Node {V2 uv;int vid;};
-            std::vector<Node> kn;
-            auto node_id=[&](V2 uv,int vid) {
-                for(int i=0;i<int(kn.size());++i) if(kn[i].vid==vid && length2(min2(kn[i].uv,uv))<1e-7) return i;
-                kn.push_back({uv,vid});
-                return int(kn.size())-1;
-            };
-            std::vector<LocalEdge> edges;
-            for(int z=0;z<n;++z) {
-                std::vector<std::pair<double,int>> r={{0.,angle_id[z]},{1.,angle_id[(z+1)%n]}};
-                auto it=off_side.find({l,z});
-                if(it!=off_side.end()) for(auto q:it->second) if(q.first>1e-12 && q.first<1-1e-12) r.push_back(q);
-                std::stable_sort(r.begin(),r.end());
-                std::vector<std::pair<double,int>> u;
-                // Two nodes at the same place in space with a short piece of side between them are one node (otherwise
-                // an edge without length); a corner of the domain takes precedence.
-                auto short_len=[&](double s0,double s1) {
-                    if(s1-s0<=1e-9) return true;
-                    if(s1-s0>1e-3) return false;
-                    return norm(L.f(L.side(z,.5*(s0+s1)))-L.f(L.side(z,s0)))<1e-9*S;
-                };
-                for(auto q:r) {
-                    if(u.empty() || q.second!=u.back().second || !short_len(u.back().first,q.first)) u.push_back(q);
-                    else if(q.first==1.) u.back().first=1.;
-                }
-                for(size_t i=0;i+1<u.size();++i) {
-                    LocalEdge e;
-                    e.kind=0;e.side=z;e.s0=u[i].first;e.s1=u[i+1].first;
-                    V2 a=L.side(z,e.s0),b=L.side(z,e.s1);
-                    e.from=node_id(a,u[i].second);
-                    e.to=node_id(b,u[i+1].second);
-                    e.uv={a,b};
-                    V2 d=min2(b,a);
-                    e.angle=dmath::atan2(d[1],d[0]);
-                    edges.push_back(e);
-                }
-            }
-            for(int c=0;c<int(cut.size());++c) for(int d=0;d<2;++d) {
-                auto& k=cut[c];
-                if((d?k.b:k.a)!=l || (d && k.seam)) continue;
-                size_t i0=0;
-                for(size_t i=1;i<k.x.size();++i) {
-                    if(k.node[i]<0) continue;
-                    LocalEdge e;
-                    e.kind=1;e.c=c;e.part=d;e.b0=k.arc[i0];e.b1=k.arc[i];
-                    for(size_t j=i0;j<=i;++j) e.uv.push_back({k.x[j][2*d],k.x[j][2*d+1]});
-                    e.from=node_id(e.uv.front(),k.node[i0]);
-                    e.to=node_id(e.uv.back(),k.node[i]);
-                    edges.push_back(e);
-                    i0=i;
-                }
-            }
-            // Departure directions along the polygon in the parameters. In a corner where two patches touch the exact
-            // tangent is undetermined.
-            auto direction=[](std::vector<V2> p) {
-                double until=0;
-                for(size_t j=1;j<p.size();++j) until+=length2(min2(p[j],p[j-1]));
-                double d=std::min(1e-3,.3*until);
-                V2 r=min2(p.back(),p[0]);
-                for(size_t j=1;j<p.size();++j) if(length2(min2(p[j],p[0]))>=d) {r=min2(p[j],p[0]);break;}
-                return dmath::atan2(r[1],r[0]);
-            };
-            for(auto& e:edges) if(e.kind==1) e.angle=direction(e.uv);
-            int m=int(edges.size());
-            std::vector<std::vector<std::pair<double,int>>> round(kn.size());
-            auto back_angle=[&](const LocalEdge& e) {
-                if(e.kind==0) return e.angle+PI;
-                auto p=e.uv;
-                std::reverse(p.begin(),p.end());
-                return direction(p);
-            };
-            for(int i=0;i<m;++i) {
-                round[edges[i].from].push_back({edges[i].angle,2*i});
-                round[edges[i].to].push_back({back_angle(edges[i]),2*i+1});
-            }
-            for(auto& r:round) {
-                for(auto& q:r) q.first=std::remainder(q.first,2*PI);
-                std::stable_sort(r.begin(),r.end());
-            }
-            auto target=[&](int h){return h%2?edges[h/2].from:edges[h/2].to;};
-            auto next=[&](int h) {
-                int w=target(h),tw=h^1;
-                auto& r=round[w];
-                for(size_t i=0;i<r.size();++i) if(r[i].second==tw) return r[(i+r.size()-1)%r.size()].second;
-                refuse("bounding: half edge not around its node");
-            };
-            auto line=[&](int h) {
-                auto p=edges[h/2].uv;
-                if(h%2) std::reverse(p.begin(),p.end());
-                return p;
-            };
-            std::vector<bool> seen(2*m,false);
-            struct Cycle {std::vector<int> h;double area;std::vector<V2> many;};
-            std::vector<Cycle> cycles;
-            for(int h=0;h<2*m;++h) {
-                if(seen[h]) continue;
-                Cycle c;
-                int g=h;
-                for(int n_=0;n_<4*m+4 && !seen[g];++n_) {
-                    seen[g]=true;
-                    c.h.push_back(g);
-                    auto p=line(g);
-                    c.many.insert(c.many.end(),p.begin(),p.end()-1);
-                    g=next(g);
-                }
-                if(g!=h) refuse("bounding: open cycle in the subdivision");
-                c.area=0;
-                for(size_t i=0;i<c.many.size();++i) c.area+=kr2(c.many[i],c.many[(i+1)%c.many.size()]);
-                c.area/=2;
-                cycles.push_back(std::move(c));
-            }
-            auto inside=[](const std::vector<V2>& v,V2 p) {
-                bool in=false;
-                for(size_t i=0,j=v.size()-1;i<v.size();j=i++) {
-                    if(((v[i][1]>p[1])!=(v[j][1]>p[1])) &&
-                       p[0]<(v[j][0]-v[i][0])*(p[1]-v[i][1])/(v[j][1]-v[i][1])+v[i][0]) in=!in;
-                }
-                return in;
-            };
-            double dom_area=0;
-            for(int i=0;i<n;++i) dom_area+=kr2(L.dom[i],L.dom[(i+1)%n]);
-            dom_area/=2;
-            std::vector<int> pos,neg;
-            int outer=-1;
-            for(int i=0;i<int(cycles.size());++i) {
-                if(cycles[i].area>0) pos.push_back(i);
-                else if(std::abs(cycles[i].area+dom_area)<1e-9*dom_area && outer<0) outer=i;
-                else neg.push_back(i);
-            }
-            if(outer<0) {
-                if(trace()) {
-                    std::cerr<<"patch "<<l<<" "<<L.k->name<<" domain "<<dom_area<<" cycles:";
-                    for(auto& c:cycles) std::cerr<<" "<<c.area<<"("<<c.h.size()<<")";
-                    std::cerr<<"\n";
-                    for(auto& e:edges) std::cerr<<"  edge "<<e.kind<<" "<<e.from<<"->"<<e.to<<" uv "<<e.uv.front()[0]<<","<<e.uv.front()[1]<<" -> "<<e.uv.back()[0]<<","<<e.uv.back()[1]<<"\n";
-                }
-                refuse("bounding: outer boundary of the domain not found");
-            }
-            std::vector<std::vector<int>> holes(cycles.size());
-            for(int g:neg) {
-                int best=-1;
-                for(int p:pos) if(inside(cycles[p].many,cycles[g].many[0]) &&
-                                  (best<0 || cycles[p].area<cycles[best].area)) best=p;
-                if(best<0) refuse("bounding: hole without a surrounding region");
-                holes[best].push_back(g);
-            }
-            for(int p:pos) {
-                ++total;
-                // interior point as far as possible from the boundary
-                auto& c=cycles[p];
-                V2 lo=c.many[0],hi=lo;
-                for(auto q:c.many) for(int k=0;k<2;++k) {lo[k]=std::min(lo[k],q[k]);hi[k]=std::max(hi[k],q[k]);}
-                std::vector<const std::vector<V2>*> all{&c.many};
-                for(int g:holes[p]) all.push_back(&cycles[g].many);
-                auto distance=[&](V2 q) {
-                    double d=1e300;
-                    for(auto v:all) for(size_t i=0;i<v->size();++i) {
-                        V2 a=(*v)[i],b=(*v)[(i+1)%v->size()],e=min2(b,a);
-                        double t=std::clamp(in2(min2(q,a),e)/std::max(in2(e,e),1e-300),0.,1.);
-                        d=std::min(d,length2(min2(q,plus2(a,mul2(t,e)))));
-                    }
-                    return d;
-                };
-                std::vector<std::pair<double,V2>> candidates;
-                constexpr int N=24;
-                for(int i=0;i<N;++i) for(int j=0;j<N;++j) {
-                    V2 q{lo[0]+(hi[0]-lo[0])*(i+.5)/N,lo[1]+(hi[1]-lo[1])*(j+.5)/N};
-                    if(!inside(c.many,q)) continue;
-                    bool hole=false;
-                    for(int g:holes[p]) if(inside(cycles[g].many,q)) hole=true;
-                    if(hole) continue;
-                    candidates.push_back({distance(q),q});
-                }
-                if(candidates.empty()) {
-                    // Thin region: a point inside the polygon through the convex corner with the smallest u and the
-                    // closest vertex in its triangle.
-                    const auto& v=c.many;
-                    const size_t n=v.size();
-                    size_t i0=0;
-                    for(size_t i=1;i<n;++i) if(v[i][0]<v[i0][0] || (v[i][0]==v[i0][0] && v[i][1]<v[i0][1])) i0=i;
-                    V2 P=v[i0],A=v[(i0+n-1)%n],B=v[(i0+1)%n];
-                    auto in_three=[&](V2 q) {
-                        double d1=kr2(min2(P,A),min2(q,A)),d2=kr2(min2(B,P),min2(q,P)),d3=kr2(min2(A,B),min2(q,B));
-                        return (d1>0 && d2>0 && d3>0) || (d1<0 && d2<0 && d3<0);
-                    };
-                    int best_val=-1;
-                    double bd=1e300;
-                    for(size_t i=0;i<n;++i) {
-                        if(i==i0 || i==(i0+1)%n || i==(i0+n-1)%n || !in_three(v[i])) continue;
-                        double dd=length2(min2(v[i],P));
-                        if(dd<bd){bd=dd;best_val=int(i);}
-                    }
-                    V2 q=best_val<0?mul2(1./3,plus2(P,plus2(A,B))):mul2(.5,plus2(P,v[best_val]));
-                    bool hole=false;
-                    for(int g:holes[p]) if(inside(cycles[g].many,q)) hole=true;
-                    if(!hole && inside(v,q)) candidates.push_back({distance(q),q});
-                }
-                std::stable_sort(candidates.begin(),candidates.end(),[](auto& a,auto& b){return a.first>b.first;});
-                int pick=0;
-                for(size_t i=0;i<candidates.size() && i<8 && !pick;++i) pick=command.choose(L.f(candidates[i].second),L.k->part);
-                if(!pick) pick=over_side(l,edges,c.h);
-                if(!pick) {
-                    if(trace()) {
-                        std::cerr<<"region patch "<<l<<" "<<L.k->name<<" candidates "<<candidates.size()<<" area "<<c.area<<" lo "<<lo[0]<<","<<lo[1]<<" hi "<<hi[0]<<","<<hi[1];
-                        if(!candidates.empty()) {V3 q=L.f(candidates[0].second);std::cerr<<" x "<<q[0]<<","<<q[1]<<","<<q[2]<<" dist "<<candidates[0].first;}
-                        std::cerr<<"\n";
-                    }
-                    refuse("bounding: region cannot be placed inside or outside");
-                }
-                if(pick<0) continue;
-                ++kept;
-                bool invert=false;
-                if(L.k->outer) {
-                    // sense of the region: du x dv against the outward normal
-                    double best_val=0;
-                    for(size_t i=0;i<candidates.size() && i<8;++i) {
-                        V2 q=candidates[i].second;
-                        V3 x3,fu,fv;
-                        L.afg(q,x3,fu,fv);
-                        V3 nn=cross(fu,fv),bb=L.k->outer(q[0],q[1]);
-                        double z=dot(nn,bb)/std::max(norm(nn)*norm(bb),1e-300);
-                        if(std::abs(z)>std::abs(best_val)) best_val=z;
-                    }
-                    if(!(std::abs(best_val)>.05)) refuse("bounding: sense of a region on a fold cannot be determined");
-                    invert=best_val<0;
-                }
-                make_face(shell,l,edges,c.h,holes[p],cycles,invert);
+            auto& s=part[size_t(l)];
+            for(auto& r:s.kept) {
+                make_face(shell,l,s.edges,s.cycles,r);
                 provenance.push_back(l);
             }
+            if(s.error) std::rethrow_exception(s.error);
+            kept+=int(s.kept.size());
+            total+=s.total;
         }
         if(trace()) std::cerr<<"bounding: "<<kept<<" of "<<total<<" regions kept\n";
+    }
+    void subdivide(int l,const std::vector<int>& angle_id,const Nodes& off_side,Subdivision& out) const {
+        const Patch& L=patch[l];
+        const int n=L.n();
+        struct Node {V2 uv;int vid;};
+        std::vector<Node> kn;
+        auto node_id=[&](V2 uv,int vid) {
+            for(int i=0;i<int(kn.size());++i) if(kn[i].vid==vid && length2(min2(kn[i].uv,uv))<1e-7) return i;
+            kn.push_back({uv,vid});
+            return int(kn.size())-1;
+        };
+        auto& edges=out.edges;
+        for(int z=0;z<n;++z) {
+            std::vector<std::pair<double,int>> r={{0.,angle_id[z]},{1.,angle_id[(z+1)%n]}};
+            auto it=off_side.find({l,z});
+            if(it!=off_side.end()) for(auto q:it->second) if(q.first>1e-12 && q.first<1-1e-12) r.push_back(q);
+            std::stable_sort(r.begin(),r.end());
+            std::vector<std::pair<double,int>> u;
+            // Two nodes at the same place in space with a short piece of side between them are one node (otherwise
+            // an edge without length); a corner of the domain takes precedence.
+            auto short_len=[&](double s0,double s1) {
+                if(s1-s0<=1e-9) return true;
+                if(s1-s0>1e-3) return false;
+                return norm(L.f(L.side(z,.5*(s0+s1)))-L.f(L.side(z,s0)))<1e-9*S;
+            };
+            for(auto q:r) {
+                if(u.empty() || q.second!=u.back().second || !short_len(u.back().first,q.first)) u.push_back(q);
+                else if(q.first==1.) u.back().first=1.;
+            }
+            for(size_t i=0;i+1<u.size();++i) {
+                LocalEdge e;
+                e.kind=0;e.side=z;e.s0=u[i].first;e.s1=u[i+1].first;
+                V2 a=L.side(z,e.s0),b=L.side(z,e.s1);
+                e.from=node_id(a,u[i].second);
+                e.to=node_id(b,u[i+1].second);
+                e.uv={a,b};
+                V2 d=min2(b,a);
+                e.angle=dmath::atan2(d[1],d[0]);
+                edges.push_back(e);
+            }
+        }
+        for(int c=0;c<int(cut.size());++c) for(int d=0;d<2;++d) {
+            auto& k=cut[c];
+            if((d?k.b:k.a)!=l || (d && k.seam)) continue;
+            size_t i0=0;
+            for(size_t i=1;i<k.x.size();++i) {
+                if(k.node[i]<0) continue;
+                LocalEdge e;
+                e.kind=1;e.c=c;e.part=d;e.b0=k.arc[i0];e.b1=k.arc[i];
+                for(size_t j=i0;j<=i;++j) e.uv.push_back({k.x[j][2*d],k.x[j][2*d+1]});
+                e.from=node_id(e.uv.front(),k.node[i0]);
+                e.to=node_id(e.uv.back(),k.node[i]);
+                edges.push_back(e);
+                i0=i;
+            }
+        }
+        // Departure directions along the polygon in the parameters. In a corner where two patches touch the exact
+        // tangent is undetermined.
+        auto direction=[](std::vector<V2> p) {
+            double until=0;
+            for(size_t j=1;j<p.size();++j) until+=length2(min2(p[j],p[j-1]));
+            double d=std::min(1e-3,.3*until);
+            V2 r=min2(p.back(),p[0]);
+            for(size_t j=1;j<p.size();++j) if(length2(min2(p[j],p[0]))>=d) {r=min2(p[j],p[0]);break;}
+            return dmath::atan2(r[1],r[0]);
+        };
+        for(auto& e:edges) if(e.kind==1) e.angle=direction(e.uv);
+        int m=int(edges.size());
+        std::vector<std::vector<std::pair<double,int>>> round(kn.size());
+        auto back_angle=[&](const LocalEdge& e) {
+            if(e.kind==0) return e.angle+PI;
+            auto p=e.uv;
+            std::reverse(p.begin(),p.end());
+            return direction(p);
+        };
+        for(int i=0;i<m;++i) {
+            round[edges[i].from].push_back({edges[i].angle,2*i});
+            round[edges[i].to].push_back({back_angle(edges[i]),2*i+1});
+        }
+        for(auto& r:round) {
+            for(auto& q:r) q.first=std::remainder(q.first,2*PI);
+            std::stable_sort(r.begin(),r.end());
+        }
+        auto target=[&](int h){return h%2?edges[h/2].from:edges[h/2].to;};
+        auto next=[&](int h) {
+            int w=target(h),tw=h^1;
+            auto& r=round[w];
+            for(size_t i=0;i<r.size();++i) if(r[i].second==tw) return r[(i+r.size()-1)%r.size()].second;
+            refuse("bounding: half edge not around its node");
+        };
+        auto line=[&](int h) {
+            auto p=edges[h/2].uv;
+            if(h%2) std::reverse(p.begin(),p.end());
+            return p;
+        };
+        std::vector<bool> seen(2*m,false);
+        auto& cycles=out.cycles;
+        for(int h=0;h<2*m;++h) {
+            if(seen[h]) continue;
+            Cycle c;
+            int g=h;
+            for(int n_=0;n_<4*m+4 && !seen[g];++n_) {
+                seen[g]=true;
+                c.h.push_back(g);
+                auto p=line(g);
+                c.many.insert(c.many.end(),p.begin(),p.end()-1);
+                g=next(g);
+            }
+            if(g!=h) refuse("bounding: open cycle in the subdivision");
+            c.area=0;
+            for(size_t i=0;i<c.many.size();++i) c.area+=kr2(c.many[i],c.many[(i+1)%c.many.size()]);
+            c.area/=2;
+            cycles.push_back(std::move(c));
+        }
+        auto inside=[](const std::vector<V2>& v,V2 p) {
+            bool in=false;
+            for(size_t i=0,j=v.size()-1;i<v.size();j=i++) {
+                if(((v[i][1]>p[1])!=(v[j][1]>p[1])) &&
+                   p[0]<(v[j][0]-v[i][0])*(p[1]-v[i][1])/(v[j][1]-v[i][1])+v[i][0]) in=!in;
+            }
+            return in;
+        };
+        double dom_area=0;
+        for(int i=0;i<n;++i) dom_area+=kr2(L.dom[i],L.dom[(i+1)%n]);
+        dom_area/=2;
+        std::vector<int> pos,neg;
+        int outer=-1;
+        for(int i=0;i<int(cycles.size());++i) {
+            if(cycles[i].area>0) pos.push_back(i);
+            else if(instr::abs(cycles[i].area+dom_area)<1e-9*dom_area && outer<0) outer=i;
+            else neg.push_back(i);
+        }
+        if(outer<0) {
+            if(trace()) {
+                std::cerr<<"patch "<<l<<" "<<L.k->name<<" domain "<<dom_area<<" cycles:";
+                for(auto& c:cycles) std::cerr<<" "<<c.area<<"("<<c.h.size()<<")";
+                std::cerr<<"\n";
+                for(auto& e:edges) std::cerr<<"  edge "<<e.kind<<" "<<e.from<<"->"<<e.to<<" uv "<<e.uv.front()[0]<<","<<e.uv.front()[1]<<" -> "<<e.uv.back()[0]<<","<<e.uv.back()[1]<<"\n";
+            }
+            refuse("bounding: outer boundary of the domain not found");
+        }
+        std::vector<std::vector<int>> holes(cycles.size());
+        for(int g:neg) {
+            int best=-1;
+            for(int p:pos) if(inside(cycles[p].many,cycles[g].many[0]) &&
+                              (best<0 || cycles[p].area<cycles[best].area)) best=p;
+            if(best<0) refuse("bounding: hole without a surrounding region");
+            holes[best].push_back(g);
+        }
+        for(int p:pos) {
+            ++out.total;
+            // interior point as far as possible from the boundary
+            auto& c=cycles[p];
+            V2 lo=c.many[0],hi=lo;
+            for(auto q:c.many) for(int k=0;k<2;++k) {lo[k]=std::min(lo[k],q[k]);hi[k]=std::max(hi[k],q[k]);}
+            std::vector<const std::vector<V2>*> all{&c.many};
+            for(int g:holes[p]) all.push_back(&cycles[g].many);
+            auto distance=[&](V2 q) {
+                double d=1e300,far=1e300;
+                for(auto v:all) for(size_t i=0;i<v->size();++i) {
+                    V2 a=(*v)[i],b=(*v)[i+1<v->size()?i+1:0],e=min2(b,a);
+                    double t=std::clamp(in2(min2(q,a),e)/std::max(in2(e,e),1e-300),0.,1.);
+                    const V2 w=min2(q,plus2(a,mul2(t,e)));
+                    // The length only where it can be smaller: the squares are exact to a few roundings.
+                    if(in2(w,w)>far) continue;
+                    d=std::min(d,length2(w));
+                    far=d*d*(1+1e-12);
+                }
+                return d;
+            };
+            std::vector<std::pair<double,V2>> candidates;
+            constexpr int N=24;
+            for(int i=0;i<N;++i) for(int j=0;j<N;++j) {
+                V2 q{lo[0]+(hi[0]-lo[0])*(i+.5)/N,lo[1]+(hi[1]-lo[1])*(j+.5)/N};
+                if(!inside(c.many,q)) continue;
+                bool hole=false;
+                for(int g:holes[p]) if(inside(cycles[g].many,q)) hole=true;
+                if(hole) continue;
+                candidates.push_back({distance(q),q});
+            }
+            if(candidates.empty()) {
+                // Thin region: a point inside the polygon through the convex corner with the smallest u and the
+                // closest vertex in its triangle.
+                const auto& v=c.many;
+                const size_t n=v.size();
+                size_t i0=0;
+                for(size_t i=1;i<n;++i) if(v[i][0]<v[i0][0] || (v[i][0]==v[i0][0] && v[i][1]<v[i0][1])) i0=i;
+                V2 P=v[i0],A=v[(i0+n-1)%n],B=v[(i0+1)%n];
+                auto in_three=[&](V2 q) {
+                    double d1=kr2(min2(P,A),min2(q,A)),d2=kr2(min2(B,P),min2(q,P)),d3=kr2(min2(A,B),min2(q,B));
+                    return (d1>0 && d2>0 && d3>0) || (d1<0 && d2<0 && d3<0);
+                };
+                int best_val=-1;
+                double bd=1e300;
+                for(size_t i=0;i<n;++i) {
+                    if(i==i0 || i==(i0+1)%n || i==(i0+n-1)%n || !in_three(v[i])) continue;
+                    double dd=length2(min2(v[i],P));
+                    if(dd<bd){bd=dd;best_val=int(i);}
+                }
+                V2 q=best_val<0?mul2(1./3,plus2(P,plus2(A,B))):mul2(.5,plus2(P,v[best_val]));
+                bool hole=false;
+                for(int g:holes[p]) if(inside(cycles[g].many,q)) hole=true;
+                if(!hole && inside(v,q)) candidates.push_back({distance(q),q});
+            }
+            std::stable_sort(candidates.begin(),candidates.end(),[](auto& a,auto& b){return a.first>b.first;});
+            int pick=0;
+            for(size_t i=0;i<candidates.size() && i<8 && !pick;++i) pick=command.choose(L.f(candidates[i].second),L.k->part);
+            if(!pick) pick=over_side(l,edges,c.h);
+            if(!pick) {
+                if(trace()) {
+                    std::cerr<<"region patch "<<l<<" "<<L.k->name<<" candidates "<<candidates.size()<<" area "<<c.area<<" lo "<<lo[0]<<","<<lo[1]<<" hi "<<hi[0]<<","<<hi[1];
+                    if(!candidates.empty()) {V3 q=L.f(candidates[0].second);std::cerr<<" x "<<q[0]<<","<<q[1]<<","<<q[2]<<" dist "<<candidates[0].first;}
+                    std::cerr<<"\n";
+                }
+                refuse("bounding: region cannot be placed inside or outside");
+            }
+            if(pick<0) continue;
+            bool invert=false;
+            if(L.k->outer) {
+                // sense of the region: du x dv against the outward normal
+                double best_val=0;
+                for(size_t i=0;i<candidates.size() && i<8;++i) {
+                    V2 q=candidates[i].second;
+                    V3 x3,fu,fv;
+                    L.afg(q,x3,fu,fv);
+                    V3 nn=cross(fu,fv),bb=L.k->outer(q[0],q[1]);
+                    double z=dot(nn,bb)/std::max(norm(nn)*norm(bb),1e-300);
+                    if(instr::abs(z)>instr::abs(best_val)) best_val=z;
+                }
+                if(!(instr::abs(best_val)>.05)) refuse("bounding: sense of a region on a fold cannot be determined");
+                invert=best_val<0;
+            }
+            Subdivision::Region r{p,holes[p],invert};
+            rectangle(L,out,r);
+            out.kept.push_back(std::move(r));
+        }
     }
 
     // A thin region that the choice function does not decide (all test points in the doubt band, e.g. between a shared
@@ -2941,10 +3106,10 @@ struct Work : std::enable_shared_from_this<Work> {
     // the region across a piece of side of this region has the same verdict (otherwise that piece of side would be a
     // free edge). The point across lies on a perpendicular to the side of the neighboring patch, before the first
     // curve of that patch; tried at 1/2, 1/4, 3/4 ... of that piece.
-    template<class R> int over_side(int l,const R& edges,const std::vector<int>& loop) {
+    int over_side(int l,const std::vector<LocalEdge>& edges,const std::vector<int>& loop) const {
         for(int h:loop) {
             const auto& e=edges[h/2];
-            if(e.kind!=0 || !(std::abs(e.s1-e.s0)>1e-9)) continue;
+            if(e.kind!=0 || !(instr::abs(e.s1-e.s0)>1e-9)) continue;
             auto it=neighbor.find({l,e.side});
             if(it==neighbor.end()) continue;
             const auto [nl,nz]=it->second;
@@ -2974,26 +3139,42 @@ struct Work : std::enable_shared_from_this<Work> {
         return 0;
     }
 
-    template<class R,class C>
-    void make_face(Shell& shell,int l,const R& edges,const std::vector<int>& outer_edge,
-                   const std::vector<int>& hole,const C& cycles,bool invert=false) {
+    // The bounding rectangle of a region, with margin for a free face.
+    void rectangle(const Patch& L,const Subdivision& s,Subdivision::Region& r) const {
+        auto extend=[&](const std::vector<int>& loop) {
+            for(int h:loop) for(auto q:s.edges[size_t(h/2)].uv)
+                for(int k=0;k<2;++k){r.lo[k]=std::min(r.lo[k],q[k]);r.hi[k]=std::max(r.hi[k],q[k]);}
+        };
+        extend(s.cycles[size_t(r.cycle)].h);
+        for(int g:r.holes) extend(s.cycles[size_t(g)].h);
+        if(L.k->d.type=="plane") return;
+        for(int k=0;k<2;++k) {
+            double m=.02*(r.hi[k]-r.lo[k])+1e-6;
+            r.lo[k]-=m;r.hi[k]+=m;
+            if(L.square) {r.lo[k]=std::max(r.lo[k],0.);r.hi[k]=std::min(r.hi[k],1.);}
+        }
+        if(!L.k->turn_edge) return;
+        // If the surface contains a piece of the fold, the face asks for a surface of its own
+        // (sweep/dovetail_surface.cpp): a reader that projects the edges back onto the surface otherwise also finds
+        // them on the folded-back side.
+        bool plus=false,min=false;
+        for(int i=0;i<=24;++i) for(int j=0;j<=24;++j) {
+            const V2 q{r.lo[0]+(r.hi[0]-r.lo[0])*i/24.,r.lo[1]+(r.hi[1]-r.lo[1])*j/24.};
+            const double z=sense(L,q,{0,0,0});
+            if(z>0) plus=true; else if(z<0) min=true;
+        }
+        r.fold=plus && min;
+    }
+
+    void make_face(Shell& shell,int l,const std::vector<LocalEdge>& edges,const std::vector<Cycle>& cycles,
+                   const Subdivision::Region& r) {
         const Patch& L=patch[l];
         auto hold=shared_from_this();
-        bool around=command.times[L.k->part]!=invert;
-        std::vector<std::vector<int>> loops{outer_edge};
-        for(int g:hole) loops.push_back(cycles[g].h);
-        // bounding rectangle in the parameters
-        V2 lo{1e300,1e300},hi{-1e300,-1e300};
-        for(auto& loop:loops) for(int h:loop) for(auto q:edges[h/2].uv)
-            for(int k=0;k<2;++k){lo[k]=std::min(lo[k],q[k]);hi[k]=std::max(hi[k],q[k]);}
+        bool around=command.times[L.k->part]!=r.invert;
+        std::vector<std::vector<int>> loops{cycles[r.cycle].h};
+        for(int g:r.holes) loops.push_back(cycles[g].h);
+        const V2 lo=r.lo,hi=r.hi;
         const bool flat=L.k->d.type=="plane";
-        if(!flat) {
-            for(int k=0;k<2;++k) {
-                double m=.02*(hi[k]-lo[k])+1e-6;
-                lo[k]-=m;hi[k]+=m;
-                if(L.square) {lo[k]=std::max(lo[k],0.);hi[k]=std::min(hi[k],1.);}
-            }
-        }
         auto to_surface=[=](V2 p) {
             V2 q{(p[0]-lo[0])/(hi[0]-lo[0]),(p[1]-lo[1])/(hi[1]-lo[1])};
             if(around) q[0]=1-q[0];
@@ -3069,18 +3250,7 @@ struct Work : std::enable_shared_from_this<Work> {
             shell.faces.back().rule_check=true;
             if(auto it=apexes.find(l);it!=apexes.end())
                 for(V2 q:it->second) shell.faces.back().apex.push_back(to_surface(q));
-            if(L.k->turn_edge) {
-                // If the surface (the bounding rectangle with margin) contains a piece of the fold, the face asks for
-                // a surface of its own (sweep/dovetail_surface.cpp): a reader that projects the edges back onto the
-                // surface otherwise also finds them on the folded-back side.
-                bool plus=false,min=false;
-                for(int i=0;i<=24;++i) for(int j=0;j<=24;++j) {
-                    const V2 q{lo[0]+(hi[0]-lo[0])*i/24.,lo[1]+(hi[1]-lo[1])*j/24.};
-                    const double z=sense(L,q,{0,0,0});
-                    if(z>0) plus=true; else if(z<0) min=true;
-                }
-                shell.faces.back().fold=plus && min;
-            }
+            shell.faces.back().fold=r.fold;
             if(L.k->outer) {
                 const Candidate* K=L.k;
                 const bool opposite=command.times[L.k->part];
@@ -3115,23 +3285,24 @@ void limit(Shell& s,const Bounding& o) {
     w.start_points();
     w.curves();
     w.tangential();
+    w.drop_nets();
     w.swallows();
     w.triple_points();
-    for(int c=0;c<int(w.cut.size());++c) {
-        w.charts.push_back({&w,c});
-        w.charts.back().guide();
-        w.charts.back().smooth();
-    }
+    for(int c=0;c<int(w.cut.size());++c) w.charts.push_back({&w,c});
+    each(w.charts.size(),[&](size_t c) {
+        w.charts[c].guide();
+        w.charts[c].smooth();
+    });
     size_t first=s.faces.size();
     w.regions(s);
     if(trace()) {
         std::cerr<<"bounding: "<<s.faces.size()<<" faces, "<<s.edges.size()<<" edges\n";
         std::vector<int> forward(s.edges.size()),back(s.edges.size());
-        for(size_t f=first;f<s.faces.size();++f) for(auto& l:s.faces[f].loops) for(int k:l) ++(k>0?forward:back)[std::abs(k)-1];
+        for(size_t f=first;f<s.faces.size();++f) for(auto& l:s.faces[f].loops) for(int k:l) ++(k>0?forward:back)[instr::abs(k)-1];
         for(size_t i=0;i<s.edges.size();++i) if(forward[i]!=1 || back[i]!=1) {
             std::cerr<<"  open edge "<<i<<" "<<forward[i]<<"/"<<back[i]<<" faces:";
             for(size_t f=first;f<s.faces.size();++f) for(auto& l:s.faces[f].loops) for(int k:l)
-                if(std::abs(k)-1==int(i)) std::cerr<<" "<<w.provenance[f-first]<<"("<<w.patch[w.provenance[f-first]].k->name<<")";
+                if(instr::abs(k)-1==int(i)) std::cerr<<" "<<w.provenance[f-first]<<"("<<w.patch[w.provenance[f-first]].k->name<<")";
             auto& e=s.edges[i];
             std::cerr<<" from "<<s.points[e.a][0]<<","<<s.points[e.a][1]<<","<<s.points[e.a][2]<<" to "<<s.points[e.b][0]<<","<<s.points[e.b][1]<<","<<s.points[e.b][2]<<"\n";
         }

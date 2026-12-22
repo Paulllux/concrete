@@ -21,7 +21,8 @@ struct Pair { Curve base,parallel; };
 
 // Use the same homogeneous denominator for both curves. Then the input of degree <= 10 stays exact under degree
 // elevation and all linear combinations of the two curves are again splines with the same knots.
-Pair parallel(Solid& g,const Curve& k,P axis,double d,double a=0,double b=1) {
+// regular: the caller has proven that the parallel curve has no cusp between a and b.
+Pair parallel(Solid& g,const Curve& k,P axis,double d,double a=0,double b=1,bool regular=false) {
     require(k.g<=degree && a>=0 && a<b && b<=1 && d!=0,"unusable parallel curve");
     const Interpolation fit;
     const double tol=std::min(5e-10,2e-9*std::abs(d));
@@ -65,7 +66,7 @@ Pair parallel(Solid& g,const Curve& k,P axis,double d,double a=0,double b=1) {
             self_index(self_index,(u+v)/2,v,depth+1);
             return;
         }
-        for (int i=0;i<=2*degree;++i) {
+        for (int i=0;i<=2*degree && !regular;++i) {
             double t=double(i)/(2*degree);
             auto touch=l.touch(t).second;
             require(dot(touch,r.touch(t).second)>1e-7*dot(touch,touch),
@@ -90,6 +91,12 @@ Pair parallel(Solid& g,const Curve& k,P axis,double d,double a=0,double b=1) {
 Curve section(P a,P c,P b,Transition o) {
     if (o.kind==Transition::segment) return line(a,b);
     if (o.kind==Transition::g2) return bezier({a,(a+c)/2,c,(c+b)/2,b});
+    if (o.kind==Transition::given) {
+        std::vector<P> p{a};
+        for (std::size_t i=1;i+1<o.poles.size();++i) p.push_back(c+(a-c)*o.poles[i][0]+(b-c)*o.poles[i][1]);
+        p.push_back(b);
+        return bezier(p);
+    }
     double w=std::sqrt(.5);
     if (o.kind==Transition::conical) {
         require(o.rho>0 && o.rho<1,"rho of conic outside (0,1)");
@@ -155,8 +162,8 @@ void pull(Solid& g,const Loop& profile,P h) {
 
 void edit_edge(Solid& g,const Solid& base,const std::string& choice,Transition o) {
     const auto& m=lateral(base);
-    const bool foot=choice=="voet",hole=m.around;
-    require((hole && choice=="gat_boven") || (!hole && (foot || choice=="boven")),
+    const bool foot=choice=="foot",hole=m.around;
+    require((hole && choice=="hole_top") || (!hole && (foot || choice=="top")),
         "edge choice does not match prism lateral");
     auto h=direction(m.patch);
     require(o.width>0 && o.height>0 && o.height<h.z,"transition does not fit on the lateral");
@@ -303,6 +310,55 @@ void offset_revolution(Solid& g,const Solid& base,double d,bool cavity) {
     for (auto& row:out.p) for (auto& p:row) p=p+c;
     if (cavity) g.cavities.push_back(Id(g.fields.size()));
     g.append(out,cavity);
+}
+
+// The meridian at latitude parameter u: (a c, b u) with c^2 + u^2 = 1 and w^2 = b^2 c^2 + a^2 u^2. Moved inward by t it is
+// (c (a - b t / w), u (b - a t / w)), and it stands still where t is the radius of curvature w^3 / (a b).
+// Longer than wide (b > a), w falls from the equator to the poles, where that radius is a^2 / b. Up to there all of the curve
+// stays. Beyond, the normals of one latitude meet on the axis at w = b t / a, and what lies between that latitude and the pole
+// drops out; w^3 > a b t on the rest, because t > a^2 / b there. For a > b the roles of the two coordinates change: the two halves
+// meet in the plane of the equator, at w = a t / b, and what is nearer to the equator drops out.
+bool shrink_spheroid(Solid& g,const algebra::Fraction& a,const algebra::Fraction& b,P c,const algebra::Fraction& t,bool cavity) {
+    using Q=algebra::Fraction;
+    const bool upright=compare(b,a)>0;
+    const Q &small=upright?a:b,&large=upright?b:a,least=small*small/large; // the least radius of curvature
+    // Well below it the general way does.
+    if (!compare(a,b) || compare(t*Q(1024),least*Q(1023))<0) return false;
+    require(compare(t,small)<0,"shrinking leaves nothing of the ellipsoid");
+    // The square of the coordinate across the crossing line where the curve is cut off, 0 when it is not.
+    const Q w=large*t/small,cut=compare(t,least)>0?(w*w-small*small)/(large*large-small*small):Q();
+    const double across=std::sqrt(cut.value()),along=std::sqrt((Q(1)-cut).value());
+    // An arc of the unit circle, stretched to the ellipse.
+    auto arc=[&](P p,P q) {
+        const double f=1+dot(p,q);
+        Curve k=bezier({p,(p+q)/f,q},{1,std::sqrt(f/2),1});
+        for (P& s:k.p) s={s.x*a.value(),0,s.z*b.value()};
+        return k;
+    };
+    auto append=[&](const Curve& meridian,bool lower_pole,bool upper_pole) {
+        auto q=parallel(g,meridian,{0,-1,0},-t.value(),0,1,true).parallel;
+        for (auto [p,pole]:{std::pair{&q.p.front(),lower_pole},{&q.p.back(),upper_pole}}) {
+            double& zero=pole?p->x:p->z;
+            require(std::abs(zero)<1e-10,"offset does not close");
+            zero=0;
+        }
+        // At the least radius of curvature the meridian leaves the axis as s^3: poles on the axis but for rounding.
+        for (P& p:q.p) {
+            require(p.x>-1e-10,"offset crosses the axis");
+            p.x=std::max(p.x,0.);
+        }
+        auto out=rotate(q,0,2*pi);
+        for (auto& row:out.p) for (auto& p:row) p=p+c;
+        g.append(out,cavity);
+        g.fields.back().turned=c;
+    };
+    if (cavity) g.cavities.push_back(Id(g.fields.size()));
+    if (upright) append(chain({arc({across,0,-along},{1,0,0}),arc({1,0,0},{across,0,along})}),true,true);
+    else {
+        append(arc({0,0,-1},{along,0,-across}),true,false);
+        append(arc({along,0,across},{0,0,1}),false,true);
+    }
+    return true;
 }
 }
 

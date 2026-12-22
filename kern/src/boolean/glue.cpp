@@ -1,6 +1,6 @@
-// Union of two solids that touch only in coincident planar faces (route "rond"):
+// Union of two solids that touch only in coincident planar faces (route "round"):
 //
-//   ["plak", tool]
+//   ["glue", tool]
 //
 // Two planar faces coincide if they lie in the same plane with opposite outward normals and have the same edge
 // (every edge point of one on the edge of the other, to 1e-7 of the size). Such a pair drops; every edge of the
@@ -101,14 +101,14 @@ Hull glue(const Hull& a,const Hull& b) {
                     found=true;
                     break;
                 }
-                require(found,"plak: the edges of two coincident faces are divided differently");
+                require(found,"glue: the edges of two coincident faces are divided differently");
             }
             away_a[i]=away_b[j]=1;
             ++pairs;
             break;
         }
     }
-    require(pairs>0,"plak: no coincident planar faces");
+    require(pairs>0,"glue: no coincident planar faces");
     std::vector<Piece> out;
     for (std::size_t i=0;i<sa.size();++i) if (!away_a[i]) {
         Piece s=sa[i];
@@ -124,11 +124,11 @@ Hull glue(const Hull& a,const Hull& b) {
     std::vector<int> forward(r.edges.size(),0),back(r.edges.size(),0);
     for (auto& v:r.faces) for (auto& l:v.loops) for (int id:l) ++(id>0?forward:back)[std::abs(id)-1];
     for (std::size_t i=0;i<r.edges.size();++i)
-        require(forward[i]==1 && back[i]==1,"plak: the union is not a closed shell");
+        require(forward[i]==1 && back[i]==1,"glue: the union is not a closed shell");
     r.deviation=std::max(a.deviation,b.deviation);
     // No overlap: the volumes add up.
     const double va=volume(a),vb=volume(b),vr=volume(r);
-    require(va>0 && vb>0 && std::abs(vr-va-vb)<=1e-9*(va+vb),"plak: the solids overlap (volumes do not add up)");
+    require(va>0 && vb>0 && std::abs(vr-va-vb)<=1e-9*(va+vb),"glue: the solids overlap (volumes do not add up)");
     return r;
 }
 }

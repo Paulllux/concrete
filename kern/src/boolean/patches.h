@@ -9,11 +9,11 @@
 
 // Free-form solids from patches and their union.
 //
-//   ["lappen", {"lappen": [patch, ...]}]          a closed solid
-//   ["plus", ["lappen", {"lappen": [...]}]]       union with the solid so far
+//   ["patches", {"patches": [patch, ...]}]          a closed solid
+//   ["add", ["patches", {"patches": [...]}]]       union with the solid so far
 //
 // A patch is a row of rows of control points [[x,y,z], ...] (Bézier, degree = count - 1) or a B-spline patch
-// {"graad": [p, q], "knopen": [[...], [...]], "polen": [[[x,y,z], ...], ...], "gewichten": ...}. Sewing: edges
+// {"degree": [p, q], "knots": [[...], [...]], "poles": [[[x,y,z], ...], ...], "weights": ...}. Sewing: edges
 // with the same control points become one edge, the patches get a consistent orientation and every remaining
 // closed planar edge loop gets a face. The solid is directed outward.
 //
@@ -48,6 +48,10 @@ struct Options { bool open_b=false,parts=false,imprint=false; std::vector<int> f
 nurbs::Solid boolean(const nurbs::Solid& a,const nurbs::Solid& b,char kind,const Options&);
 // Separate shells side by side in one solid (a tool of separate parts for booleans).
 nurbs::Solid together(const std::vector<nurbs::Solid>& parts);
+// The solid a cut along the boundaries of the tools: per piece in which of them it lies (boolean/cells.h). The volumes of the pieces
+// add up to that of a, or it refuses.
+struct Cell { nurbs::Solid solid; std::vector<bool> inside; };
+std::vector<Cell> cells(const nurbs::Solid& a,const std::vector<nurbs::Solid>& tools);
 // Does a lie on one side of a plane and b on the other (at most touching)? Then the intersection is empty
 // (without volume). Exact: every pole of every edge and patch (positive weights) with orient3d against three
 // exact points of the plane. Candidates: a plane perpendicular to a coordinate axis, the planes of the planar
@@ -62,6 +66,12 @@ std::optional<nurbs::Solid> move_seams(const nurbs::Solid& g,const nurbs::Solid&
 // with every curved face as an exact rational patch labeled with its surface (boolean/patches_seams.cpp);
 // otherwise nothing.
 std::optional<nurbs::Solid> as_patches(const nurbs::Solid& g);
+// Two cylinders of equal radius whose axes cross (exact): they touch in two points and meet in two ellipses.
+bool equal_crossing(const nurbs::Analytic& a,const nurbs::Analytic& b);
+// The cylinder of which a rational Bezier patch is a piece to within the rounding of its poles (boolean/patches_round.cpp).
+std::optional<nurbs::Analytic> cylinder_of(const free11::Patch& l);
+// g with that cylinder as the label of every patch that crosses an equal cylinder of other; nothing if there is none.
+std::optional<nurbs::Solid> round_patches(const nurbs::Solid& g,const nurbs::Solid& other);
 // The section of the plane (point c, normal n) with an analytic surface (sphere, cylinder, cone): a conic with
 // an angle as parameter (boolean/patches_conic.cpp); nothing if it is not well determined (then march) or if
 // there is none.
@@ -74,6 +84,19 @@ struct Conic {
     nurbs::Curve arc(double t0,double t1) const; // the piece from t0 to t1 > t0, exact
 };
 std::optional<Conic> face_slice(const nurbs::Analytic& a,nurbs::P c,nurbs::P n);
+// The two circles of a torus in the plane through c across its axis; none if the plane passes beside the tube or (nearly) touches it.
+std::vector<Conic> torus_slices(const nurbs::Analytic& a,nurbs::P c);
+// Two surfaces of revolution about exactly one axis meet in at most two parallels (boolean/patches_coaxial.cpp): the distance to
+// the axis and the height from the point of a along the axis. Nothing when the axes differ or the meridians nearly touch.
+struct Parallel { double rho=0,h=0; };
+std::optional<std::vector<Parallel>> coaxial_meets(const nurbs::Analytic& a,const nurbs::Analytic& b);
+// Where such a parallel of a and b lies in a face on one of them: outside it, or on the edges given (their numbers); inside also
+// when that cannot be told (a face with other edges than parallels and meridians).
+struct ParallelPlace { enum Kind { inside,boundary,outside } kind=inside; std::vector<int> edges; };
+ParallelPlace place_of(const nurbs::Solid& g,const nurbs::Field& v,const nurbs::Analytic& a,const nurbs::Analytic& b,Parallel q,double tol);
+// Does a curve lie strictly outside (1) or inside (-1) a cylinder, cone or sphere, further than tol from it? from, to: it starts or
+// ends on the surface, and only the part in between counts. 0: neither, or not decided (boolean/patches_side.cpp).
+int side_of_surface(const nurbs::Analytic& f,const nurbs::Curve& k,bool from,bool to,double tol);
 // Loop finder (boolean/patches_loops.cpp): the surface of one face implicit (plane linear, cylinder, cone and
 // sphere as a quadratic form in homogeneous coordinates), composed with the patch of the other. loop_points
 // gives points (u, v) on the patch through which every closed intersection loop must pass (on the bounds of a

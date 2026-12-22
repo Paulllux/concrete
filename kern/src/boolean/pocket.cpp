@@ -13,7 +13,7 @@
 // kernel refuses.
 namespace wkern::rolling_ball {
 namespace {
-P one(P a) { double l=norm(a); require(l>0,"kamer: zero direction"); return a/l; }
+P one(P a) { double l=norm(a); require(l>0,"chamber: zero direction"); return a/l; }
 
 struct Edge2 { P a,b; bool arc=false; P c; bool ccw=true; double r=0; };
 
@@ -28,8 +28,8 @@ bool inner(const std::vector<std::pair<double,double>>& g,double x,double y) {
 }
 
 Hull chamber(const Hull& r,const Chamber& k) {
-    require(k.depth>0,"kamer: depth must be positive");
-    require(k.sketch.size()>=2,"kamer: sketch with too few nodes");
+    require(k.depth>0,"chamber: depth must be positive");
+    require(k.sketch.size()>=2,"chamber: sketch with too few nodes");
     const double size=r.size(),tol=1e-9*std::max(1.,size);
     const P u=one(k.u),v0=k.v-u*dot(k.v,u);
     const P v=one(v0),n=cross(u,v);
@@ -42,11 +42,11 @@ Hull chamber(const Hull& r,const Chamber& k) {
         auto& q=k.sketch[(i+1)%m];
         Edge2 e;
         e.a=in3(p.x,p.y); e.b=in3(q.x,q.y);
-        require(norm(e.b-e.a)>tol,"kamer: two equal nodes in the sketch");
+        require(norm(e.b-e.a)>tol,"chamber: two equal nodes in the sketch");
         if (p.r!=0) {
             // Arc to the next node: center left of the chord when counterclockwise.
             double R=std::abs(p.r),L=norm(e.b-e.a);
-            require(R>L/2*(1-1e-12),"kamer: arc radius smaller than half the chord");
+            require(R>L/2*(1-1e-12),"chamber: arc radius smaller than half the chord");
             double h=std::sqrt(std::max(0.,R*R-L*L/4));
             P mid=(e.a+e.b)/2,t=one(e.b-e.a),left=cross(n,t);
             bool ccw=p.r>0;
@@ -112,11 +112,11 @@ Hull chamber(const Hull& r,const Chamber& k) {
             }
         }
         if (!ok) continue;
-        require(distance>1e-6*std::max(1.,size),"kamer: sketch touches the edge of the host face");
-        require(guest<0,"kamer: sketch in more than one face");
+        require(distance>1e-6*std::max(1.,size),"chamber: sketch touches the edge of the host face");
+        require(guest<0,"chamber: sketch in more than one face");
         guest=int(f);
     }
-    require(guest>=0,"kamer: no planar face that contains the sketch");
+    require(guest>=0,"chamber: no planar face that contains the sketch");
     // No other face may touch the chamber: bounding boxes.
     P lo{1e300,1e300,1e300},hi{-1e300,-1e300,-1e300};
     auto take=[&](P p) {
@@ -136,7 +136,7 @@ Hull chamber(const Hull& r,const Chamber& k) {
             b={std::max(b.x,p.x),std::max(b.y,p.y),std::max(b.z,p.z)};
         }
         bool loose=a.x>hi.x+tol || b.x<lo.x-tol || a.y>hi.y+tol || b.y<lo.y-tol || a.z>hi.z+tol || b.z<lo.z-tol;
-        require(loose,"kamer: the chamber comes near another face (bounding boxes overlap)");
+        require(loose,"chamber: the chamber comes near another face (bounding boxes overlap)");
     }
     // New faces.
     const P down=n*-k.depth;

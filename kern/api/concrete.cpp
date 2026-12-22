@@ -7,7 +7,7 @@
 //     loft (nurbs ruled surfaces, patches::sew_patches), booleans between arbitrary solids (patches::boolean) and
 //     fillet/chamfer with the rolling ball (rolling_ball::fillet_edges, chamfer_edges);
 //   - sweep along a path (body_sweep).
-// Transitions between the representations go through our own STEP output, like the route "rond".
+// Transitions between the representations go through our own STEP output, like the route "round".
 #include "concrete_internal.h"
 #include "concrete_parity.h"
 #include "../src/exact/orientation.h"
@@ -16,6 +16,7 @@
 #include "../src/solids/mass.h"
 #include "../src/features/feature_model.h"
 #include "../src/blend/rolling_ball.h"
+#include "../src/offset/offset.h"
 #include "../src/sweep/sketch_arc.h"
 #include "../src/io/step.h"
 #include "../src/topology/stl.h"
@@ -84,10 +85,10 @@ template<class F> auto capture(const std::string& what,F f) -> decltype(f()) {
     catch (const std::exception& e) { throw Error(what+": "+e.what()); }
 }
 
-// Our own STEP output (the text from f) back as a hull (like the route "rond"). In memory: the same text as in
+// Our own STEP output (the text from f) back as a hull (like the route "round"). In memory: the same text as in
 // a file and the same reader, without a temporary file (which took most of the time in a project).
 template<class F> wkern::rolling_ball::Hull via_step(F text,bool multiple) {
-    return wkern::rolling_ball::read_step_text(text(),multiple);
+    return wkern::rolling_ball::read_step_text(text(),multiple,multiple);
 }
 nurbs::Solid to_shell(const wkern::rolling_ball::Hull& hull) {
     auto parts=wkern::rolling_ball::parts(hull);
@@ -107,11 +108,11 @@ std::shared_ptr<State> freeform(nurbs::Solid g) {
 // Recipe through the exact kernel, in the runner's order: first the feature model (edge operations, shell,
 // offset ...), otherwise the B-rep of build_for_export. A skipped choice is a refusal.
 std::shared_ptr<State> exact(std::vector<ExactOp> ops) {
-    std::string bank="[{\"naam\":\"lichaam\",\"ops\":[";
+    std::string bank="[{\"name\":\"solid\",\"ops\":[";
     for (std::size_t i=0;i<ops.size();++i) bank+=(i?",":"")+ops[i].json();
     bank+="]}]";
     wkern::FeatRecipe extra;
-    auto make=wkern::find_recipe(bank,"lichaam",&extra,nullptr);
+    auto make=wkern::find_recipe(bank,"solid",&extra,nullptr);
     if (!make) throw Unsupported("recipe unreadable");
     auto t=std::make_shared<State>();
     if (extra) if (auto m=wkern::feat::build_operation(extra())) {
@@ -221,7 +222,7 @@ std::string sketch_json(const Sketch& s) {
     for (std::size_t i=0;i<s.nodes.size();++i) {
         const auto& k=s.nodes[i];
         j+=(i?",[":"[")+number(k.x)+","+number(k.y);
-        if (k.r!=0) j+=","+number(k.r)+(k.large?",\"groot\"":"");
+        if (k.r!=0) j+=","+number(k.r)+(k.large?",\"large\"":"");
         j+="]";
     }
     return j+"]";
@@ -234,17 +235,17 @@ wkern::parameters::W read_json(const std::string& text) {
 
 // A shape in a rotation and translation (the exact kernel keeps the motion symbolic).
 std::string placed(const std::string& shape,P axis,double degrees,P center,P translation) {
-    return "[\"draai\","+shape+","+point(axis)+","+number(degrees)+","+point(center)+","+point(translation)+"]";
+    return "[\"rotate\","+shape+","+point(axis)+","+number(degrees)+","+point(center)+","+point(translation)+"]";
 }
 
 Solid base(const std::string& what,const std::string& shape) {
     ExactOp o;
-    o.kind="basis";
+    o.kind="base";
     o.shape=shape;
     return Solid(capture(what,[&]{ return exact({o}); }));
 }
 
-// Rotate the z axis onto axis: axis and angle for "draai".
+// Rotate the z axis onto axis: axis and angle for "rotate".
 std::pair<P,double> to_axis(P axis) {
     const double l=length(axis);
     require(l>0,"zero axis");
@@ -282,7 +283,7 @@ Solid boolean(const Solid& a,const Solid& b,const char* kind,char sign,const cha
     }
     const auto& x=full(a.state(),what);
     const auto& y=full(b.state(),what);
-    require(!x.open && !y.open,std::string(what)+": open sheet solid (to cut with faces use cut_with_faces)");
+    require(!x.open && !y.open,std::string(what)+": open sheet solid (to cut with faces use cut_with_sheet)");
     std::string reason;
     // The exact kernel: the solid so far with one primitive added or removed.
     const ExactOp* tool=nullptr;
@@ -360,37 +361,54 @@ std::array<P,2> box(const nurbs::Curve& k) {
     return {cp(lo),cp(hi)};
 }
 
-Solid edge_operation(const Solid& l,const std::vector<int>& edges,double size,bool slanted) {
-    const char* what=slanted?"chamfer":"fillet";
-    const auto& t=full(l.state(),what);
-    require(size>0,std::string(what)+": the size must be positive");
-    require(!edges.empty(),std::string(what)+": no edges chosen");
+using wkern::rolling_ball::Hull;
+using Choices=std::vector<wkern::rolling_ball::Choice>;
+
+// Fillet or chamfer of edges: first the exact kernel (recipe: the operation without its edges; nothing when it has none for
+// this), then the rolling ball on the general B-rep.
+template<class F> Solid edge_operation(const Solid& l,const std::vector<int>& edges,const std::optional<ExactOp>& recipe,
+                                       const std::string& what,F general) {
+    const auto& t=full(l.state(),what.c_str());
+    require(!edges.empty(),what+": no edges chosen");
     const auto& g=shell_of(t);
-    for (int r:edges) require(r>=0 && std::size_t(r)<g.edges.size(),std::string(what)+": unknown edge "+std::to_string(r));
+    for (int r:edges) require(r>=0 && std::size_t(r)<g.edges.size(),what+": unknown edge "+std::to_string(r));
     std::string reason;
-    if (!t.ops.empty()) {
+    if (!t.ops.empty() && recipe) {
         auto ops=t.ops;
-        ExactOp o;
-        o.kind=slanted?"afschuin":"afrond";
-        o.size=size;
+        ExactOp o=*recipe;
         for (int r:edges) o.edges.push_back(box(g.edges[r].curve));
         ops.push_back(o);
         try { return Solid(exact(std::move(ops))); }
         catch (const std::exception& e) { reason=e.what(); }
     }
     try {
-        auto hull=via_step([&]{ return wkern::step_text(g); },false);
-        std::vector<wkern::rolling_ball::Choice> k;
+        const Hull hull=via_step([&]{ return wkern::step_text(g); },false);
+        Choices k;
         for (int r:edges) {
             const NP m=g.edges[r].curve(.5);
             k.push_back({m,m,true});
         }
-        hull=slanted?wkern::rolling_ball::chamfer_edges(hull,k,size):wkern::rolling_ball::fillet_edges(hull,k,size);
-        return Solid(freeform(wkern::rolling_ball::solid(hull)));
+        auto s=wkern::rolling_ball::solid(general(hull,k));
+        nurbs::check_loops(s);
+        return Solid(freeform(std::move(s)));
     } catch (const std::exception& e) {
-        throw Error(std::string(what)+": "+e.what()+(reason.empty()?"":" (exact kernel: "+reason+")"));
+        throw Error(what+": "+e.what()+(reason.empty()?"":" (exact kernel: "+reason+")"));
     }
 }
+ExactOp sized(const char* kind,double size) {
+    ExactOp o;
+    o.kind=kind;
+    o.size=size;
+    return o;
+}
+// The faces to the left and to the right of an edge, seen from outside along its direction.
+std::array<int,2> faces_at(const nurbs::Solid& g,int edge) {
+    std::array<int,2> f{-1,-1};
+    for (std::size_t i=0;i<g.fields.size();++i) for (auto& l:g.fields[i].loops) for (int id:l)
+        if (std::abs(id)-1==edge) f[id>0?0:1]=int(i);
+    return f;
+}
+NP along(const nurbs::Solid& g,int edge) { return g.edges[edge].curve.touch(.5).second; }
 
 // Inertia from a closed mesh (divergence theorem, tetrahedra from a fixed point).
 void mesh_mass(const wkern::Mesh& mesh,double scale,Mass& m) {
@@ -433,22 +451,25 @@ std::vector<nurbs::Curve> parity::sketch_curves(const Sketch& s,std::vector<std:
 std::shared_ptr<State> parity::exact_recipe(std::vector<ExactOp> ops) { return exact(std::move(ops)); }
 
 std::string ExactOp::json() const {
-    if (kind=="afschuin" || kind=="afrond") {
-        std::string j="[\""+kind+"\",{\"soort\":\"randen\",\"lijst\":[";
-        for (std::size_t i=0;i<edges.size();++i) j+=(i?",[":"[")+point(edges[i][0])+","+point(edges[i][1])+"]";
-        return j+"]},"+number(size)+"]";
-    }
-    if (kind=="schil") {
-        std::string j="[\"schil\",{\"soort\":\"vlakken\",\"punten\":[";
+    auto face_list=[&] {
+        std::string j="[";
         for (std::size_t i=0;i<face_points.size();++i) j+=(i?",":"")+point(face_points[i]);
-        return j+"]},"+number(size)+"]";
+        return j+"]";
+    };
+    if (kind=="chamfer" || kind=="fillet") {
+        std::string j="[\""+kind+"\",{\"kind\":\"edges\",\"list\":[";
+        for (std::size_t i=0;i<edges.size();++i) j+=(i?",[":"[")+point(edges[i][0])+","+point(edges[i][1])+"]";
+        j+="]},";
+        if (face_points.empty()) return j+number(size)+"]";
+        return j+(degrees>0?"{\"distance\":"+number(size)+",\"angle\":"+number(degrees):
+                            "{\"distances\":["+number(size)+","+number(second)+"]")+",\"face\":"+face_list()+"}]";
     }
     if (kind=="offset") return "[\"offset\","+number(size)+"]";
-    if (kind=="verschuif" || kind=="verwijder") {
-        std::string j="[\""+kind+"\",{\"soort\":\"vlakken\",\"punten\":[";
-        for (std::size_t i=0;i<face_points.size();++i) j+=(i?",":"")+point(face_points[i]);
-        return j+"]}"+(kind=="verschuif"?","+number(size):std::string())+"]";
-    }
+    if (kind=="draft")
+        return "[\"draft\",{\"kind\":\"faces\",\"points\":"+face_list()+"},"+point(pull)+","+point(neutral)+","+number(degrees)+"]";
+    if (kind=="shell" || kind=="offset_faces" || kind=="delete_faces")
+        return "[\""+kind+"\",{\"kind\":\"faces\",\"points\":"+face_list()+"}"+
+               (kind=="delete_faces"?std::string():","+number(size))+"]";
     return "[\""+kind+"\","+shape+"]";
 }
 
@@ -461,7 +482,10 @@ const nurbs::Solid& shell_of(const State& t) {
                 throw Error("empty solid");
             },true);
         });
-        t.shell=std::make_shared<const nurbs::Solid>(capture("conversion to the general B-rep",[&]{ return to_shell(hull); }));
+        t.shell=std::make_shared<const nurbs::Solid>(capture("conversion to the general B-rep",[&]{
+            auto g=to_shell(hull);
+            return hull.hollow?parity::pack(g,"conversion to the general B-rep"):g;
+        }));
     }
     return *t.shell;
 }
@@ -480,16 +504,16 @@ Sketch Sketch::circle(P m,P u,P v,double r) {
 
 const char* name(FaceKind s) {
     switch (s) {
-    case FaceKind::plane: return "vlak";
-    case FaceKind::cylinder: return "cilinder";
-    case FaceKind::cone: return "kegel";
-    case FaceKind::sphere: return "bol";
+    case FaceKind::plane: return "plane";
+    case FaceKind::cylinder: return "cylinder";
+    case FaceKind::cone: return "cone";
+    case FaceKind::sphere: return "sphere";
     case FaceKind::torus: return "torus";
     default: return "bspline";
     }
 }
 
-std::vector<int> Display::face_per_triangle() const {
+std::vector<int> Display::triangle_faces() const {
     std::vector<int> out(triangles.size()/3,-1);
     for (auto& v:faces) for (std::uint32_t i=0;i<v.count;++i) out[v.first+i]=v.id;
     return out;
@@ -511,11 +535,11 @@ Solid Solid::cone(P b,P axis,double r0,double r1,double h) {
     require(r0>=0 && r1>=0 && r0+r1>0 && h>0,"cone: radii not negative, height positive");
     require(length(axis)>0,"cone: zero axis");
     if (r0==r1) return cylinder(b,axis,r0,h);
-    return base("cone","[\"kegel\","+point(b)+","+number(r0)+","+number(r1)+","+number(h)+","+point(direction_on_grid(axis))+"]");
+    return base("cone","[\"cone\","+point(b)+","+number(r0)+","+number(r1)+","+number(h)+","+point(direction_on_grid(axis))+"]");
 }
 Solid Solid::sphere(P c,double r) {
     require(r>0,"sphere: the radius must be positive");
-    return base("sphere","[\"bol\","+point(c)+","+number(r)+"]");
+    return base("sphere","[\"sphere\","+point(c)+","+number(r)+"]");
 }
 Solid Solid::torus(P c,P axis,double R,double r) {
     require(r>0 && R>r,"torus: 0 < tube radius < large radius");
@@ -531,15 +555,15 @@ Solid Solid::revolution(const std::vector<std::array<double,2>>& profile,P b,P a
         pr+=(i?",[":"[")+number(profile[i][0])+","+number(profile[i][1])+"]";
     }
     pr+="]";
-    const std::string shape="[\"omw\","+pr+",[0,0,0]]";
+    const std::string shape="[\"revolved\","+pr+",[0,0,0]]";
     auto [a,degrees]=to_axis(axis);
     return base("revolution",placed(shape,a,degrees,{0,0,0},b));
 }
 Solid Solid::extrusion(const Sketch& s,double d,double draft) {
     require(d>0,"extrude: the depth must be positive");
     curves(s); // the same checks as the kernel, with the reason from the sketch
-    const std::string j="{\"o\":"+point(s.o)+",\"u\":"+point(s.u)+",\"v\":"+point(s.v)+",\"schets\":"+sketch_json(s)+
-                        ",\"diepte\":"+number(d)+",\"lossing\":"+number(draft)+"}";
+    const std::string j="{\"o\":"+point(s.o)+",\"u\":"+point(s.u)+",\"v\":"+point(s.v)+",\"sketch\":"+sketch_json(s)+
+                        ",\"depth\":"+number(d)+",\"draft\":"+number(draft)+"}";
     return Solid(capture("extrusion",[&]{ return freeform(wkern::rolling_ball::extrusion(read_json(j),true)); }));
 }
 Solid Solid::loft(const std::vector<Sketch>& sections) {
@@ -576,20 +600,20 @@ Solid sweep_intern(std::vector<P> profile,double radius,std::vector<P> path,bool
         for (auto* row:{&profile,&path}) for (auto& q:*row) q=cp(forward(np(q)));
     }
     std::string pr;
-    if (radius>0) pr="[[\"cirkel\","+point(profile[0])+","+number(radius)+"]]";
+    if (radius>0) pr="[[\"circle\","+point(profile[0])+","+number(radius)+"]]";
     else {
-        pr="[[\"veelhoek\",[";
+        pr="[[\"polygon\",[";
         for (std::size_t i=0;i<profile.size();++i) pr+=(i?",":"")+point(profile[i]);
         pr+="]]]";
     }
     std::string p="[";
     for (std::size_t i=0;i<path.size();++i) p+=(i?",":"")+point(path[i]);
     p+="]";
-    const std::string bank="[{\"naam\":\"lichaam\",\"ops\":[[\"basis\",[\"veeg\",{\"profiel\":"+pr+
-        ",\"pad\":[\"veelhoekpad\","+p+",\""+(round?"rond":"verstek")+"\"]}]]]}]";
+    const std::string bank="[{\"name\":\"solid\",\"ops\":[[\"base\",[\"sweep\",{\"profile\":"+pr+
+        ",\"path\":[\"polygon_path\","+p+",\""+(round?"round":"miter")+"\"]}]]]}]";
     Solid l(capture("sweep",[&]{
         wkern::SweepRecipe o;
-        wkern::find_recipe(bank,"lichaam",nullptr,&o);
+        wkern::find_recipe(bank,"solid",nullptr,&o);
         if (!o) throw Unsupported("sweep recipe unreadable");
         auto v=wkern::sweep::build(*o,true);
         const double x=wkern::feat::filleted(v.model.volume);
@@ -612,11 +636,11 @@ Solid Solid::sweep_circle(P m,double r,const std::vector<P>& path,bool round) {
     return sweep_intern({m},r,path,round);
 }
 
-Solid Solid::fuse(const Solid& b) const { return boolean(*this,b,"plus",'+',"union"); }
-Solid Solid::difference(const Solid& b) const { return boolean(*this,b,"min",'-',"difference"); }
-Solid Solid::section(const Solid& b) const { return boolean(*this,b,"snij",'*',"intersection"); }
+Solid Solid::fuse(const Solid& b) const { return boolean(*this,b,"add",'+',"union"); }
+Solid Solid::difference(const Solid& b) const { return boolean(*this,b,"subtract",'-',"difference"); }
+Solid Solid::intersection(const Solid& b) const { return boolean(*this,b,"intersect",'*',"intersection"); }
 
-Solid Solid::shifted(P d) const {
+Solid Solid::translated(P d) const {
     const auto& t=full(t_,"translate");
     if (!t.ops.empty()) {
         auto ops=t.ops;
@@ -652,15 +676,130 @@ Solid Solid::rotated(P p,P axis,double degrees) const {
     return remember(capture("rotate",[&]{ return freeform(apply_motion(shell_of(t),b)); }));
 }
 
-Solid Solid::chamfered(const std::vector<int>& r,double d) const { return edge_operation(*this,r,d,true); }
-Solid Solid::filleted(const std::vector<int>& r,double s) const { return edge_operation(*this,r,s,false); }
+Solid Solid::filleted(const std::vector<int>& r,double s) const {
+    require(s>0,"fillet: the size must be positive");
+    return edge_operation(*this,r,sized("fillet",s),"fillet",
+                          [&](const Hull& h,const Choices& k) { return wkern::rolling_ball::fillet_edges(h,k,s); });
+}
+Solid Solid::chamfered(const std::vector<int>& r,double d) const {
+    require(d>0,"chamfer: the size must be positive");
+    return edge_operation(*this,r,sized("chamfer",d),"chamfer",[&](const Hull& h,const Choices& k) {
+        // The chord of a rolling ball lies at the distance d on both faces while the faces are straight across the edge and make
+        // the same angle all along it; otherwise the contacts at the distance itself.
+        try { return wkern::rolling_ball::chamfer_edges(h,k,d); }
+        catch (const std::exception&) {
+            const auto& g=shell_of(*t_);
+            Choices own=k;
+            for (std::size_t i=0;i<own.size();++i) own[i].setback=wkern::rolling_ball::Setback{along(g,r[i]),d,d,0};
+            try { return wkern::rolling_ball::chamfer_edges(h,own); } catch (const std::exception&) {}
+            throw;
+        }
+    });
+}
+Solid Solid::chamfered(const std::vector<Chamfer>& chamfers) const {
+    require(!chamfers.empty(),"chamfer: no edges chosen");
+    const auto& g=shell_of(full(t_,"chamfer"));
+    std::vector<int> edges;
+    std::vector<wkern::rolling_ball::Setback> setbacks;
+    std::vector<int> references;
+    bool same=true,equal=true;
+    for (auto& c:chamfers) {
+        require(c.edge>=0 && std::size_t(c.edge)<g.edges.size(),"chamfer: unknown edge "+std::to_string(c.edge));
+        require(c.distance>0,"chamfer: the distance must be positive");
+        require(c.second>=0 && c.degrees>=0 && c.degrees<180 && !(c.second>0 && c.degrees>0),
+                "chamfer: a second distance or an angle between 0 and 180 degrees");
+        const double second=c.degrees>0?0:c.second>0?c.second:c.distance;
+        const auto at=faces_at(g,c.edge);
+        require(c.face<0?second==c.distance:c.face==at[0] || c.face==at[1],
+                c.face<0?"chamfer: different sides need a reference face":"chamfer: the reference face is not a face at the edge");
+        const auto& f=chamfers.front();
+        same=same && c.distance==f.distance && c.second==f.second && c.degrees==f.degrees;
+        equal=equal && second==c.distance;
+        edges.push_back(c.edge);
+        references.push_back(c.face);
+        wkern::rolling_ball::Setback s{along(g,c.edge),c.distance,second,c.degrees};
+        if (c.face==at[1] && c.face!=at[0]) std::swap(s.left,s.right);
+        setbacks.push_back(s);
+    }
+    if (same && equal) return chamfered(edges,chamfers.front().distance);
+    std::optional<ExactOp> recipe;
+    auto referenced=[&](int f) { return std::find(references.begin(),references.end(),f)!=references.end(); };
+    for (int r:edges) {
+        const auto at=faces_at(g,r);
+        same=same && referenced(at[0])!=referenced(at[1]);
+    }
+    if (same) { // the same sizes everywhere, and every edge has exactly one of the reference faces
+        recipe=sized("chamfer",chamfers.front().distance);
+        recipe->second=chamfers.front().second;
+        recipe->degrees=chamfers.front().degrees;
+        std::stable_sort(references.begin(),references.end());
+        references.erase(std::unique(references.begin(),references.end()),references.end());
+        for (int f:references) recipe->face_points.push_back(point_in_face(f));
+    }
+    return edge_operation(*this,edges,recipe,"chamfer",[&](const Hull& h,Choices k) {
+        for (std::size_t i=0;i<k.size();++i) k[i].setback=setbacks[i];
+        return wkern::rolling_ball::chamfer_edges(h,k);
+    });
+}
+
+Solid Solid::drafted(const std::vector<Draft>& drafts,P pull) const {
+    const auto& t=full(t_,"draft");
+    require(!drafts.empty(),"draft: no faces chosen");
+    require(length(pull)>0,"draft: zero pull direction");
+    const auto& g=shell_of(t);
+    const Draft& first=drafts.front();
+    // The exact kernel knows one angle and one neutral plane perpendicular to the pull, for walls between planes.
+    bool recipe=!t.ops.empty();
+    for (auto& d:drafts) {
+        require(d.face>=0 && std::size_t(d.face)<g.fields.size(),"draft: unknown face "+std::to_string(d.face));
+        require(length(d.normal)>0,"draft: zero normal of the neutral plane");
+        recipe=recipe && d.degrees==first.degrees && length(cross(d.normal,pull))==0 && dot(d.point-first.point,pull)==0;
+    }
+    std::string reason;
+    if (recipe) {
+        for (std::size_t e=0;e<g.edges.size() && recipe;++e) {
+            const auto at=faces_at(g,int(e));
+            for (auto& d:drafts) if (at[0]==d.face || at[1]==d.face)
+                recipe=recipe && face_kind(at[0])==FaceKind::plane && face_kind(at[1])==FaceKind::plane;
+        }
+    }
+    if (recipe) {
+        ExactOp o;
+        o.kind="draft";
+        o.pull=pull; o.neutral=first.point; o.degrees=first.degrees;
+        for (auto& d:drafts) o.face_points.push_back(point_in_face(d.face));
+        auto ops=t.ops;
+        ops.push_back(o);
+        try { return Solid(exact(std::move(ops))); }
+        catch (const std::exception& e) { reason=e.what(); }
+    }
+    try {
+        const Hull hull=via_step([&]{ return wkern::step_text(g); },false);
+        require(hull.faces.size()==g.fields.size(),"the faces of the general B-rep are numbered otherwise");
+        std::vector<wkern::noffset::FaceDraft> faces;
+        for (auto& d:drafts) faces.push_back({d.face,d.degrees,np(d.point),np(d.normal)});
+        std::string first_reason;
+        for (auto join:{wkern::noffset::Join::straight,wkern::noffset::Join::all,wkern::noffset::Join::none}) {
+            try {
+                auto s=wkern::rolling_ball::solid(wkern::noffset::draft_faces(hull,faces,np(pull),join));
+                nurbs::check_loops(s);
+                Solid out(freeform(std::move(s)));
+                require(out.mass().volume>0,"empty result"); // measured here: a boundary that does not close is refused, not returned
+                return out;
+            } catch (const std::exception& e) { if (first_reason.empty()) first_reason=e.what(); }
+        }
+        throw Error(first_reason);
+    } catch (const std::exception& e) {
+        throw Error(std::string("draft: ")+e.what()+(reason.empty()?"":" (exact kernel: "+reason+")"));
+    }
+}
 
 Solid Solid::shell(const std::vector<int>& open,double thickness) const {
     const auto& t=full(t_,"shell");
     require(thickness>0,"shell: the thickness must be positive");
     require(!t.ops.empty(),"shell: only on solids of primitives (general shell on NURBS not in the kernel yet)");
     ExactOp o;
-    o.kind="schil";
+    o.kind="shell";
     o.size=thickness;
     for (int v:open) o.face_points.push_back(point_in_face(v));
     auto ops=t.ops;
@@ -680,8 +819,8 @@ Solid Solid::offset(double d) const {
 }
 
 bool Solid::empty() const { return !t_; }
-int Solid::num_faces() const { return int(shell_of(full(t_,"faces")).fields.size()); }
-int Solid::num_edges() const { return int(shell_of(full(t_,"edges")).edges.size()); }
+int Solid::face_count() const { return int(shell_of(full(t_,"faces")).fields.size()); }
+int Solid::edge_count() const { return int(shell_of(full(t_,"edges")).edges.size()); }
 FaceKind Solid::face_kind(int f) const {
     const auto& g=shell_of(full(t_,"face kind"));
     require(f>=0 && std::size_t(f)<g.fields.size(),"face kind: unknown face");
@@ -743,10 +882,15 @@ P Solid::point_in_face(int f) const {
     for (auto& v:w.faces) if (v.id==f) return v.inner;
     throw Error("point_in_face: unknown face "+std::to_string(f));
 }
-P Solid::middle_of_edge(int r) const {
-    const auto& g=shell_of(full(t_,"middle_of_edge"));
-    require(r>=0 && std::size_t(r)<g.edges.size(),"middle_of_edge: unknown edge");
+P Solid::edge_midpoint(int r) const {
+    const auto& g=shell_of(full(t_,"edge_midpoint"));
+    require(r>=0 && std::size_t(r)<g.edges.size(),"edge_midpoint: unknown edge");
     return cp(g.edges[r].curve(.5));
+}
+std::array<int,2> Solid::faces_at_edge(int r) const {
+    const auto& g=shell_of(full(t_,"faces_at_edge"));
+    require(r>=0 && std::size_t(r)<g.edges.size(),"faces_at_edge: unknown edge");
+    return faces_at(g,r);
 }
 
 Mass Solid::mass() const {
@@ -759,16 +903,16 @@ Mass Solid::mass() const {
         if (t.brep) {
             const auto x=wkern::measure(*t.brep);
             m.volume=x.volume.value(); m.volume_error=x.volume.error;
-            m.total_area=x.total_area.value(); m.area_error=x.total_area.error;
+            m.area=x.total_area.value(); m.area_error=x.total_area.error;
             m.centroid={x.centroid[0],x.centroid[1],x.centroid[2]};
             m.inertia=x.inertia;
             return 0;
         }
         if (t.model) {
             m.volume=wkern::feat::filleted(t.model->volume);
-            m.total_area=wkern::feat::filleted(t.model->area);
+            m.area=wkern::feat::filleted(t.model->area);
             m.volume_error=std::nextafter(m.volume,INFINITY)-m.volume;
-            m.area_error=std::nextafter(m.total_area,INFINITY)-m.total_area;
+            m.area_error=std::nextafter(m.area,INFINITY)-m.area;
             m.exact=false;
             mesh_mass(wkern::feat::Skin(*t.model).mesh(true),1e-3,m); // the mesh is in µm, like every mesh of the kernel
             return 0;
@@ -776,7 +920,7 @@ Mass Solid::mass() const {
         const auto& g=*t.shell;
         if (t.open) { parity::open_size(g,m); return 0; } // open faces: no volume
         const auto b=g.measure_and_triangulate(false);
-        m.volume=b.m.v; m.total_area=b.m.a; m.volume_error=b.m.dv; m.area_error=b.m.da;
+        m.volume=b.m.v; m.area=b.m.a; m.volume_error=b.m.dv; m.area_error=b.m.da;
         // The error bound of the quadrature plus that of approximated edges and faces (deviation in mm): an
         // edge at most a beside the true one moves the volume by at most a x the area, and the area by at most
         // a x the length of the edges (taken with a polygon of 16 pieces, generously).
@@ -786,7 +930,7 @@ Mass Solid::mass() const {
                 NP previous=e.curve(0);
                 for (int i=1;i<=16;++i) { const NP q=e.curve(i/16.); length+=wkern::free11::norm(q-previous); previous=q; }
             }
-            m.volume_error+=g.deviation*m.total_area;
+            m.volume_error+=g.deviation*m.area;
             m.area_error+=g.deviation*2*length;
         }
         m.exact=false;
@@ -836,7 +980,7 @@ std::string Solid::recipe() const {
 }
 std::string Solid::route() const {
     if (!t_) return "empty";
-    return t_->ops.empty()?(t_->model?"veeg":"nurbs"):"exact";
+    return t_->ops.empty()?(t_->model?"sweep":"nurbs"):"exact";
 }
 
 } // namespace concrete

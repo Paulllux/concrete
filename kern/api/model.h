@@ -4,21 +4,21 @@
 //   using namespace concrete;
 //   Model m = Model::read(text);                  // a recipe (the kernel's recipe format) with names
 //   Solid s = m.solid();                          // computes what is needed
-//   m.set_variable("H", 2000);                    // or m.set_parameter("put", "hoogte", 2000)
-//   m.push("put/boven", 200);                     // face along its normal: becomes H += 200
-//   m.remove("gat1/wand");                        // the opening gone (operation gat1 out of the tree)
-//   int id = m.face("put/boven");                 // face id in m.solid()
+//   m.set_variable("H", 2000);                    // or m.set_parameter("manhole", "height", 2000)
+//   m.push("manhole/top", 200);                     // face along its normal: becomes H += 200
+//   m.remove("hole1/wall");                        // the opening gone (operation hole1 out of the tree)
+//   int id = m.face("manhole/top");                 // face id in m.solid()
 //
 // The model IS the recipe: an ordered list of operations in the kernel's recipe format
 // (proeven/kern/varianten/BEWERKINGEN.md), with public parameters and expressions ("=H-150",
 // src/core/recipe_json.h). In addition every operation has a name, and operations that choose edges or faces
-// refer by stable names ("put/boven|put/voor") instead of coordinates. At every computation those names are
+// refer by stable names ("manhole/front|manhole/top") instead of coordinates. At every computation those names are
 // resolved on the solid of the previous step; the resolved recipe is an ordinary recipe that the runner builds
 // too (recipe()).
 //
-// Stable names: a face is named after the operation and the element that made it ("put/boven", "gat1/wand",
-// "prisma1/zijde3"); a face of an edge or shell operation after the edge or face it arose from
-// ("schuin[put/boven|put/voor]"); an edge after its two faces ("A|B"). A split face gets "#1", "#2" ..., a
+// Stable names: a face is named after the operation and the element that made it ("manhole/top", "hole1/wall",
+// "prism1/side3"); a face of an edge or shell operation after the edge or face it arose from
+// ("bevel[manhole/front|manhole/top]"); an edge after its two faces ("A|B"). A split face gets "#1", "#2" ..., a
 // repeated edge "~1", "~2" .... References without a suffix take all parts.
 #include "concrete.h"
 
@@ -30,19 +30,19 @@
 namespace concrete {
 
 struct ModelParameter {
-    std::string name;   // "hoogte", "straal", "basis", "afstand", ...
-    std::string kind;  // "getal", "punt", "tekst", "lijst", "keuze"
+    std::string name;   // "height", "radius", "base", "distance", ...
+    std::string kind;  // "number", "point", "text", "list", "choice"
     double number=0;     // filled-in value (number)
     P point;             // filled-in value (point)
     std::string text;  // as stored: number, expression ("=H/2"), axis ("x"), JSON
 };
 
 struct ModelOperation {
-    std::string name;   // "gat1"
-    std::string kind;  // basis, min, plus, snij, afschuin, afrond, lossing, schil, verdik, offset,
-                        // verwijder, verplaats, verschuif
-    std::string shape;   // box, cyl, kegel, bol, torus, omw, prism_x/y/z ("" for another operation)
-    bool active=true;   // false: ["als", condition, ...] with condition 0
+    std::string name;   // "hole1"
+    std::string kind;  // base, subtract, add, intersect, chamfer, fillet, draft, shell, thicken, offset,
+                        // delete_faces, move_faces, offset_faces
+    std::string shape;   // box, cyl, cone, sphere, torus, revolved, prism_x/y/z ("" for another operation)
+    bool active=true;   // false: ["if", condition, ...] with condition 0
     std::vector<ModelParameter> parameters;
     std::vector<std::string> references;
 };
@@ -51,16 +51,16 @@ struct ModelOperation {
 struct Provenance {
     std::string face;        // stable name
     std::string operation;   // name of the operation that made it ("" unknown)
-    std::string element;     // "boven", "wand", "zijde3", "[put/boven|put/voor]", ...
-    std::string kind;       // "vorm", "rand", "hoek", "afgeleid", "verplaatst", "onbekend"
-    std::string grip;       // parameter that push changes: "H", "gat1.straal", ... ("" = direct operation)
+    std::string element;     // "top", "wall", "side3", "[manhole/top|manhole/front]", ...
+    std::string kind;       // "shape", "edge", "corner", "derived", "displaced", "unknown"
+    std::string grip;       // parameter that push changes: "H", "hole1.radius", ... ("" = direct operation)
     double value=0;         // current value of that parameter
 };
 
 class Model {
 public:
     Model();
-    // A case {"naam", "parameters", "ops", "boom"}, a bank (first case) or a bare list of operations.
+    // A case {"name", "parameters", "ops", "tree"}, a bank (first case) or a bare list of operations.
     static Model read(const std::string& json);
     // The same model with its own, empty cache (an ordinary copy shares the cache): for models that compute in
     // different threads at once (project.h).
@@ -74,7 +74,7 @@ public:
     void set_variable(const std::string& name,double value);
 
     // The tree. Add an operation (JSON in the recipe format). For an edge or face choice the choice may be
-    // empty ({"soort": "randen", "lijst": []}): the references determine it. Returns the (unique) name.
+    // empty ({"kind": "edges", "list": []}): the references determine it. Returns the (unique) name.
     std::string add(const std::string& operation,const std::string& name={},
                          const std::vector<std::string>& references={});
     void remove_operation(const std::string& name);
@@ -82,7 +82,7 @@ public:
     int index(const std::string& name) const; // -1 when unknown
     ModelOperation operation(int i) const;
     ModelOperation operation(const std::string& name) const;
-    // Parameter by name ("hoogte", "basis", "basis.z", "maten.2", "profiel.3", ...). A parameter that only
+    // Parameter by name ("height", "base", "base.z", "sizes.2", "profile.3", ...). A parameter that only
     // refers to a variable ("=H") changes the variable. Operation "" = variable.
     void set_parameter(const std::string& operation,const std::string& parameter,double value);
     void set_parameter(const std::string& operation,const std::string& parameter,P value);
@@ -126,10 +126,10 @@ public:
         std::string name;
         FaceKind kind=FaceKind::plane;
         P middle,normal,point; // centroid (exact in the normal direction on a planar face), normal at point
-        double total_area=0;
+        double area=0;
     };
     struct EdgeInfo {
-        std::string name,kind; // "lijn", "cirkel" of "kromme"
+        std::string name,kind; // "line", "circle" of "curve"
         P begin,end,middle;    // middle: centroid of the edge
         double length=0,radius=0;
     };

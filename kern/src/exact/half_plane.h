@@ -70,7 +70,7 @@ Region sphere_disk(const Ex& c, const Ex& R);
 Region circle_region(const Pt& c, const Ex& R);          // torus: disk off the axis (clipped at r >= 0)
 Region polygon(std::vector<Pt> points);               // profile of revolution, both orientations
 Region glue(const Ex& t0, const Ex& t1, const Ex& width);
-// Boolean combination: feat 0 = basis, 1 = plus, 2 = min, 3 = snij; clipped at r >= 0.
+// Boolean combination: feat 0 = base, 1 = add, 2 = subtract, 3 = intersect; clipped at r >= 0.
 Region csg(const std::vector<Region>& shapes, const std::vector<int>& feat);
 // Rounds the corners in (r, t) (circular edges of the solid) with radius rho: the arc touches both adjacent
 // pieces, its center is the intersection of their surfaces shifted by rho.

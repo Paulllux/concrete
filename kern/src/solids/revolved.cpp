@@ -28,7 +28,7 @@ namespace ah = algebra::volume;
 using Z = algebra::BigInt;
 using Q = algebra::Fraction;
 
-[[noreturn]] void refuse(const std::string& reason) { throw Unsupported("omwenteling: "+reason); }
+[[noreturn]] void refuse(const std::string& reason) { throw Unsupported("revolution: "+reason); }
 struct NotApplicable {};
 struct Undecided {};
 
@@ -245,9 +245,9 @@ QP min(const QP& a, const QP& b) { return {a.r-b.r,a.t-b.t}; }
 struct Prim {
     // torus: c = height, R = major radius, r1 = tube radius
     enum OpKind { cyl, cone, sphere, glue, torus, rev, sweep } kind;
-    std::vector<std::pair<Q,Q>> profile;                       // omw: polygon (r, z)
+    std::vector<std::pair<Q,Q>> profile;                       // revolved: polygon (r, z)
     struct Loop { bool circle = false; std::vector<std::pair<Q,Q>> pt; Q R; };
-    std::vector<Loop> loops;                                   // veeg: outer loop, then holes (r, z)
+    std::vector<Loop> loops;                                   // sweep: outer loop, then holes (r, z)
     Q t0, t1, r1, r2, c, R;
     bool inner(const Q& rr, const Q& t) const {
         switch (kind) {
@@ -1016,7 +1016,7 @@ std::shared_ptr<const Command> find(std::string_view bank, std::string_view name
         Reader lz{bank};
         Json b = lz.value();
         for (const auto& g : b.a) {
-            const auto* n = g.field("naam");
+            const auto* n = g.field("name");
             if (!n || n->s != name) continue;
             if (const auto* o = g.field("ops")) return std::make_shared<Command>(Command{*o});
         }
@@ -1100,31 +1100,31 @@ void face_operation(Solid& L, const std::vector<const Json*>& ops, const vx::Reg
         auto options = [&](std::size_t i) -> const Json* { return op.a.size() > i && op.a[i].kind == Json::object ? &op.a[i] : nullptr; };
         const double tol = 1e-7*std::max(1.,largest(M));
         if (name == "offset") {
-            if (text(options(2),"verbinding","boog") != "boog") throw NotApplicable{};
+            if (text(options(2),"join","arc") != "arc") throw NotApplicable{};
             const Q d = number(op.a.at(1));
             if (!d.sign()) refuse("offset nul");
             out = d.sign() > 0 ? vx::grow(M,vx::Ex(d)) : vx::shrink(M,vx::Ex(-d));
-        } else if (name == "verwijder" || name == "verplaats") {
-            // ["verwijder", choice] and ["verplaats", choice, [0, 0, dz]]
+        } else if (name == "delete_faces" || name == "move_faces") {
+            // ["delete_faces", choice] and ["move_faces", choice, [0, 0, dz]]
             const auto& sel = op.a.at(1);
-            const auto* kind = sel.field("soort");
-            const auto* points = sel.field("punten");
-            if (!kind || kind->s != "vlakken" || !points || points->a.empty()) throw NotApplicable{};
+            const auto* kind = sel.field("kind");
+            const auto* points = sel.field("points");
+            if (!kind || kind->s != "faces" || !points || points->a.empty()) throw NotApplicable{};
             std::vector<std::pair<double,double>> pt;
             for (const auto& x : points->a) pt.push_back({dmath::hypot(dbl(x.a.at(0)),dbl(x.a.at(1))),dbl(x.a.at(2))});
             const auto k = vx::choose(M,pt,tol);
-            if (name == "verwijder") out = vx::remove(M,k);
+            if (name == "delete_faces") out = vx::remove(M,k);
             else {
                 const auto& d = op.a.at(2);
                 if (d.a.size() != 3 || number(d.a[0]).sign() || number(d.a[1]).sign()) throw NotApplicable{};
                 out = vx::displace(M,k,vx::Ex(number(d.a[2])));
             }
-        } else if (name == "lossing") {
-            // ["lossing", choice, pull direction, point of the neutral plane, angle in degrees, {scheiding}]
+        } else if (name == "draft") {
+            // ["draft", choice, pull direction, point of the neutral plane, angle in degrees, {parting}]
             const auto& sel = op.a.at(1);
-            const auto* kind = sel.field("soort");
-            const auto* points = sel.field("punten");
-            if (!kind || kind->s != "vlakken" || !points || op.a.size() < 5) throw NotApplicable{};
+            const auto* kind = sel.field("kind");
+            const auto* points = sel.field("points");
+            if (!kind || kind->s != "faces" || !points || op.a.size() < 5) throw NotApplicable{};
             const auto& tr = op.a.at(2);
             const auto& nv = op.a.at(3);
             if (tr.a.size() != 3 || nv.a.size() != 3) throw NotApplicable{};
@@ -1136,30 +1136,30 @@ void face_operation(Solid& L, const std::vector<const Json*>& ops, const vx::Reg
             const Q k3 = angle/Q(3);
             if (compare(k3.n,Z(1))) throw NotApplicable{};   // only multiples of 3°
             const Json* o = options(5);
-            const bool separation = o && o->field("scheiding") && o->field("scheiding")->s == "true";
+            const bool separation = o && o->field("parting") && o->field("parting")->s == "true";
             std::vector<std::pair<double,double>> pt;
             for (const auto& x : points->a) pt.push_back({dmath::hypot(dbl(x.a.at(0)),dbl(x.a.at(1))),dbl(x.a.at(2))});
             const auto k = vx::choose(M,pt,tol);
             out = vx::draft(M,k,tz.sign(),vx::Ex(number(nv.a[2])),vx::tan_three_degrees(std::stoll(k3.t.text())),separation);
         } else {
             const auto& sel = op.a.at(1);
-            const auto* kind = sel.field("soort");
-            const auto* points = sel.field("punten");
-            if (!kind || kind->s != "vlakken" || !points) throw NotApplicable{};
+            const auto* kind = sel.field("kind");
+            const auto* points = sel.field("points");
+            if (!kind || kind->s != "faces" || !points) throw NotApplicable{};
             std::vector<std::pair<double,double>> pt;
             for (const auto& x : points->a) pt.push_back({dmath::hypot(dbl(x.a.at(0)),dbl(x.a.at(1))),dbl(x.a.at(2))});
             const Q t = number(op.a.at(2));
             if (t.sign() <= 0) refuse("thickness not positive");
             const auto k = vx::choose(M,pt,tol);
             const Json* o = options(3);
-            if (text(o,"verbinding","boog") != "boog") throw NotApplicable{};
-            if (name == "schil") {
-                const auto z = text(o,"zijde","binnen");
-                if (z != "binnen" && z != "buiten") throw NotApplicable{};
-                out = vx::shell(M,k,vx::Ex(t),z == "buiten");
+            if (text(o,"join","arc") != "arc") throw NotApplicable{};
+            if (name == "shell") {
+                const auto z = text(o,"side","inside");
+                if (z != "inside" && z != "outside") throw NotApplicable{};
+                out = vx::shell(M,k,vx::Ex(t),z == "outside");
             } else {
-                const auto z = text(o,"zijde","buiten");
-                const int side = z == "buiten" ? -1 : z == "binnen" ? 1 : z == "beide" ? 0 : 2;
+                const auto z = text(o,"side","outside");
+                const int side = z == "outside" ? -1 : z == "inside" ? 1 : z == "both" ? 0 : 2;
                 if (side == 2) throw NotApplicable{};
                 out = vx::thicken(M,k,vx::Ex(t),side);
             }
@@ -1190,13 +1190,13 @@ std::shared_ptr<const Solid> build(const Command& command) {
         auto L = std::make_shared<Solid>();
         Q rmax(0);
         bool edges = false, torus = false, pivot = false;   // spil: spindle torus (R < r)
-        bool own = false;                                // a shape that only this route knows (veeg)
+        bool own = false;                                // a shape that only this route knows (sweep)
         std::vector<const Json*> face_ops;
         std::vector<std::pair<int,const Json*>> boxes;
         for (const auto& op : ops.a) {
             if (op.kind != Json::list || op.a.empty() || op.a[0].kind != Json::text) return nullptr;
             const auto& name = op.a[0].s;
-            int b = name == "basis" ? 0 : name == "plus" ? 1 : name == "min" ? 2 : name == "snij" ? 3 : -1;
+            int b = name == "base" ? 0 : name == "add" ? 1 : name == "subtract" ? 2 : name == "intersect" ? 3 : -1;
             if (b >= 0) {
                 if (edges || !face_ops.empty()) return nullptr;   // shape after an operation: another route
                 const auto& p = op.a.at(1);
@@ -1212,12 +1212,12 @@ std::shared_ptr<const Solid> build(const Command& command) {
                     if (p.a.size() != 5 || p.a[4].s != "z") return nullptr;
                     x.kind = Prim::cyl; x.t0 = opas(p.a[1]); x.r1 = number(p.a[2]); x.t1 = x.t0+number(p.a[3]);
                     rmax = compare(x.r1,rmax) > 0 ? x.r1 : rmax;
-                } else if (kind == "kegel") {
+                } else if (kind == "cone") {
                     if (p.a.size() != 6 || p.a[5].s != "z") return nullptr;
                     x.kind = Prim::cone; x.t0 = opas(p.a[1]); x.r1 = number(p.a[2]); x.r2 = number(p.a[3]);
                     x.t1 = x.t0+number(p.a[4]);
                     for (auto& r : {x.r1,x.r2}) if (compare(r,rmax) > 0) rmax = r;
-                } else if (kind == "bol") {
+                } else if (kind == "sphere") {
                     if (p.a.size() != 3) return nullptr;
                     x.kind = Prim::sphere; x.c = opas(p.a[1]); x.R = number(p.a[2]);
                     rmax = compare(x.R,rmax) > 0 ? x.R : rmax;
@@ -1230,16 +1230,16 @@ std::shared_ptr<const Solid> build(const Command& command) {
                     if (compare(x.R+x.r1,rmax) > 0) rmax = x.R+x.r1;
                     torus = true;
                     if (compare(x.R,x.r1) < 0) pivot = true;   // spindle torus (R < r)
-                } else if (kind == "veeg") {
-                    // ["veeg", {"profiel": [loop, ...], "pad": ["boog", [0,0,c], [0,0,±1], degrees]}] loop:
-                    // ["cirkel", [x,y,z], radius] or ["veelhoek", [[x,y,z], ...]]; the first is the outer loop.
+                } else if (kind == "sweep") {
+                    // ["sweep", {"profile": [loop, ...], "path": ["arc", [0,0,c], [0,0,±1], degrees]}] loop:
+                    // ["circle", [x,y,z], radius] or ["polygon", [[x,y,z], ...]]; the first is the outer loop.
                     // The profile lies in a half-plane through the z axis; the path is an arc about that axis:
                     // a partial revolution of the profile.
                     if (b != 0 || p.a.size() != 2 || p.a[1].kind != Json::object) return nullptr;
-                    const Json* pr = p.a[1].field("profiel");
-                    const Json* pd = p.a[1].field("pad");
+                    const Json* pr = p.a[1].field("profile");
+                    const Json* pd = p.a[1].field("path");
                     if (!pr || !pd || pr->kind != Json::list || pr->a.empty()) return nullptr;
-                    if (pd->a.size() != 4 || pd->a[0].s != "boog") return nullptr;
+                    if (pd->a.size() != 4 || pd->a[0].s != "arc") return nullptr;
                     for (int i = 0; i < 2; ++i) if (number(pd->a[1].a.at(i)).sign() || number(pd->a[2].a.at(i)).sign()) return nullptr;
                     const Q zc = number(pd->a[1].a.at(2)), az = number(pd->a[2].a.at(2));
                     if (zc.sign() || (compare(az,Q(1)) && compare(az,Q(-1)))) return nullptr;
@@ -1274,14 +1274,14 @@ std::shared_ptr<const Solid> build(const Command& command) {
                     for (const auto& l : pr->a) {
                         if (l.kind != Json::list || l.a.size() < 2) return nullptr;
                         Prim::Loop loop;
-                        if (l.a[0].s == "cirkel") {
+                        if (l.a[0].s == "circle") {
                             if (l.a.size() != 3) return nullptr;
                             loop.circle = true;
                             loop.pt.push_back(rz(l.a[1]));
                             loop.R = number(l.a[2]);
                             if (loop.R.sign() <= 0 || (!full && compare(loop.R,loop.pt[0].first) >= 0)) return nullptr;
                             if (compare(loop.pt[0].first + loop.R,rmax) > 0) rmax = loop.pt[0].first + loop.R;
-                        } else if (l.a[0].s == "veelhoek") {
+                        } else if (l.a[0].s == "polygon") {
                             for (const auto& q : l.a[1].a) loop.pt.push_back(rz(q));
                             if (loop.pt.size() < 3) return nullptr;
                         } else return nullptr;
@@ -1292,7 +1292,7 @@ std::shared_ptr<const Solid> build(const Command& command) {
                     L->sense = az.sign();
                     torus = true;   // exact shape route
                     own = true;
-                } else if (kind == "omw") {
+                } else if (kind == "revolved") {
                     // profile of revolution (r, z) about the z axis through the origin
                     if (p.a.size() != 3 || p.a[1].kind != Json::list) return nullptr;
                     const auto& h = p.a[2];
@@ -1318,19 +1318,19 @@ std::shared_ptr<const Solid> build(const Command& command) {
                 feat.push_back(b);
                 continue;
             }
-            if (name == "offset" || name == "schil" || name == "verdik" || name == "lossing" || name == "verwijder" || name == "verplaats") {
+            if (name == "offset" || name == "shell" || name == "thicken" || name == "draft" || name == "delete_faces" || name == "move_faces") {
                 face_ops.push_back(&op);
                 continue;
             }
             if (!face_ops.empty()) return nullptr;
-            if (name != "afschuin" && name != "afrond") return nullptr;
+            if (name != "chamfer" && name != "fillet") return nullptr;
             edges = true;
             const auto& sel = op.a.at(1);
-            const auto* kind = sel.field("soort");
-            const auto* list = sel.field("lijst");
-            if (!kind || kind->s != "randen" || !list) return nullptr;
+            const auto* kind = sel.field("kind");
+            const auto* list = sel.field("list");
+            if (!kind || kind->s != "edges" || !list) return nullptr;
             Operation2 w;
-            w.fillet = name == "afrond";
+            w.fillet = name == "fillet";
             for (const auto& r : list->a) {
                 if (r.a.size() != 2) return nullptr;
                 double x0 = dbl(r.a[0].a.at(0)), y0 = dbl(r.a[0].a.at(1)), z0 = dbl(r.a[0].a.at(2));
@@ -1344,15 +1344,15 @@ std::shared_ptr<const Solid> build(const Command& command) {
             const auto& par = op.a.at(2);
             if (par.kind == Json::number) { w.d1 = w.d2 = number(par); }
             else if (par.kind == Json::object && !w.fillet) {
-                auto face = par.field("vlak");
+                auto face = par.field("face");
                 if (face) {
                     double px = dbl(face->a.at(0)), py = dbl(face->a.at(1)), pz = dbl(face->a.at(2));
                     w.face = std::pair<double,double>{dmath::hypot(px,py),pz};
                 }
-                if (auto a = par.field("afstanden")) { w.d1 = number(a->a.at(0)); w.d2 = number(a->a.at(1)); }
-                else if (auto e = par.field("afstand")) {
+                if (auto a = par.field("distances")) { w.d1 = number(a->a.at(0)); w.d2 = number(a->a.at(1)); }
+                else if (auto e = par.field("distance")) {
                     w.d1 = w.d2 = number(*e);
-                    auto h = par.field("hoek");
+                    auto h = par.field("angle");
                     if (!h || !face) return nullptr;
                     w.angle = number(*h);
                     if (compare(*w.angle,Q(0)) <= 0 || compare(*w.angle,Q(180)) >= 0) refuse("angle outside (0, 180)");
@@ -1985,13 +1985,13 @@ void write_step(const Solid& l, const std::string& path) {
 // =========================================================================== quadrics Solids of revolution
 // about the z axis whose r² is, piecewise per height, a quadratic function of z: cylinder, cone, sphere,
 // ellipsoid of revolution, paraboloid and hyperboloids, united or intersected. At height z the section is the
-// disk r² <= F(z), F = max (plus) or min (snij) of the parts. Volume, centroid and inertia are polynomial
+// disk r² <= F(z), F = max (add) or subtract (intersect) of the parts. Volume, centroid and inertia are polynomial
 // integrals; the lateral is 2π∫√(F + F'²/4) dz in closed form. A closed ellipsoid of revolution may then grow
 // or be hollowed (Steiner's formula).
 struct Quadric {
     struct Part { Q a, b, c, z0, z1; };                     // r² <= a z² + b z + c on [z0, z1]
     std::vector<Part> parts;
-    std::vector<int> feat;                                   // 0 basis, 1 plus, 3 snij
+    std::vector<int> feat;                                   // 0 base, 1 add, 3 intersect
     std::vector<Conic> pieces;
     int steiner = 0;                                        // +1 grow, -1 hollow (closed wall)
     double t = 0;
@@ -2040,9 +2040,9 @@ std::shared_ptr<const Quadric> quadric(const Command& command) {
     for (const auto& op : ops.a) {
         if (op.kind != Json::list || op.a.empty()) return nullptr;
         const auto& name = op.a[0].s;
-        if (name == "offset" || name == "schil") { if (after) return nullptr; after = &op; continue; }
+        if (name == "offset" || name == "shell") { if (after) return nullptr; after = &op; continue; }
         if (after) return nullptr;
-        const int b = name == "basis" ? 0 : name == "plus" ? 1 : name == "snij" ? 3 : -1;
+        const int b = name == "base" ? 0 : name == "add" ? 1 : name == "intersect" ? 3 : -1;
         if (b < 0) return nullptr;
         if ((b == 0) != k->parts.empty()) return nullptr;
         const auto& p = op.a.at(1);
@@ -2054,16 +2054,16 @@ std::shared_ptr<const Quadric> quadric(const Command& command) {
         };
         Quadric::Part d;
         try {
-            if (kind == "kwadriek") {
-                // ["kwadriek", [k, a, b, c], z0, z1]: k (x² + y²) + a z² + b z + c <= 0 (k > 0), z0 <= z <= z1
+            if (kind == "quadric") {
+                // ["quadric", [k, a, b, c], z0, z1]: k (x² + y²) + a z² + b z + c <= 0 (k > 0), z0 <= z <= z1
                 const auto& k4 = p.a.at(1);
                 if (k4.a.size() != 4) return nullptr;
                 const Q kr = number(k4.a[0]);
                 if (kr.sign() <= 0) return nullptr;
                 d = {Q(0) - number(k4.a[1])/kr,Q(0) - number(k4.a[2])/kr,Q(0) - number(k4.a[3])/kr,number(p.a.at(2)),number(p.a.at(3))};
                 own = true;
-            } else if (kind == "regelvlak") {
-                // ["regelvlak", radius, z0, z1, degrees]: the lines from (r, θ, z0) to (r, θ + degrees, z1)
+            } else if (kind == "ruled_surface") {
+                // ["ruled_surface", radius, z0, z1, degrees]: the lines from (r, θ, z0) to (r, θ + degrees, z1)
                 const Q r = number(p.a.at(1)), z0 = number(p.a.at(2)), z1 = number(p.a.at(3)), g = number(p.a.at(4));
                 Q cs;
                 if (!g.sign()) cs = Q(1);
@@ -2084,12 +2084,12 @@ std::shared_ptr<const Quadric> quadric(const Command& command) {
                 if (p.a.size() != 5 || p.a[4].s != "z") return nullptr;
                 const Q z0 = opas(p.a[1]), r = number(p.a[2]), h = number(p.a[3]);
                 d = {Q(0),Q(0),r*r,z0,z0 + h};
-            } else if (kind == "kegel") {
+            } else if (kind == "cone") {
                 if (p.a.size() != 6 || p.a[5].s != "z") return nullptr;
                 const Q z0 = opas(p.a[1]), r0 = number(p.a[2]), r1 = number(p.a[3]), h = number(p.a[4]);
                 const Q al = (r1 - r0)/h, be = r0 - al*z0;
                 d = {al*al,Q(2)*al*be,be*be,z0,z0 + h};
-            } else if (kind == "bol") {
+            } else if (kind == "sphere") {
                 if (p.a.size() != 3) return nullptr;
                 const Q zc = opas(p.a[1]), R = number(p.a[2]);
                 d = {Q(-1),Q(2)*zc,R*R - zc*zc,zc - R,zc + R};
@@ -2161,15 +2161,15 @@ std::shared_ptr<const Quadric> quadric(const Command& command) {
         if (o.a[0].s == "offset") {
             const Q t = number(o.a.at(1));
             if (t.sign() <= 0) refuse("shrinking an ellipsoid not yet");
-            if (o.a.size() > 2 && o.a[2].kind == Json::object && o.a[2].field("verbinding") && o.a[2].field("verbinding")->s != "boog")
+            if (o.a.size() > 2 && o.a[2].kind == Json::object && o.a[2].field("join") && o.a[2].field("join")->s != "arc")
                 refuse("offset without arc connection");
             k->steiner = 1; k->t = t.value();
         } else {
-            const auto* pt = o.a.at(1).field("punten");
+            const auto* pt = o.a.at(1).field("points");
             if (!pt || !pt->a.empty()) refuse("hollow with an opening not yet");
             const Q t = number(o.a.at(2));
             if (t.sign() <= 0) refuse("wall thickness not positive");
-            if (o.a.size() > 3 && o.a[3].kind == Json::object && o.a[3].field("zijde") && o.a[3].field("zijde")->s != "binnen")
+            if (o.a.size() > 3 && o.a[3].kind == Json::object && o.a[3].field("side") && o.a[3].field("side")->s != "inside")
                 refuse("hollow outward not yet");
             // the inner wall is smooth as long as t is smaller than the smallest radius of curvature min(C²/A,
             // A²/C)
@@ -2420,12 +2420,12 @@ std::shared_ptr<const CurvedPrism> curved_prism(const Command& command) {
     const Json& ops = command.ops;
     if (ops.kind != Json::list || ops.a.size() != 1) return nullptr;
     const auto& op = ops.a[0];
-    if (op.kind != Json::list || op.a.size() != 2 || op.a[0].s != "kromprisma") return nullptr;
+    if (op.kind != Json::list || op.a.size() != 2 || op.a[0].s != "curve_prism") return nullptr;
     const Json& o = op.a[1];
     auto k = std::make_shared<CurvedPrism>();
     auto d = [&](const Json& j) { return number(j).value(); };
-    if (const auto* axis = o.field("as")) k->axis = axis->s == "x" ? 0 : axis->s == "y" ? 1 : 2;
-    const auto* layers = o.field("lagen");
+    if (const auto* axis = o.field("axis")) k->axis = axis->s == "x" ? 0 : axis->s == "y" ? 1 : 2;
+    const auto* layers = o.field("layers");
     if (!layers || layers->a.empty()) refuse("curved prism without layers");
     for (const auto& lj : layers->a) {
         CurvedPrism::Layer low;
@@ -2433,15 +2433,15 @@ std::shared_ptr<const CurvedPrism> curved_prism(const Command& command) {
         low.z0 = d(zj->a.at(0)); low.z1 = d(zj->a.at(1));
         if (!(low.z1 > low.z0)) refuse("layer without height");
         if (!k->layers.empty() && low.z0 != k->layers.back().z1) refuse("layers do not connect");
-        for (const auto& uj : lj.field("lussen")->a) {
+        for (const auto& uj : lj.field("loops")->a) {
             CurvedPrism::Loop loop;
-            if (const auto* e = uj.field("ellips")) {
+            if (const auto* e = uj.field("ellipse")) {
                 loop.kind = 0; loop.cx = d(e->a.at(0)); loop.cy = d(e->a.at(1)); loop.a = d(e->a.at(2)); loop.b = d(e->a.at(3));
                 if (!(loop.a > 0 && loop.b > 0)) refuse("ellipse without semi-axes");
-            } else if (const auto* r = uj.field("rechthoek")) {
+            } else if (const auto* r = uj.field("rectangle")) {
                 loop.kind = 1; loop.x0 = d(r->a.at(0)); loop.y0 = d(r->a.at(1)); loop.x1 = d(r->a.at(2)); loop.y1 = d(r->a.at(3));
                 if (!(loop.x1 > loop.x0 && loop.y1 > loop.y0)) refuse("rectangle without area");
-            } else if (const auto* pj = uj.field("pad")) {
+            } else if (const auto* pj = uj.field("path")) {
                 loop.kind = 2;
                 std::array<double,2> prior{};
                 bool first = true;
@@ -2483,15 +2483,15 @@ std::shared_ptr<const CurvedPrism> curved_prism(const Command& command) {
                     if ((B[0] - A[0])*(C[1] - A[1]) - (B[1] - A[1])*(C[0] - A[0]) < -1e-12) refuse("path not convex");
                 }
             } else refuse("unknown loop");
-            if (const auto* g = uj.field("gat")) loop.hole = g->s == "ja";
+            if (const auto* g = uj.field("hole")) loop.hole = g->s == "yes";
             if (const auto* wj = uj.field("w")) {
                 for (const auto& s : wj->a) {
                     CurvedPrism::Piece st{};
                     const auto& nm = s.a.at(0).s;
-                    if (nm == "lijn") {
+                    if (nm == "line") {
                         st.kind = 0;
                         st.p[0] = d(s.a.at(1).a.at(0)); st.p[1] = d(s.a.at(1).a.at(1)); st.p[2] = d(s.a.at(2).a.at(0)); st.p[3] = d(s.a.at(2).a.at(1));
-                    } else if (nm == "ellips") {
+                    } else if (nm == "ellipse") {
                         st.kind = 1;
                         st.p[0] = d(s.a.at(1).a.at(0)); st.p[1] = d(s.a.at(1).a.at(1)); st.p[2] = d(s.a.at(2)); st.p[3] = d(s.a.at(3));
                         st.p[4] = d(s.a.at(4))*pi_d/180; st.p[5] = d(s.a.at(5))*pi_d/180;
@@ -2837,18 +2837,18 @@ std::shared_ptr<const Ellipsoid> ellipsoid(const Command& command) {
     const Json& ops = command.ops;
     if (ops.kind != Json::list || ops.a.empty() || ops.a.size() > 2) return nullptr;
     const auto& b = ops.a[0];
-    if (b.kind != Json::list || b.a.size() != 2 || b.a[0].s != "basis") return nullptr;
+    if (b.kind != Json::list || b.a.size() != 2 || b.a[0].s != "base") return nullptr;
     const auto& p = b.a[1];
-    if (p.kind != Json::list || p.a.empty() || p.a[0].s != "ellipsoide") return nullptr;
+    if (p.kind != Json::list || p.a.empty() || p.a[0].s != "ellipsoid") return nullptr;
     auto e = std::make_shared<Ellipsoid>();
     const auto& m = p.a.at(1); const auto& h = p.a.at(2);
     e->cx = number(m.a.at(0)).value(); e->cy = number(m.a.at(1)).value(); e->cz = number(m.a.at(2)).value();
     e->a = number(h.a.at(0)).value(); e->b = number(h.a.at(1)).value(); e->c = number(h.a.at(2)).value();
     if (!(e->a > 0 && e->b > 0 && e->c > 0)) refuse("ellipsoid without semi-axes");
     if (ops.a.size() == 2) {
-        // ["snij", ["boven", z]]: only z >= z, through the center
+        // ["intersect", ["top", z]]: only z >= z, through the center
         const auto& s = ops.a[1];
-        if (s.a.size() != 2 || s.a[0].s != "snij" || s.a[1].a.empty() || s.a[1].a[0].s != "boven") return nullptr;
+        if (s.a.size() != 2 || s.a[0].s != "intersect" || s.a[1].a.empty() || s.a[1].a[0].s != "top") return nullptr;
         if (number(s.a[1].a.at(1)).value() != e->cz) refuse("halve an ellipsoid only through its center");
         e->half = true;
     }
@@ -2915,8 +2915,8 @@ std::shared_ptr<const BoxCavity> box_cavity(const Command& command) {
     const Json& ops = command.ops;
     if (ops.kind != Json::list || ops.a.size() != 3) return nullptr;
     const auto& b = ops.a[0]; const auto& h = ops.a[1]; const auto& o = ops.a[2];
-    if (b.a.size() != 2 || b.a[0].s != "basis" || b.a[1].a.empty() || b.a[1].a[0].s != "box") return nullptr;
-    if (h.a.size() != 2 || h.a[0].s != "min" || h.a[1].a.empty() || h.a[1].a[0].s != "kwadriek") return nullptr;
+    if (b.a.size() != 2 || b.a[0].s != "base" || b.a[1].a.empty() || b.a[1].a[0].s != "box") return nullptr;
+    if (h.a.size() != 2 || h.a[0].s != "subtract" || h.a[1].a.empty() || h.a[1].a[0].s != "quadric") return nullptr;
     if (o.a.size() < 2 || o.a[0].s != "offset") return nullptr;
     auto d = std::make_shared<BoxCavity>();
     auto g = [](const Json& j) { return number(j); };
@@ -2933,7 +2933,7 @@ std::shared_ptr<const BoxCavity> box_cavity(const Command& command) {
     if (A2.sign() <= 0 || Qz(g(kp.a.at(2))).sign() || Qz(g(kp.a.at(3))).sign()) refuse("cavity: ellipsoid not closed");
     d->A2 = A2.value(); d->C = std::sqrt(C2.value()); d->zc = zc.value(); d->hx = 0; d->hy = 0;
     d->t = g(o.a[1]).value();
-    if (o.a.size() > 2 && o.a[2].kind == Json::object && o.a[2].field("verbinding") && o.a[2].field("verbinding")->s != "boog")
+    if (o.a.size() > 2 && o.a[2].kind == Json::object && o.a[2].field("join") && o.a[2].field("join")->s != "arc")
         refuse("offset without arc connection");
     if (!(d->dx > 0 && d->dy > 0 && d->dz > 0) || d->t == 0) refuse("box without size or offset zero");
     const double A = std::sqrt(d->A2), C = d->C, t = std::abs(d->t);
@@ -3045,9 +3045,9 @@ std::shared_ptr<const SaddleDrum> saddle_drum(const Command& command) {
     const Json& ops = command.ops;
     if (ops.kind != Json::list || ops.a.empty() || ops.a.size() > 2) return nullptr;
     const auto& b = ops.a[0];
-    if (b.kind != Json::list || b.a.size() != 2 || b.a[0].s != "basis") return nullptr;
+    if (b.kind != Json::list || b.a.size() != 2 || b.a[0].s != "base") return nullptr;
     const auto& p = b.a[1];
-    if (p.kind != Json::list || p.a.size() != 6 || p.a[0].s != "zadeltrommel") return nullptr;
+    if (p.kind != Json::list || p.a.size() != 6 || p.a[0].s != "saddle_drum") return nullptr;
     auto g = [](const Json& j) { return number(j).value(); };
     auto t = std::make_shared<SaddleDrum>();
     t->cx = g(p.a[1].a.at(0)); t->cy = g(p.a[1].a.at(1));
@@ -3082,7 +3082,7 @@ std::shared_ptr<const SaddleDrum> saddle_drum(const Command& command) {
     if (!(t->c0 - std::abs(t->c3)*t->R*t->R/2 > t->z0)) refuse("saddle touches or intersects the floor");
     if (ops.a.size() == 2) {
         const auto& s = ops.a[1];
-        if (s.a.size() != 2 || s.a[0].s != "snij" || s.a[1].a.size() != 2 || s.a[1].a[0].s != "onder") return nullptr;
+        if (s.a.size() != 2 || s.a[0].s != "intersect" || s.a[1].a.size() != 2 || s.a[1].a[0].s != "bottom") return nullptr;
         const double zc = g(s.a[1].a[1]);
         if (zc >= t->c0 + std::abs(t->c3)*t->R*t->R/2) {}            // does not touch the roof
         else if (zc == t->c0 && t->c3 != 0) t->slice = true;
@@ -3170,12 +3170,12 @@ std::shared_ptr<const Villarceau> villarceau(const Command& command) {
     const Json& ops = command.ops;
     if (ops.kind != Json::list || ops.a.size() != 2) return nullptr;
     const auto& b = ops.a[0]; const auto& s = ops.a[1];
-    if (b.kind != Json::list || b.a.size() != 2 || b.a[0].s != "basis") return nullptr;
+    if (b.kind != Json::list || b.a.size() != 2 || b.a[0].s != "base") return nullptr;
     const auto& t = b.a[1];
     if (t.kind != Json::list || t.a.size() < 4 || t.a[0].s != "torus") return nullptr;
-    if (s.kind != Json::list || s.a.size() != 2 || s.a[0].s != "snij") return nullptr;
+    if (s.kind != Json::list || s.a.size() != 2 || s.a[0].s != "intersect") return nullptr;
     const auto& h = s.a[1];
-    if (h.kind != Json::list || h.a.size() != 3 || h.a[0].s != "halfruimte") return nullptr;
+    if (h.kind != Json::list || h.a.size() != 3 || h.a[0].s != "half_space") return nullptr;
     auto g = [](const Json& j) { return number(j).value(); };
     auto v = std::make_shared<Villarceau>();
     v->cx = g(t.a[1].a.at(0)); v->cy = g(t.a[1].a.at(1)); v->cz = g(t.a[1].a.at(2));
@@ -3265,7 +3265,7 @@ void write_stl(const Villarceau& v, const std::string& path, double volume) {
 }
 
 // ---- Arc outline: closed G1 loop of circular arcs and straight pieces, the touch points computed here ----
-// Recipe per piece: ["cirkel", [cx, cy], r, ±1] (+1 counterclockwise, −1 clockwise) or ["lijn", [px, py], [dx,
+// Recipe per piece: ["circle", [cx, cy], r, ±1] (+1 counterclockwise, −1 clockwise) or ["line", [px, py], [dx,
 // dy]] (the line through p, traversed in direction d). Consecutive pieces touch each other.
 struct ArcPiece {
     bool arc = true;
@@ -3310,15 +3310,15 @@ ArcLoop arc_loop(const Json& list) {
     for (const auto& j : list.a) {
         if (j.kind != Json::list || j.a.empty()) refuse("arc outline: piece expected");
         ArcPiece s;
-        if (j.a[0].s == "raaklijn" && j.a.size() == 1) { s.arc = false; l.pieces.push_back(s); l.touch.push_back(true); continue; }
+        if (j.a[0].s == "tangent" && j.a.size() == 1) { s.arc = false; l.pieces.push_back(s); l.touch.push_back(true); continue; }
         auto g = [](const Json& x) { return number(x).value(); };
-        if (j.a[0].s == "cirkel" && j.a.size() == 4) {
+        if (j.a[0].s == "circle" && j.a.size() == 4) {
             s.cx = g(j.a[1].a.at(0)); s.cy = g(j.a[1].a.at(1)); s.r = g(j.a[2]);
             const double z = g(j.a[3]);
             if (!(s.r > 0) || (z != 1 && z != -1)) refuse("arc outline: circle with radius > 0 and sense ±1");
             s.sense = int(z);
             scale = std::max({scale,std::abs(s.cx) + s.r,std::abs(s.cy) + s.r});
-        } else if (j.a[0].s == "lijn" && j.a.size() == 3) {
+        } else if (j.a[0].s == "line" && j.a.size() == 3) {
             s.arc = false;
             s.px = g(j.a[1].a.at(0)); s.py = g(j.a[1].a.at(1));
             const double dx = g(j.a[2].a.at(0)), dy = g(j.a[2].a.at(1)), n = dmath::hypot(dx,dy);
@@ -3444,7 +3444,7 @@ std::vector<std::array<std::size_t,3>> ear_clip(const std::vector<std::array<dou
 } // namespace
 
 // Prism on an arc outline, optionally with a cylinder on it that stands on an arc of the outline (same circle)
-// or lies inside it: [["basis", ["boogprisma", [pieces], z0, z1]], ["plus", ["cyl", [cx, cy, zb], r, h, "z"]]].
+// or lies inside it: [["base", ["arc_prism", [pieces], z0, z1]], ["add", ["cyl", [cx, cy, zb], r, h, "z"]]].
 struct ArcPrism {
     ArcLoop loop;
     double z0 = 0, z1 = 0;
@@ -3460,9 +3460,9 @@ std::shared_ptr<const ArcPrism> arc_prism(const Command& command) {
     const Json& ops = command.ops;
     if (ops.kind != Json::list || ops.a.empty() || ops.a.size() > 2) return nullptr;
     const auto& b = ops.a[0];
-    if (b.kind != Json::list || b.a.size() != 2 || b.a[0].s != "basis") return nullptr;
+    if (b.kind != Json::list || b.a.size() != 2 || b.a[0].s != "base") return nullptr;
     const auto& p = b.a[1];
-    if (p.kind != Json::list || (p.a.size() != 4 && p.a.size() != 5) || p.a[0].s != "boogprisma") return nullptr;
+    if (p.kind != Json::list || (p.a.size() != 4 && p.a.size() != 5) || p.a[0].s != "arc_prism") return nullptr;
     auto g = [](const Json& x) { return number(x).value(); };
     auto bp = std::make_shared<ArcPrism>();
     bp->loop = arc_loop(p.a[1]);
@@ -3471,20 +3471,20 @@ std::shared_ptr<const ArcPrism> arc_prism(const Command& command) {
     if (p.a.size() == 5) {
         const auto& o = p.a[4];
         if (o.kind != Json::object) refuse("arc prism: options expected");
-        if (const Json* h = o.field("lossing")) {
+        if (const Json* h = o.field("draft")) {
             const double gr = g(*h);
             if (!(gr >= 0 && gr < 45)) refuse("arc prism: draft between 0 and 45 degrees");
             bp->slope = gr == 0 ? 0 : dmath::tan(gr*pi_d/180);
         }
-        if (const Json* a = o.field("as")) {
-            if (a->s != "y" && a->s != "z") refuse("boogprisma: as y of z");
+        if (const Json* a = o.field("axis")) {
+            if (a->s != "y" && a->s != "z") refuse("arc_prism: as y of z");
             bp->axis = a->s[0];
         }
     }
     bp->upper = bp->slope > 0 ? translate(bp->loop,(bp->z1 - bp->z0)*bp->slope) : bp->loop;
     if (ops.a.size() == 2) {
         const auto& k = ops.a[1];
-        if (k.a.size() != 2 || k.a[0].s != "plus" || k.a[1].a.size() != 5 || k.a[1].a[0].s != "cyl" || k.a[1].a[4].s != "z")
+        if (k.a.size() != 2 || k.a[0].s != "add" || k.a[1].a.size() != 5 || k.a[1].a[0].s != "cyl" || k.a[1].a[4].s != "z")
             return nullptr;
         const auto& c = k.a[1];
         bp->kx = g(c.a[1].a.at(0)); bp->ky = g(c.a[1].a.at(1));

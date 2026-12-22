@@ -109,7 +109,7 @@ struct Motion {
         return c;
     }
 };
-// Rotation about the axis through point c over degrees (right hand), like "draai" in the kernel; multiples of
+// Rotation about the axis through point c over degrees (right hand), like "rotate" in the kernel; multiples of
 // 90 exact.
 Motion rotation(NP c,NP axis,double degrees) {
     const double l=norm(axis);
@@ -205,7 +205,7 @@ void profile_surfaces(const std::vector<std::array<double,2>>& pr,std::vector<Su
         const double da=b[0]-a[0],db=b[1]-a[1];
         if (da==0 && db==0) continue;
         const double after=db*sense,nb=-da*sense; // outward normal in the profile plane
-        const std::string el="zijde"+std::to_string(i+1);
+        const std::string el="side"+std::to_string(i+1);
         if (!rev) {
             NP p=e(u)*a[0]+e(v)*a[1]+e(axis)*begin;
             out.push_back(plane_surface(p,e(u)*after+e(v)*nb,el));
@@ -223,7 +223,7 @@ void profile_surfaces(const std::vector<std::array<double,2>>& pr,std::vector<Su
     }
     if (!rev) {
         out.push_back(plane_surface(e(axis)*begin,e(axis)*-1.,"begin"));
-        out.push_back(plane_surface(e(axis)*(begin+length),e(axis),"eind"));
+        out.push_back(plane_surface(e(axis)*(begin+length),e(axis),"end"));
     }
 }
 
@@ -243,7 +243,7 @@ void shape_surfaces(const W& v,const Motion& b,std::vector<Surface>& out) {
     const std::string& s=v.a[0].s;
     const auto& a=v.a;
     std::vector<Surface> d;
-    if (s=="draai" && a.size()==6) {
+    if (s=="rotate" && a.size()==6) {
         const NP c=point3(a[4]),sch=point3(a[5]);
         const Motion r=translation(sch).after(rotation(c,point3(a[2]),num(a[3])));
         shape_surfaces(a[1],b.after(r),out);
@@ -251,53 +251,53 @@ void shape_surfaces(const W& v,const Motion& b,std::vector<Surface>& out) {
     }
     if (s=="box" && a.size()==3) {
         const NP h=point3(a[1]),m=point3(a[2]),g=h+m;
-        d.push_back(plane_surface(h,{-1,0,0},"links"));
-        d.push_back(plane_surface(g,{1,0,0},"rechts"));
-        d.push_back(plane_surface(h,{0,-1,0},"voor"));
-        d.push_back(plane_surface(g,{0,1,0},"achter"));
-        d.push_back(plane_surface(h,{0,0,-1},"onder"));
-        d.push_back(plane_surface(g,{0,0,1},"boven"));
-    } else if ((s=="cyl" && a.size()==5) || (s=="kegel" && a.size()==6)) {
+        d.push_back(plane_surface(h,{-1,0,0},"left"));
+        d.push_back(plane_surface(g,{1,0,0},"right"));
+        d.push_back(plane_surface(h,{0,-1,0},"front"));
+        d.push_back(plane_surface(g,{0,1,0},"back"));
+        d.push_back(plane_surface(h,{0,0,-1},"bottom"));
+        d.push_back(plane_surface(g,{0,0,1},"top"));
+    } else if ((s=="cyl" && a.size()==5) || (s=="cone" && a.size()==6)) {
         const NP o=point3(a[1]),u=axis_of(a.back());
         const double r0=num(a[2]),r1=s=="cyl"?r0:num(a[3]),L=num(a[a.size()-2]);
         Surface m;
-        m.kind=s=="cyl"?1:2; m.o=o; m.z=u; m.r=r0; m.k=(r1-r0)/L; m.element="wand";
+        m.kind=s=="cyl"?1:2; m.o=o; m.z=u; m.r=r0; m.k=(r1-r0)/L; m.element="wall";
         d.push_back(m);
-        if (r0>0) d.push_back(plane_surface(o,u*-1.,"onder"));
-        if (r1>0) d.push_back(plane_surface(o+u*L,u,"boven"));
-    } else if (s=="bol" && a.size()==3) {
-        Surface m; m.kind=3; m.o=point3(a[1]); m.r=num(a[2]); m.element="oppervlak";
+        if (r0>0) d.push_back(plane_surface(o,u*-1.,"bottom"));
+        if (r1>0) d.push_back(plane_surface(o+u*L,u,"top"));
+    } else if (s=="sphere" && a.size()==3) {
+        Surface m; m.kind=3; m.o=point3(a[1]); m.r=num(a[2]); m.element="surface";
         d.push_back(m);
     } else if (s=="torus" && a.size()==6) {
         const NP c=point3(a[1]);
-        Surface m; m.kind=4; m.o=c; m.z={0,0,1}; m.k=num(a[2]); m.r=num(a[3]); m.element="wand";
+        Surface m; m.kind=4; m.o=c; m.z={0,0,1}; m.k=num(a[2]); m.r=num(a[3]); m.element="wall";
         d.push_back(m);
         const double b0=num(a[4])*wkern::pi_d/180,b1=num(a[5])*wkern::pi_d/180;
         if (std::abs(num(a[5])-num(a[4]))<360) {
             d.push_back(plane_surface(c,{wkern::dmath::sin(b0),-wkern::dmath::cos(b0),0},"begin"));
-            d.push_back(plane_surface(c,{-wkern::dmath::sin(b1),wkern::dmath::cos(b1),0},"eind"));
+            d.push_back(plane_surface(c,{-wkern::dmath::sin(b1),wkern::dmath::cos(b1),0},"end"));
         }
-    } else if (s=="omw" && a.size()==3) {
+    } else if (s=="revolved" && a.size()==3) {
         profile_surfaces(profile_of(a[1]),d,2,0,0,point3(a[2]),true);
     } else if ((s=="prism_x" || s=="prism_y" || s=="prism_z") && a.size()==4) {
         profile_surfaces(profile_of(a[1]),d,s.back()-'x',num(a[2]),num(a[3]),{},false);
-    } else return; // unknown shape: no surfaces (faces get a name from their neighbors or "onbekend")
+    } else return; // unknown shape: no surfaces (faces get a name from their neighbors or "unknown")
     for (auto& x:d) out.push_back(apply_motion(x,b));
 }
 
-// All surfaces of a shape operation (basis, min, plus, snij), with patterns.
+// All surfaces of a shape operation (base, subtract, add, intersect), with patterns.
 std::vector<Surface> operation_surfaces(const W& op,const std::string& name,int step) {
     std::vector<Surface> out;
     const std::string& s=op.a[0].s;
-    if (s!="basis" && s!="min" && s!="plus" && s!="snij") return out;
+    if (s!="base" && s!="subtract" && s!="add" && s!="intersect") return out;
     const W& v=op.a[1];
-    const double sign=s=="min"?-1:1;
+    const double sign=s=="subtract"?-1:1;
     auto append=[&](const W& shape,const Motion& b,const std::string& before) {
         std::vector<Surface> d;
         shape_surfaces(shape,b,d);
         for (auto& x:d) { x.sign*=sign; x.name=before+"/"+x.element; x.step=step; out.push_back(x); }
     };
-    if (v.kind=='[' && !v.a.empty() && v.a[0].s=="patroon") {
+    if (v.kind=='[' && !v.a.empty() && v.a[0].s=="pattern") {
         std::vector<std::pair<NP,long>> row;
         for (std::size_t j=2;j<v.a.size();++j) row.push_back({point3(v.a[j].a.at(0)),std::stol(v.a[j].a.at(1).s)});
         std::vector<long> i(row.size(),0);
@@ -355,11 +355,11 @@ bool face_past(const std::string& ref,const std::string& name) {
 // ---------------------------------------------------------------- history
 struct Source {
     int step=-1;
-    std::string name,kind; // afschuin, afrond, schil, verdik, offset
+    std::string name,kind; // chamfer, fillet, shell, thicken, offset
     double size=0;
     struct EdgeRef { std::string name,a,b; std::vector<NP> samples; };
     std::vector<EdgeRef> edges;     // edge operation: the chosen edges in the solid before it
-    std::vector<double> distances; // schil, verdik, offset: offsets of the surfaces
+    std::vector<double> distances; // shell, thicken, offset: offsets of the surfaces
 };
 struct History {
     std::vector<Surface> surfaces;
@@ -537,7 +537,7 @@ Naming label(const N::Solid& g,const Display& w,const History& h) {
         }
     }
     // 3. Suffixes for split faces.
-    for (std::size_t f=0;f<nv;++f) if (!kind[f]) base[f]="onbekend";
+    for (std::size_t f=0;f<nv;++f) if (!kind[f]) base[f]="unknown";
     std::map<std::string,std::vector<int>> group;
     for (std::size_t f=0;f<nv;++f) group[base[f]].push_back(int(f));
     b.faces.resize(nv);
@@ -545,7 +545,7 @@ Naming label(const N::Solid& g,const Display& w,const History& h) {
     for (auto& [name,row]:group) {
         std::stable_sort(row.begin(),row.end(),[&](int x,int y){ return before(middle[x],middle[y],q); });
         for (std::size_t i=0;i<row.size();++i)
-            b.faces[row[i]]=row.size()==1 && name!="onbekend"?name:name+"#"+std::to_string(i+1);
+            b.faces[row[i]]=row.size()==1 && name!="unknown"?name:name+"#"+std::to_string(i+1);
     }
     // 4. Edges to their two faces.
     std::map<std::string,std::vector<int>> r_group;
@@ -571,14 +571,14 @@ Naming label(const N::Solid& g,const Display& w,const History& h) {
             const auto i=d.name.find('/');
             x.operation=d.name.substr(0,std::min(i,d.name.find('.')));
             x.element=d.element;
-            x.kind=d.source>=0?"verplaatst":"vorm";
+            x.kind=d.source>=0?"displaced":"shape";
             if (d.source>=0) x.operation=d.name.substr(0,i);
         } else if (kind[f]) {
             const auto& br=h.sources[b.source[f]];
             x.operation=br.name;
             x.element="["+source_name[f]+"]";
-            x.kind=kind[f]==2?"rand":kind[f]==3?"hoek":"afgeleid";
-        } else x.kind="onbekend";
+            x.kind=kind[f]==2?"edge":kind[f]==3?"corner":"derived";
+        } else x.kind="unknown";
     }
     return b;
 }
@@ -588,10 +588,10 @@ double ms_since(std::chrono::steady_clock::time_point t0) {
     return std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-t0).count();
 }
 std::shared_ptr<State> build_recipe(const std::string& ops) {
-    const std::string bank="[{\"naam\":\"lichaam\",\"ops\":["+ops+"]}]";
+    const std::string bank="[{\"name\":\"solid\",\"ops\":["+ops+"]}]";
     wkern::FeatRecipe extra;
     wkern::SweepRecipe sweep_op;
-    auto make=wkern::find_recipe(bank,"lichaam",&extra,&sweep_op);
+    auto make=wkern::find_recipe(bank,"solid",&extra,&sweep_op);
     require(bool(make),"recipe unreadable");
     auto t=std::make_shared<State>();
     if (sweep_op) {
@@ -688,52 +688,52 @@ W exact_point(const N::Field& v,NP inner,NP normal) {
 }
 
 // ---------------------------------------------------------------- operations: kinds and parameters
-bool shape_op(const std::string& s) { return s=="basis" || s=="min" || s=="plus" || s=="snij"; }
-bool edge_op(const std::string& s) { return s=="afschuin" || s=="afrond"; }
+bool shape_op(const std::string& s) { return s=="base" || s=="subtract" || s=="add" || s=="intersect"; }
+bool edge_op(const std::string& s) { return s=="chamfer" || s=="fillet"; }
 bool face_op(const std::string& s) {
-    return s=="lossing" || s=="schil" || s=="verdik" || s=="verwijder" || s=="verplaats" || s=="verschuif";
+    return s=="draft" || s=="shell" || s=="thicken" || s=="delete_faces" || s=="move_faces" || s=="offset_faces";
 }
-bool directop(const std::string& s) { return s=="verwijder" || s=="verplaats" || s=="verschuif" || s=="lossing"; }
+bool directop(const std::string& s) { return s=="delete_faces" || s=="move_faces" || s=="offset_faces" || s=="draft"; }
 
-// The operation itself (without ["als", condition, ...]).
-const W& kernel_op(const W& op) { return op.kind=='[' && op.a.size()==3 && op.a[0].s=="als"?op.a[2]:op; }
-W& kernel_op(W& op) { return op.kind=='[' && op.a.size()==3 && op.a[0].s=="als"?op.a[2]:op; }
+// The operation itself (without ["if", condition, ...]).
+const W& kernel_op(const W& op) { return op.kind=='[' && op.a.size()==3 && op.a[0].s=="if"?op.a[2]:op; }
+W& kernel_op(W& op) { return op.kind=='[' && op.a.size()==3 && op.a[0].s=="if"?op.a[2]:op; }
 
 struct ParamPath { std::string name; std::vector<int> path; bool run_main=true; std::string kind; };
 void shape_params(const W& v,std::vector<int> before,std::vector<ParamPath>& out) {
     if (v.kind!='[' || v.a.empty()) return;
     const std::string& s=v.a[0].s;
-    auto p=[&](const char* n,std::vector<int> rest,bool run_main=true,const char* kind="getal") {
+    auto p=[&](const char* n,std::vector<int> rest,bool run_main=true,const char* kind="number") {
         auto q=before; q.insert(q.end(),rest.begin(),rest.end());
         out.push_back({n,q,run_main,kind});
     };
-    if (s=="draai") {
-        p("draaias",{2},true,"punt"); p("graden",{3}); p("draaicentrum",{4},true,"punt"); p("verschuiving",{5},true,"punt");
+    if (s=="rotate") {
+        p("rotation_axis",{2},true,"point"); p("degrees",{3}); p("rotation_center",{4},true,"point"); p("translation",{5},true,"point");
         auto q=before; q.push_back(1);
         shape_params(v.a[1],q,out);
-    } else if (s=="patroon") {
+    } else if (s=="pattern") {
         auto q=before; q.push_back(1);
         shape_params(v.a[1],q,out);
         for (std::size_t j=2;j<v.a.size();++j) {
             const std::string n=std::to_string(j-1);
-            out.push_back({"stap"+n,[&]{ auto r=before; r.insert(r.end(),{int(j),0}); return r; }(),true,"punt"});
-            out.push_back({"aantal"+n,[&]{ auto r=before; r.insert(r.end(),{int(j),1}); return r; }(),true,"getal"});
+            out.push_back({"step"+n,[&]{ auto r=before; r.insert(r.end(),{int(j),0}); return r; }(),true,"point"});
+            out.push_back({"count"+n,[&]{ auto r=before; r.insert(r.end(),{int(j),1}); return r; }(),true,"number"});
         }
     } else if (s=="box") {
-        p("hoek",{1},true,"punt"); p("maten",{2},true,"punt");
-        p("lengte",{2,0},false); p("breedte",{2,1},false); p("hoogte",{2,2},false);
+        p("corner",{1},true,"point"); p("sizes",{2},true,"point");
+        p("length",{2,0},false); p("width",{2,1},false); p("height",{2,2},false);
     } else if (s=="cyl") {
-        p("basis",{1},true,"punt"); p("straal",{2}); p("hoogte",{3}); p("as",{4},true,"tekst");
-    } else if (s=="kegel") {
-        p("basis",{1},true,"punt"); p("straal_onder",{2}); p("straal_boven",{3}); p("hoogte",{4}); p("as",{5},true,"tekst");
-    } else if (s=="bol") {
-        p("centrum",{1},true,"punt"); p("straal",{2});
+        p("base",{1},true,"point"); p("radius",{2}); p("height",{3}); p("axis",{4},true,"text");
+    } else if (s=="cone") {
+        p("base",{1},true,"point"); p("bottom_radius",{2}); p("top_radius",{3}); p("height",{4}); p("axis",{5},true,"text");
+    } else if (s=="sphere") {
+        p("center",{1},true,"point"); p("radius",{2});
     } else if (s=="torus") {
-        p("centrum",{1},true,"punt"); p("grote_straal",{2}); p("buisstraal",{3}); p("begin",{4}); p("eind",{5});
-    } else if (s=="omw") {
-        p("profiel",{1},true,"lijst"); p("basis",{2},true,"punt");
+        p("center",{1},true,"point"); p("major_radius",{2}); p("tube_radius",{3}); p("begin",{4}); p("end",{5});
+    } else if (s=="revolved") {
+        p("profile",{1},true,"list"); p("base",{2},true,"point");
     } else if (s=="prism_x" || s=="prism_y" || s=="prism_z") {
-        p("profiel",{1},true,"lijst"); p("begin",{2}); p("lengte",{3});
+        p("profile",{1},true,"list"); p("begin",{2}); p("length",{3});
     }
 }
 std::vector<ParamPath> params_of(const W& op0) {
@@ -741,19 +741,19 @@ std::vector<ParamPath> params_of(const W& op0) {
     std::vector<ParamPath> out;
     if (op.kind!='[' || op.a.empty()) return out;
     const std::string& s=op.a[0].s;
-    const int before=&op==&op0?0:2; // path inside ["als", c, op]
+    const int before=&op==&op0?0:2; // path inside ["if", c, op]
     auto path=[&](std::vector<int> r){ if (before) r.insert(r.begin(),before); return r; };
-    auto p=[&](const char* n,std::vector<int> r,const char* kind="getal") { out.push_back({n,path(r),true,kind}); };
+    auto p=[&](const char* n,std::vector<int> r,const char* kind="number") { out.push_back({n,path(r),true,kind}); };
     if (shape_op(s) && op.a.size()>1) shape_params(op.a[1],path({1}),out);
-    else if (s=="afschuin") { p("randen",{1},"keuze"); if (op.a.size()>2 && op.a[2].kind!='{') p("afstand",{2}); }
-    else if (s=="afrond") { p("randen",{1},"keuze"); if (op.a.size()>2 && op.a[2].kind!='{') p("straal",{2}); }
-    else if (s=="lossing") { p("vlakken",{1},"keuze"); p("richting",{2},"punt"); p("neutraal",{3},"punt"); p("hoek",{4}); }
-    else if (s=="schil" || s=="verdik") { p("vlakken",{1},"keuze"); p("dikte",{2}); }
-    else if (s=="offset") p("afstand",{1});
-    else if (s=="verwijder") p("vlakken",{1},"keuze");
-    else if (s=="verplaats") { p("vlakken",{1},"keuze"); p("verschuiving",{2},"punt"); }
-    else if (s=="verschuif") { p("vlakken",{1},"keuze"); p("afstand",{2}); }
-    if (before) out.insert(out.begin(),{"voorwaarde",{1},true,"getal"});
+    else if (s=="chamfer") { p("edges",{1},"choice"); if (op.a.size()>2 && op.a[2].kind!='{') p("distance",{2}); }
+    else if (s=="fillet") { p("edges",{1},"choice"); if (op.a.size()>2 && op.a[2].kind!='{') p("radius",{2}); }
+    else if (s=="draft") { p("faces",{1},"choice"); p("direction",{2},"point"); p("neutral",{3},"point"); p("angle",{4}); }
+    else if (s=="shell" || s=="thicken") { p("faces",{1},"choice"); p("thickness",{2}); }
+    else if (s=="offset") p("distance",{1});
+    else if (s=="delete_faces") p("faces",{1},"choice");
+    else if (s=="move_faces") { p("faces",{1},"choice"); p("translation",{2},"point"); }
+    else if (s=="offset_faces") { p("faces",{1},"choice"); p("distance",{2}); }
+    if (before) out.insert(out.begin(),{"condition",{1},true,"number"});
     return out;
 }
 W* node(W& w,const std::vector<int>& path) {
@@ -762,7 +762,7 @@ W* node(W& w,const std::vector<int>& path) {
     return x;
 }
 const W* node(const W& w,const std::vector<int>& path) { return node(const_cast<W&>(w),path); }
-// Path of a parameter by name, with part: "basis.z", "maten.2", "profiel.3", "profiel.3.1".
+// Path of a parameter by name, with part: "base.z", "sizes.2", "profile.3", "profile.3.1".
 std::vector<int> find_path(const W& op,const std::string& name) {
     for (auto& p:params_of(op)) if (p.name==name) return p.path;
     const auto i=name.find('.');
@@ -790,20 +790,20 @@ std::string base_name(const W& op0) {
     const std::string& s=op.a[0].s;
     if (shape_op(s) && op.a.size()>1) {
         const W* v=&op.a[1];
-        while (v->kind=='[' && v->a.size()>1 && (v->a[0].s=="draai" || v->a[0].s=="patroon")) v=&v->a[1];
+        while (v->kind=='[' && v->a.size()>1 && (v->a[0].s=="rotate" || v->a[0].s=="pattern")) v=&v->a[1];
         const std::string f=v->kind=='[' && !v->a.empty()?v->a[0].s:"";
-        if (f=="box") return s=="min"?"uitsparing":"blok";
-        if (f=="cyl") return s=="min"?"gat":"cilinder";
-        if (f=="kegel") return "kegel";
-        if (f=="bol") return "bol";
+        if (f=="box") return s=="subtract"?"cutout":"block";
+        if (f=="cyl") return s=="subtract"?"hole":"cylinder";
+        if (f=="cone") return "cone";
+        if (f=="sphere") return "sphere";
         if (f=="torus") return "torus";
-        if (f=="omw") return "omwenteling";
-        if (f.rfind("prism",0)==0) return "prisma";
-        return "vorm";
+        if (f=="revolved") return "revolution";
+        if (f.rfind("prism",0)==0) return "prism";
+        return "shape";
     }
-    if (s=="afschuin") return "afschuining";
-    if (s=="afrond") return "afronding";
-    if (s=="verdik") return "verdikking";
+    if (s=="chamfer") return "chamfer";
+    if (s=="fillet") return "fillet";
+    if (s=="thicken") return "thickening";
     if (directop(s)) return "direct";
     return s;
 }
@@ -811,7 +811,7 @@ std::string shape_name(const W& op0) {
     const W& op=kernel_op(op0);
     if (op.a.size()<2 || !shape_op(op.a[0].s)) return {};
     const W* v=&op.a[1];
-    while (v->kind=='[' && v->a.size()>1 && (v->a[0].s=="draai" || v->a[0].s=="patroon")) v=&v->a[1];
+    while (v->kind=='[' && v->a.size()>1 && (v->a[0].s=="rotate" || v->a[0].s=="pattern")) v=&v->a[1];
     return v->kind=='[' && !v->a.empty()?v->a[0].s:"";
 }
 
@@ -938,7 +938,7 @@ struct Model::Inner {
     }
     static W filled_in(const W& op,const std::map<std::string,double>& w) {
         W x=op;
-        prm::Calculator r{w};
+        prm::Calculator r{{w}};
         prm::fill(x,r);
         return x;
     }
@@ -1047,7 +1047,7 @@ const std::vector<std::shared_ptr<FlatPattern>>& Model::Inner::compute() const {
         W op;
         try { op=filled_in(sd.op,w); }
         catch (const std::exception& e) { throw Error(sd.name+": "+e.what()); }
-        if (op.kind=='[' && op.a.size()==3 && op.a[0].s=="als") {
+        if (op.kind=='[' && op.a.size()==3 && op.a[0].s=="if") {
             if (op.a[1].kind!='#' || num(op.a[1])==0) { row->push_back(nullptr); continue; }
             W x=op.a[2];
             op=std::move(x);
@@ -1104,7 +1104,7 @@ const std::vector<std::shared_ptr<FlatPattern>>& Model::Inner::compute() const {
                     std::string name=members.size()==1?nm.edges[i]:pairing(i);
                     edges.push_back({name,x[0]>=0?nm.faces[x[0]]:"",x[1]>=0?nm.faces[x[1]]:"",samples});
                 }
-                sel.o={{"soort",w_text("randen")},{"lijst",list}};
+                sel.o={{"kind",w_text("edges")},{"list",list}};
             } else {
                 std::set<int> chosen;
                 for (auto& ref:sd.references) {
@@ -1113,12 +1113,12 @@ const std::vector<std::shared_ptr<FlatPattern>>& Model::Inner::compute() const {
                     chosen.insert(r.begin(),r.end());
                 }
                 for (int f:chosen) { list.a.push_back(exact_point(g.fields[f],nm.inner[f],nm.normal[f])); faces.push_back(f); }
-                sel.o={{"soort",w_text("vlakken")},{"punten",list}};
+                sel.o={{"kind",w_text("faces")},{"points",list}};
             }
             op.a[1]=sel;
         } else if ((edge_op(kind) || face_op(kind)) && previous && op.a.size()>1 && op.a[1].kind=='{') {
             // Choice by coordinates (a recipe without names): the chosen edges and faces for the names.
-            const W* l=op.a[1].field(edge_op(kind)?"lijst":"punten");
+            const W* l=op.a[1].field(edge_op(kind)?"list":"points");
             if (l && l->kind=='[' && !l->a.empty()) {
                 certain_named(*previous);
                 const auto& nm=*previous->names;
@@ -1149,6 +1149,26 @@ const std::vector<std::shared_ptr<FlatPattern>>& Model::Inner::compute() const {
                 } catch (const std::exception& e) { throw Error(sd.name+": "+e.what()); }
             }
         }
+        if (edge_op(kind) && previous && op.a.size()>2 && op.a[2].kind=='{') {
+            // The reference faces of a chamfer by name ("face": "name" or ["name", ...]): a point inside each.
+            for (auto& [field,v]:op.a[2].o) {
+                std::vector<std::string> names;
+                if (v.kind=='"') names.push_back(v.s);
+                else if (v.kind=='[' && !v.a.empty() && v.a[0].kind=='"') for (auto& x:v.a) names.push_back(x.s);
+                if (field!="face" || names.empty()) continue;
+                certain_named(*previous);
+                const auto& nm=*previous->names;
+                const auto& g=shell_of(*previous->state);
+                std::set<int> chosen;
+                for (auto& ref:names) {
+                    const auto r=locate_faces(nm,ref);
+                    require(!r.empty(),sd.name+": face "+ref+" not found in "+previous->name);
+                    chosen.insert(r.begin(),r.end());
+                }
+                v=w_list();
+                for (int f:chosen) v.a.push_back(exact_point(g.fields[f],nm.inner[f],nm.normal[f]));
+            }
+        }
         const std::string opj=text(op);
         recipe+=(recipe.empty()?"":",")+opj;
         key+=sd.name+"="+opj+";";
@@ -1160,22 +1180,22 @@ const std::vector<std::shared_ptr<FlatPattern>>& Model::Inner::compute() const {
             auto h=std::make_shared<History>(previous?*previous->hist:History{});
             try {
                 if (shape_op(kind)) for (auto& d:operation_surfaces(op,sd.name,int(k))) h->surfaces.push_back(d);
-                else if (edge_op(kind) || kind=="schil" || kind=="verdik" || kind=="offset") {
+                else if (edge_op(kind) || kind=="shell" || kind=="thicken" || kind=="offset") {
                     Source b;
                     b.step=int(k); b.name=sd.name; b.kind=kind; b.edges=std::move(edges);
                     if (edge_op(kind) && op.a.size()>2 && op.a[2].kind=='#') b.size=num(op.a[2]);
                     if (kind=="offset") b.distances={num(op.a.at(1))};
                     else if (!edge_op(kind)) { const double t=num(op.a.at(2)); b.size=t; b.distances={-t,0,t}; }
                     h->sources.push_back(std::move(b));
-                } else if ((kind=="verplaats" || kind=="verschuif" || kind=="lossing") && previous && previous->names) {
+                } else if ((kind=="move_faces" || kind=="offset_faces" || kind=="draft") && previous && previous->names) {
                     // The moved face keeps its name: a new surface with that name.
                     const auto& nm=*previous->names;
                     for (int f:faces) {
                         const int i=nm.surface[f];
                         if (i<0) continue;
                         Surface d=h->surfaces[i];
-                        if (kind=="verplaats") d.o=d.o+point3(op.a.at(2));
-                        else if (kind=="verschuif") d=shifted(d,num(op.a.at(2)));
+                        if (kind=="move_faces") d.o=d.o+point3(op.a.at(2));
+                        else if (kind=="offset_faces") d=shifted(d,num(op.a.at(2)));
                         else {
                             if (d.kind!=0) continue;
                             const NP n=d.z*d.sign,R=unit(point3(op.a.at(2))),Nn=point3(op.a.at(3));
@@ -1216,7 +1236,7 @@ std::string Model::Inner::param_name(int k,const std::vector<int>& path) const {
             length=p.path.size();
             static const char* xyz[]={"x","y","z"};
             for (std::size_t i=p.path.size();i<path.size();++i)
-                best+="."+(path[i]<3 && p.kind=="punt"?std::string(xyz[path[i]]):std::to_string(path[i]));
+                best+="."+(path[i]<3 && p.kind=="point"?std::string(xyz[path[i]]):std::to_string(path[i]));
         }
     }
     return steps[k].name+"."+best;
@@ -1266,33 +1286,33 @@ std::vector<std::pair<std::vector<int>,double>> Model::Inner::shape_delta(int k,
     if (&kernel_op(op)!=&op) path.push_back(2);
     path.push_back(1);
     const W* v=&kernel_op(op).a.at(1);
-    while (v->kind=='[' && v->a.size()>1 && (v->a[0].s=="draai" || v->a[0].s=="patroon")) { v=&v->a[1]; path.push_back(1); }
+    while (v->kind=='[' && v->a.size()>1 && (v->a[0].s=="rotate" || v->a[0].s=="pattern")) { v=&v->a[1]; path.push_back(1); }
     const std::string s=v->a.at(0).s;
     const std::string& e=d.element;
     std::vector<std::pair<std::vector<int>,double>> out;
     auto p=[&](std::vector<int> r,double x){ auto q=path; q.insert(q.end(),r.begin(),r.end()); out.push_back({q,x}); };
     if (s=="box") {
-        const int i=e=="links"||e=="rechts"?0:e=="voor"||e=="achter"?1:2;
-        if (e=="rechts" || e=="achter" || e=="boven") p({2,i},dt);
+        const int i=e=="left"||e=="right"?0:e=="front"||e=="back"?1:2;
+        if (e=="right" || e=="back" || e=="top") p({2,i},dt);
         else { p({1,i},-dt); p({2,i},dt); }
-    } else if (s=="cyl" || s=="kegel") {
+    } else if (s=="cyl" || s=="cone") {
         const NP u=axis_of(v->a.back());
         const double r0=num(v->a[2]),r1=s=="cyl"?r0:num(v->a[3]),L=num(v->a[v->a.size()-2]);
         const double kk=(r1-r0)/L;
         const int h=s=="cyl"?3:4;
-        if (e=="wand") {
+        if (e=="wall") {
             if (s=="cyl") p({2},dt);
             else { const double f=dt*std::sqrt(1+kk*kk); p({2},f); p({3},f); }
-        } else if (e=="boven") { p({h},dt); if (s=="kegel") p({3},kk*dt); }
+        } else if (e=="top") { p({h},dt); if (s=="cone") p({3},kk*dt); }
         else {
             p({1,0},-u.x*dt); p({1,1},-u.y*dt); p({1,2},-u.z*dt); p({h},dt);
-            if (s=="kegel") p({2},-kk*dt);
+            if (s=="cone") p({2},-kk*dt);
         }
-    } else if (s=="bol") p({2},dt);
-    else if (s=="torus" && e=="wand") p({3},dt);
-    else if ((s=="omw" || s.rfind("prism_",0)==0) && e.rfind("zijde",0)==0) {
+    } else if (s=="sphere") p({2},dt);
+    else if (s=="torus" && e=="wall") p({3},dt);
+    else if ((s=="revolved" || s.rfind("prism_",0)==0) && e.rfind("side",0)==0) {
         const auto pr=profile_of(v->a[1]);
-        const std::size_t n=pr.size(),i=std::stoul(e.substr(5))-1;
+        const std::size_t n=pr.size(),i=std::stoul(e.substr(4))-1;
         double area=0;
         for (std::size_t j=0;j<n;++j) { const auto& a=pr[j]; const auto& b=pr[(j+1)%n]; area+=a[0]*b[1]-b[0]*a[1]; }
         const double sense=area>0?1:-1;
@@ -1314,7 +1334,7 @@ std::vector<std::pair<std::vector<int>,double>> Model::Inner::shape_delta(int k,
         const auto pi=cut((i+n-1)%n,i),pj=cut((i+1)%n,(i+1)%n);
         p({1,int(i),0},pi[0]-a[0]); p({1,int(i),1},pi[1]-a[1]);
         p({1,int((i+1)%n),0},pj[0]-a1[0]); p({1,int((i+1)%n),1},pj[1]-a1[1]);
-    } else if (s.rfind("prism_",0)==0 && (e=="begin" || e=="eind")) {
+    } else if (s.rfind("prism_",0)==0 && (e=="begin" || e=="end")) {
         if (e=="begin") { p({2},-dt); p({3},dt); } else p({3},dt);
     }
     // Pattern or rotation: the paths point to the innermost shape (same shape, same size).
@@ -1376,7 +1396,7 @@ void Model::Inner::remove_step(int k,std::string& m) {
 std::string Model::Inner::add_direct(const std::string& kind,const std::string& face,const W& extra) {
     W op=w_list();
     W sel; sel.kind='{';
-    sel.o={{"soort",w_text("vlakken")},{"punten",w_list()}};
+    sel.o={{"kind",w_text("faces")},{"points",w_list()}};
     op.a={w_text(kind),sel};
     if (extra.kind) for (auto& x:extra.a) op.a.push_back(x);
     const std::string n=unique_name("direct");
@@ -1414,11 +1434,11 @@ Model Model::read(const std::string& json) {
     else {
         require(w.kind=='{',"model: object or list expected");
         for (auto& [k,v]:w.o) {
-            if (k=="naam") b.name=v.s;
+            if (k=="name") b.name=v.s;
             else if (k=="parameters") for (auto& [n,x]:v.o) { require(x.kind=='#',"model: parameter "+n+" is not a number"); b.parameters.push_back({n,x.s}); }
             else if (k=="ops") ops=v;
-            else if (k=="boom") tree=&v;
-            else if (k=="bereik") for (auto& [n,x]:v.o) {
+            else if (k=="tree") tree=&v;
+            else if (k=="range") for (auto& [n,x]:v.o) {
                 require(x.kind=='[' && x.a.size()==2,"model: range of "+n+" as [min, max]");
                 b.range[n]={num(x.a[0]),num(x.a[1])};
             }
@@ -1431,8 +1451,8 @@ Model Model::read(const std::string& json) {
         s.op=ops.a[i];
         if (tree && i<tree->a.size()) {
             const W& x=tree->a[i];
-            if (auto n=x.field("naam")) s.name=n->s;
-            if (auto r=x.field("verwijzingen")) for (auto& q:r->a) s.references.push_back(q.s);
+            if (auto n=x.field("name")) s.name=n->s;
+            if (auto r=x.field("references")) for (auto& q:r->a) s.references.push_back(q.s);
         }
         if (s.name.empty()) s.name=b.unique_name(base_name(s.op));
         require(b.step(s.name)<0,"model: duplicate name "+s.name);
@@ -1445,7 +1465,7 @@ std::string Model::json() const {
     const auto& b=*b_;
     std::shared_ptr<const std::vector<std::shared_ptr<FlatPattern>>> r;
     try { b.compute(); r=b.out; } catch (const Error&) {}
-    std::string u="{\n \"naam\": \""+b.name+"\",\n \"parameters\": {";
+    std::string u="{\n \"name\": \""+b.name+"\",\n \"parameters\": {";
     for (std::size_t i=0;i<b.parameters.size();++i)
         u+=(i?", ":"")+std::string("\"")+b.parameters[i].first+"\": "+b.parameters[i].second;
     u+="},\n \"ops\": [";
@@ -1458,11 +1478,11 @@ std::string Model::json() const {
         }
         u+=(i?",\n  ":"\n  ")+text(op);
     }
-    u+="\n ],\n \"boom\": [";
+    u+="\n ],\n \"tree\": [";
     for (std::size_t i=0;i<b.steps.size();++i) {
-        u+=(i?",\n  ":"\n  ")+std::string("{\"naam\": \"")+b.steps[i].name+"\"";
+        u+=(i?",\n  ":"\n  ")+std::string("{\"name\": \"")+b.steps[i].name+"\"";
         if (!b.steps[i].references.empty()) {
-            u+=", \"verwijzingen\": [";
+            u+=", \"references\": [";
             for (std::size_t j=0;j<b.steps[i].references.size();++j)
                 u+=(j?", \"":"\"")+b.steps[i].references[j]+"\"";
             u+="]";
@@ -1471,7 +1491,7 @@ std::string Model::json() const {
     }
     u+="\n ]";
     if (!b.range.empty()) {
-        u+=",\n \"bereik\": {";
+        u+=",\n \"range\": {";
         bool first=true;
         for (auto& [k,v]:b.parameters) if (auto it=b.range.find(k);it!=b.range.end()) {
             u+=(first?"":", ")+std::string("\"")+k+"\": ["+number(it->second.first)+", "+number(it->second.second)+"]";
@@ -1484,7 +1504,7 @@ std::string Model::json() const {
 }
 std::string Model::recipe() const {
     const auto& r=b_->compute();
-    std::string u="{\"naam\": \""+b_->name+"\", \"ops\": [";
+    std::string u="{\"name\": \""+b_->name+"\", \"ops\": [";
     bool first=true;
     for (auto& x:r) if (x) { u+=(first?"\n  ":",\n  ")+text(x->op); first=false; }
     return u+"\n]}\n";
@@ -1672,15 +1692,15 @@ Provenance Model::provenance(const std::string& face) const {
                     x.grip=v.empty()?b.param_name(d.step,delta[0].first):v;
                     x.value=b.filled_in_value(d.step,delta[0].first);
                 }
-            } else if (kernel_op(b.steps[d.step].op).a.at(0).s=="verschuif") {
-                x.grip=b.steps[d.step].name+".afstand";
-                x.value=b.filled_in_value(d.step,find_path(b.steps[d.step].op,"afstand"));
+            } else if (kernel_op(b.steps[d.step].op).a.at(0).s=="offset_faces") {
+                x.grip=b.steps[d.step].name+".distance";
+                x.value=b.filled_in_value(d.step,find_path(b.steps[d.step].op,"distance"));
             }
         } else if (g.nm->source[g.f]>=0) {
             const auto& br=g.h->sources[g.nm->source[g.f]];
             const int k=b.step(br.name);
             if (k>=0) {
-                const char* p=br.kind=="afschuin"?"afstand":br.kind=="afrond"?"straal":br.kind=="offset"?"afstand":"dikte";
+                const char* p=br.kind=="chamfer"?"distance":br.kind=="fillet"?"radius":br.kind=="offset"?"distance":"thickness";
                 const auto path=find_path(b.steps[k].op,p);
                 const auto v=b.bare_variable(*node(b.steps[k].op,path));
                 x.grip=v.empty()?br.name+"."+p:v;
@@ -1705,41 +1725,41 @@ void Model::push(const std::string& face,double s) {
         const auto& d=h.surfaces[nm.surface[f]];
         const int k=d.step;
         const W& op=kernel_op(b.steps[k].op);
-        if (d.source<0) { b.push_shape(k,d,s*(op.a[0].s=="min"?-1:1)); return; }
-        if (op.a[0].s=="verschuif" && b.steps[k].references.size()==1) {
-            b.increase(k,find_path(b.steps[k].op,"afstand"),s);
-            b.message="parameter "+b.steps[k].name+".afstand";
+        if (d.source<0) { b.push_shape(k,d,s*(op.a[0].s=="subtract"?-1:1)); return; }
+        if (op.a[0].s=="offset_faces" && b.steps[k].references.size()==1) {
+            b.increase(k,find_path(b.steps[k].op,"distance"),s);
+            b.message="parameter "+b.steps[k].name+".distance";
             return;
         }
     } else if (nm.source[f]>=0) {
         const auto& br=h.sources[nm.source[f]];
         const int k=b.step(br.name);
-        if (k>=0 && (br.kind=="schil" || br.kind=="verdik" || br.kind=="offset")) {
-            b.increase(k,find_path(b.steps[k].op,br.kind=="offset"?"afstand":"dikte"),s);
-            b.message="parameter "+br.name+(br.kind=="offset"?".afstand":".dikte");
+        if (k>=0 && (br.kind=="shell" || br.kind=="thicken" || br.kind=="offset")) {
+            b.increase(k,find_path(b.steps[k].op,br.kind=="offset"?"distance":"thickness"),s);
+            b.message="parameter "+br.name+(br.kind=="offset"?".distance":".thickness");
             return;
         }
         if (k>=0 && edge && br.size>0) {
             const NP n=nm.normal[f];
-            if (br.kind=="afschuin") {
+            if (br.kind=="chamfer") {
                 const double sin_t=norm(cross(n,after));
                 require(sin_t>1e-6,"push: chamfer parallel to its face");
-                b.increase(k,find_path(b.steps[k].op,"afstand"),-s/sin_t);
-                b.message="parameter "+br.name+".afstand";
+                b.increase(k,find_path(b.steps[k].op,"distance"),-s/sin_t);
+                b.message="parameter "+br.name+".distance";
                 return;
             }
             const double c=std::sqrt(std::max(0.,(1+dot(after,nb))/2)); // cos(phi/2)
             require(c>1e-6 && c<1-1e-9,"push: fillet without angle");
             const NP mid=rk.samples[rk.samples.size()/2];
             const double sense=dot(n,mid-nm.inner[f])>0?-1:1; // sphere: radius smaller
-            b.increase(k,find_path(b.steps[k].op,"straal"),sense*s/(1/c-1));
-            b.message="parameter "+br.name+".straal";
+            b.increase(k,find_path(b.steps[k].op,"radius"),sense*s/(1/c-1));
+            b.message="parameter "+br.name+".radius";
             return;
         }
     }
     W e=w_list();
     e.a={w_number(s)};
-    b.add_direct("verschuif",nm.faces[f],e);
+    b.add_direct("offset_faces",nm.faces[f],e);
 }
 
 void Model::displace(const std::string& face,P v) {
@@ -1765,32 +1785,32 @@ void Model::displace(const std::string& face,P v) {
             path.push_back(1);
             const W* x=&kernel_op(op).a.at(1);
             Motion tr;
-            while (x->kind=='[' && x->a.size()>1 && (x->a[0].s=="draai" || x->a[0].s=="patroon")) {
-                if (x->a[0].s=="draai") tr=tr.after(rotation({},point3(x->a[2]),num(x->a[3])));
+            while (x->kind=='[' && x->a.size()>1 && (x->a[0].s=="rotate" || x->a[0].s=="pattern")) {
+                if (x->a[0].s=="rotate") tr=tr.after(rotation({},point3(x->a[2]),num(x->a[3])));
                 x=&x->a[1]; path.push_back(1);
             }
             NP l=tr.inverse().rotate(d);
             const std::string s=x->a.at(0).s;
-            if (s=="cyl" || s=="kegel") { const NP u=axis_of(x->a.back()); l=l-u*dot(l,u); }
-            if (s=="omw") l.z=0;
+            if (s=="cyl" || s=="cone") { const NP u=axis_of(x->a.back()); l=l-u*dot(l,u); }
+            if (s=="revolved") l.z=0;
             const double c[3]={l.x,l.y,l.z};
-            const int place=s=="omw"?2:1;
+            const int place=s=="revolved"?2:1;
             for (int i=0;i<3;++i) if (c[i]!=0) { auto q=path; q.insert(q.end(),{place,i}); b.increase(k,q,c[i]); }
-            b.message="parameter "+b.steps[k].name+"."+(s=="bol"||s=="torus"?"centrum":"basis");
+            b.message="parameter "+b.steps[k].name+"."+(s=="sphere"||s=="torus"?"center":"base");
             return;
         }
         const W& op=kernel_op(b.steps[k].op);
-        if (op.a[0].s=="verplaats" && b.steps[k].references.size()==1) {
-            const auto path=find_path(b.steps[k].op,"verschuiving");
+        if (op.a[0].s=="move_faces" && b.steps[k].references.size()==1) {
+            const auto path=find_path(b.steps[k].op,"translation");
             const double c[3]={d.x,d.y,d.z};
             for (int i=0;i<3;++i) { auto q=path; q.push_back(i); b.increase(k,q,c[i]); }
-            b.message="parameter "+b.steps[k].name+".verschuiving";
+            b.message="parameter "+b.steps[k].name+".translation";
             return;
         }
     }
     W e=w_list();
     e.a={w_point(d)};
-    b.add_direct("verplaats",nm.faces[f],e);
+    b.add_direct("move_faces",nm.faces[f],e);
 }
 
 namespace {
@@ -1827,31 +1847,31 @@ void Model::rotate(const std::string& face,P point,P axis,double degrees) {
         const auto& dr=h.surfaces[nm.surface[f]];
         const int k=dr.step;
         W& op=kernel_op(b.steps[k].op);
-        if (dr.source<0 && dr.kind!=0 && op.a.size()>1 && !(op.a[1].kind=='[' && op.a[1].a.at(0).s=="patroon")) {
+        if (dr.source<0 && dr.kind!=0 && op.a.size()>1 && !(op.a[1].kind=='[' && op.a[1].a.at(0).s=="pattern")) {
             // A curved face of a shape: the shape rotates (the axis of the hole, the position of the notch).
             const Motion created=rotation(c,a,degrees);
             W& v=op.a[1];
             // Rotating about an axis parallel to that of the shape (or a sphere) is translating: the shape
             // stays straight.
-            if (v.a.at(0).s!="draai") {
+            if (v.a.at(0).s!="rotate") {
                 const W fill=b.filled_in(v,b.values());
                 const std::string vs=fill.a.at(0).s;
-                const bool round=vs=="bol" || vs=="torus" || vs=="omw";
+                const bool round=vs=="sphere" || vs=="torus" || vs=="revolved";
                 NP u{0,0,1};
-                if (vs=="cyl" || vs=="kegel") u=axis_of(fill.a.back());
-                if ((vs=="cyl" || vs=="kegel" || round) && (vs=="bol" || std::abs(std::abs(dot(u,a))-1)<1e-12)) {
-                    const int place=vs=="omw"?2:1;
+                if (vs=="cyl" || vs=="cone") u=axis_of(fill.a.back());
+                if ((vs=="cyl" || vs=="cone" || round) && (vs=="sphere" || std::abs(std::abs(dot(u,a))-1)<1e-12)) {
+                    const int place=vs=="revolved"?2:1;
                     const NP o=point3(fill.a.at(place)),d=created(o)-o;
                     std::vector<int> path;
                     if (&kernel_op(b.steps[k].op)!=&b.steps[k].op) path.push_back(2);
                     path.insert(path.end(),{1,place});
                     const double x[3]={d.x,d.y,d.z};
                     for (int i=0;i<3;++i) if (um(x[i])!=0) { auto q=path; q.push_back(i); b.increase(k,q,x[i]); }
-                    b.message="parameter "+b.steps[k].name+(vs=="bol"||vs=="torus"?".centrum":".basis")+" (rotation about a parallel axis)";
+                    b.message="parameter "+b.steps[k].name+(vs=="sphere"||vs=="torus"?".center":".base")+" (rotation about a parallel axis)";
                     return;
                 }
             }
-            if (v.a.at(0).s=="draai") {
+            if (v.a.at(0).s=="rotate") {
                 const W fill=b.filled_in(v,b.values());
                 const NP c0=point3(fill.a[4]),s0=point3(fill.a[5]);
                 const Motion old=translation(s0).after(rotation(c0,point3(fill.a[2]),num(fill.a[3])));
@@ -1862,10 +1882,10 @@ void Model::rotate(const std::string& face,P point,P axis,double degrees) {
                 v.a[2]=w_point(axis2); v.a[3]=w_number(angle); v.a[4]=w_point(c0); v.a[5]=w_point(s);
             } else {
                 W x=w_list();
-                x.a={w_text("draai"),v,w_point(a),w_number(degrees),w_point(c),w_point({})};
+                x.a={w_text("rotate"),v,w_point(a),w_number(degrees),w_point(c),w_point({})};
                 v=std::move(x);
             }
-            b.message="parameter "+b.steps[k].name+".graden";
+            b.message="parameter "+b.steps[k].name+".degrees";
             return;
         }
     }
@@ -1877,7 +1897,7 @@ void Model::rotate(const std::string& face,P point,P axis,double degrees) {
     const NP q=c+n*dot(n,nm.inner[f]-c);
     W e=w_list();
     e.a={w_point(r),w_point(q),w_number(degrees)};
-    b.add_direct("lossing",nm.faces[f],e);
+    b.add_direct("draft",nm.faces[f],e);
 }
 
 void Model::remove(const std::string& face) {
@@ -1891,7 +1911,7 @@ void Model::remove(const std::string& face) {
     if (nm.surface[f]>=0) {
         const auto& dr=h.surfaces[nm.surface[f]];
         const std::string s=kernel_op(b.steps[dr.step].op).a.at(0).s;
-        if (dr.source<0 && (s=="min" || s=="plus")) { b.remove_step(dr.step,b.message); return; }
+        if (dr.source<0 && (s=="subtract" || s=="add")) { b.remove_step(dr.step,b.message); return; }
     } else if (nm.source[f]>=0 && edge) {
         const auto& br=h.sources[nm.source[f]];
         const int k=b.step(br.name);
@@ -1906,12 +1926,12 @@ void Model::remove(const std::string& face) {
             }
         }
     }
-    b.add_direct("verwijder",nm.faces[f],W{});
+    b.add_direct("delete_faces",nm.faces[f],W{});
 }
 
 void Model::set_radius(const std::string& face,double r) {
     require(r>0,"radius: must be positive");
-    const auto g=choose(*b_,face,"straal");
+    const auto g=choose(*b_,face,"radius");
     const Naming nm=*g.nm;
     const History h=*g.h;
     const int f=g.f;
@@ -1919,9 +1939,9 @@ void Model::set_radius(const std::string& face,double r) {
     if (nm.source[f]>=0) {
         const auto& br=h.sources[nm.source[f]];
         const int k=b.step(br.name);
-        require(k>=0 && br.kind=="afrond","radius: "+nm.faces[f]+" is not a fillet");
-        b.set_number(k,find_path(b.steps[k].op,"straal"),r);
-        b.message="parameter "+br.name+".straal";
+        require(k>=0 && br.kind=="fillet","radius: "+nm.faces[f]+" is not a fillet");
+        b.set_number(k,find_path(b.steps[k].op,"radius"),r);
+        b.message="parameter "+br.name+".radius";
         return;
     }
     require(nm.surface[f]>=0,"radius: "+nm.faces[f]+" does not come from the tree");
@@ -1929,9 +1949,9 @@ void Model::set_radius(const std::string& face,double r) {
     require(dr.source<0 && (dr.kind==1 || dr.kind==3 || dr.kind==4),"radius: "+nm.faces[f]+" is not a cylinder, sphere or torus");
     const int k=dr.step;
     const std::string v=shape_name(b.steps[k].op);
-    require(v=="cyl" || v=="bol" || v=="torus","radius: shape "+v+" has no single radius");
-    b.set_number(k,find_path(b.steps[k].op,v=="torus"?"buisstraal":"straal"),r);
-    b.message="parameter "+b.steps[k].name+".straal";
+    require(v=="cyl" || v=="sphere" || v=="torus","radius: shape "+v+" has no single radius");
+    b.set_number(k,find_path(b.steps[k].op,v=="torus"?"tube_radius":"radius"),r);
+    b.message="parameter "+b.steps[k].name+".radius";
 }
 
 void Model::set_size(const std::string& face,double x) {
@@ -1989,7 +2009,7 @@ std::vector<Model::FaceInfo> Model::faces_info() const {
         // On a planar face the centroid lies exactly in the plane (the mesh is float).
         if (v.kind==FaceKind::plane) c=c-nm.normal[f]*dot(nm.normal[f],c-nm.inner[f]);
         x.middle=cp(c);
-        x.total_area=area;
+        x.area=area;
         out.push_back(x);
     }
     return out;
@@ -2010,10 +2030,10 @@ std::vector<Model::EdgeInfo> Model::edges_info() const {
         NP sum;
         for (std::size_t j=1;j<q.size();++j) { const double l=norm(q[j]-q[j-1]); L+=l; sum=sum+(q[j]+q[j-1])*(l/2); }
         x.length=L;
-        if (q.size()==2) { x.kind="lijn"; x.middle=cp((a+e)/2.); out.push_back(x); continue; }
+        if (q.size()==2) { x.kind="line"; x.middle=cp((a+e)/2.); out.push_back(x); continue; }
         x.middle=cp(L>0?sum/L:a);
         // Circle (arc): all samples at equal distance from the center through three points, in one plane.
-        x.kind="kromme";
+        x.kind="curve";
         const NP p1=k(0),p2=k(1./3),p3=k(2./3);
         const NP u1=p2-p1,u2=p3-p1,n=cross(u1,u2);
         const double nn=dot(n,n);
@@ -2022,7 +2042,7 @@ std::vector<Model::EdgeInfo> Model::edges_info() const {
             const double r=norm(p1-m);
             bool circle=r>0;
             for (auto& p:q) circle=circle && std::abs(norm(p-m)-r)<=1e-7*std::max(1.,r) && std::abs(dot(p-m,n))<=1e-7*std::max(1.,r)*std::sqrt(nn);
-            if (circle) { x.kind="cirkel"; x.radius=r; }
+            if (circle) { x.kind="circle"; x.radius=r; }
         }
         out.push_back(x);
     }
@@ -2031,10 +2051,10 @@ std::vector<Model::EdgeInfo> Model::edges_info() const {
 
 // ---------------------------------------------------------------- recipes for other parts of the API
 RecipeOutcome build_ops(const std::string& ops) {
-    const std::string bank="[{\"naam\":\"lichaam\",\"ops\":["+ops+"]}]";
+    const std::string bank="[{\"name\":\"solid\",\"ops\":["+ops+"]}]";
     wkern::FeatRecipe extra;
     wkern::SweepRecipe sweep_op;
-    auto make=wkern::find_recipe(bank,"lichaam",&extra,&sweep_op);
+    auto make=wkern::find_recipe(bank,"solid",&extra,&sweep_op);
     require(bool(make),"recipe unreadable");
     require(!sweep_op,"sweep in a composite recipe");
     RecipeOutcome u;

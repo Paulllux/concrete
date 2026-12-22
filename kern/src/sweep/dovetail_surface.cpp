@@ -13,18 +13,21 @@
 // transitions at multiples of a power of one half (the B-spline gets a knot there: sweep_wall halves, the measurement
 // divides in four). Only if the map keeps its sense everywhere (Jacobian positive on a dense grid) and stays inside
 // the old surface; otherwise the face stays as it was.
+#include "core/threads.h"
 #include "sweep/sweep_body.h"
 #include <algorithm>
 #include <cstdlib>
+#include <exception>
 #include <iostream>
 #include <memory>
 #include "core/libm.h"
+#include "core/instr.h"
 
 namespace wkern::body_sweep {
 bool edge_split(Shell&,int,double,int);   // sweep/dovetail_tips.cpp
 double closest_place(const Curve&,V3);      // sweep/dovetail_tips.cpp
 namespace {
-bool trace() {static bool s=std::getenv("WKERN_TRIMSPOOR")!=nullptr; return s;}
+bool trace() {static bool s=std::getenv("WKERN_TRIM_TRACE")!=nullptr; return s;}
 
 struct LocalEdge {int id;std::function<V2(double)> uv;};
 std::vector<LocalEdge> edges(const Face& v,size_t l) {
@@ -80,23 +83,32 @@ bool dyadic(const std::vector<double>& target,std::vector<double>& b) {
 
 // Coons map of the square onto the region within four sides (chains of curves): lower (P0 -> P1, x), right (P1 -> P2,
 // y), upper (P2 -> P3, in the running direction from right to left), left (P3 -> P0, from top to bottom).
-template<class Z> V2 coons(const Z& z,double x,double y) {
-    const V2 o=z[0](x),r=z[1](y),b=z[2](1-x),l=z[3](1-y);
-    const V2 P0=z[0](0),P1=z[1](0),P2=z[2](0),P3=z[3](0);
+using Sides=std::array<Side,4>;
+// From the places on the four sides at x and y and the four corners.
+V2 coons(V2 o,V2 r,V2 b,V2 l,const std::array<V2,4>& P,double x,double y) {
     V2 p;
     for(int k=0;k<2;++k)
         p[k]=(1-y)*o[k]+y*b[k]+(1-x)*l[k]+x*r[k]
-            -((1-x)*(1-y)*P0[k]+x*(1-y)*P1[k]+x*y*P2[k]+(1-x)*y*P3[k]);
+            -((1-x)*(1-y)*P[0][k]+x*(1-y)*P[1][k]+x*y*P[2][k]+(1-x)*y*P[3][k]);
     return p;
 }
-// Check of a map on a grid of N x N cells: inside the old surface and in every cell both triangles with the sense of
+std::array<V2,4> corners(const Sides& z) {return {z[0](0),z[1](0),z[2](0),z[3](0)};}
+V2 coons(const Sides& z,double x,double y) {return coons(z[0](x),z[1](y),z[2](1-x),z[3](1-y),corners(z),x,y);}
+// Check of the map on a grid of N x N cells: inside the old surface and in every cell both triangles with the sense of
 // the loop. Gives the smallest sine of the angle between the derivatives (in the parameters), or -1.
-template<class F> double check(const F& psi,int N,double sense) {
-    std::vector<V2> p((N+1)*(N+1));
-    for(int i=0;i<=N;++i) for(int j=0;j<=N;++j) {
-        V2 q=psi(double(i)/N,double(j)/N);
-        if(!(q[0]>=-1e-9 && q[0]<=1+1e-9 && q[1]>=-1e-9 && q[1]<=1+1e-9)) return -1;
-        p[i*(N+1)+j]=q;
+double check(const Sides& z,int N,double sense) {
+    std::vector<V2> p((N+1)*(N+1)),right(N+1),left(N+1);
+    const auto P=corners(z);
+    for(int i=0;i<=N;++i) {
+        const double x=double(i)/N;
+        const V2 lower=z[0](x),upper=z[2](1-x);
+        for(int j=0;j<=N;++j) {
+            const double y=double(j)/N;
+            if(!i) {right[j]=z[1](y);left[j]=z[3](1-y);}
+            V2 q=coons(lower,right[j],upper,left[j],P,x,y);
+            if(!(q[0]>=-1e-9 && q[0]<=1+1e-9 && q[1]>=-1e-9 && q[1]<=1+1e-9)) return -1;
+            p[i*(N+1)+j]=q;
+        }
     }
     double smallest=1;
     for(int i=0;i<N;++i) for(int j=0;j<N;++j) {
@@ -131,7 +143,7 @@ Afb find(const std::vector<UV>& loop,int& choices_from) {
     }
     double area=0;
     for(auto& q:many) for(int i=0;i<M;++i) area+=kr(q[i],q[i+1]);
-    if(!(std::abs(area)>0)) return {};
+    if(!(instr::abs(area)>0)) return {};
     const double sense=area>0?1:-1;
     // turning angle at every vertex (start of edge k)
     auto touch=[](const std::function<V2(double)>& f,bool end) {
@@ -158,7 +170,7 @@ Afb find(const std::vector<UV>& loop,int& choices_from) {
         for(size_t j=0;j+1<l.size();++j) {sum+=l[j];d.push_back(sum/std::max(until,1e-300));}
         return d;
     };
-    auto sides=[&](const std::array<size_t,4>& angle,int variant,auto piece,std::array<Side,4>& z) {
+    auto sides=[&](const std::array<size_t,4>& angle,int variant,auto piece,Sides& z) {
         std::array<std::vector<double>,4> d;
         for(int i=0;i<4;++i) d[i]=targets(angle,i);
         for(int i=0;i<4;++i) {
@@ -207,33 +219,41 @@ Afb find(const std::vector<UV>& loop,int& choices_from) {
     for(size_t a=0;a<m;++a) for(size_t b=a+1;b<m;++b) for(size_t c=b+1;c<m;++c) for(size_t d=c+1;d<m;++d)
     for(int variant=0;variant<5;++variant) {
         std::array<size_t,4> angle{cand[a],cand[b],cand[c],cand[d]};
-        std::array<Side,4> z;
+        Sides z;
         if(!sides(angle,variant,fast,z)) continue;
-        double q=check([&](double x,double y){return coons(z,x,y);},48,sense);
+        double q=check(z,48,sense);
         if(q>1e-3) choices.push_back({q,angle,variant});
     }
     std::stable_sort(choices.begin(),choices.end(),[](auto& x,auto& y){return x.q>y.q;});
     choices_from=int(choices.size());
     for(size_t i=0;i<choices.size() && i<3;++i) {
-        auto Z=std::make_shared<std::array<Side,4>>();
+        auto Z=std::make_shared<Sides>();
         if(!sides(choices[i].angle,choices[i].variant,[&](size_t k){return row[k].uv;},*Z)) continue;
-        Afb psi=[Z](double x,double y){return coons(*Z,x,y);};
-        if(check(psi,96,sense)>0) return psi;
+        if(check(*Z,96,sense)>0) return [Z](double x,double y){return coons(*Z,x,y);};
     }
     return {};
 }
 
-bool own(Shell& s,size_t fi) {
-    Face& v=s.faces[fi];
-    if(!v.f || v.uv.size()!=1 || v.pinch) return false;
+// The Coons map for a face; an error waits until the map is asked for.
+struct Map {Afb psi;int choices=0;bool tried=false;std::exception_ptr error;};
+Map map_of(const Face& v) {
+    Map m;
+    if(!v.f || v.uv.size()!=1 || v.pinch) return m;
+    m.tried=true;
     std::vector<UV> loop;
     for(auto& r:edges(v,0)) loop.push_back(r.uv);
-    int choices=0;
-    Afb psi=find(loop,choices);
-    if(!psi) {
-        if(trace()) std::cerr<<"own surface face "<<fi<<": no Coons map ("<<choices<<" choices)\n";
+    try {m.psi=find(loop,m.choices);}
+    catch(...) {m.error=std::current_exception();}
+    return m;
+}
+bool own(Shell& s,size_t fi,const Map& m) {
+    if(m.error) std::rethrow_exception(m.error);
+    if(!m.psi) {
+        if(trace() && m.tried) std::cerr<<"own surface face "<<fi<<": no Coons map ("<<m.choices<<" choices)\n";
         return false;
     }
+    Face& v=s.faces[fi];
+    const Afb psi=m.psi;
     const Field f=v.f;
     v.own=[f,psi](double x,double y){V2 p=psi(x,y);return f(std::clamp(p[0],0.,1.),std::clamp(p[1],0.,1.));};
     v.rule_check=false;
@@ -326,7 +346,7 @@ bool neck(Shell& s,size_t fi) {
     auto point=[&](size_t k,double t)->int {
         const int id=row[k].id;
         if(!id) return -1;
-        const auto& e=s.edges[std::abs(id)-1];
+        const auto& e=s.edges[instr::abs(id)-1];
         if(t==0) return id>0?e.a:e.b;
         const V2 q=row[k].uv(t);
         const V3 x=g(q[0],q[1]);
@@ -334,7 +354,7 @@ bool neck(Shell& s,size_t fi) {
         if(!(norm(e.f(tr)-x)<1e-9*std::max(1.,norm(x)))) return -1;
         s.points.push_back(e.f(tr));
         const int iq=int(s.points.size())-1;
-        if(!edge_split(s,std::abs(id)-1,tr,iq)) {s.points.pop_back();return -1;}
+        if(!edge_split(s,instr::abs(id)-1,tr,iq)) {s.points.pop_back();return -1;}
         return iq;
     };
     // first check that both end points can be made (no collapsed edge)
@@ -356,7 +376,7 @@ bool neck(Shell& s,size_t fi) {
     const size_t n2=r2.size();
     auto end=[&](const LocalEdge& r)->int {
         if(!r.id) return -1;
-        const auto& e=s.edges[std::abs(r.id)-1];
+        const auto& e=s.edges[instr::abs(r.id)-1];
         return r.id>0?e.b:e.a;
     };
     size_t ea=n2,eb=n2;
@@ -379,14 +399,23 @@ bool neck(Shell& s,size_t fi) {
 // Every free face with a swallowtail (Face::apex) or a fold in the surface (Face::fold) from first on gets a surface of
 // its own where possible.
 int own_surfaces(Shell& s,size_t first) {
+    std::vector<size_t> face;
+    for(size_t fi=first;fi<s.faces.size();++fi)
+        if((!s.faces[fi].apex.empty() || s.faces[fi].fold) && !s.faces[fi].uv.empty()) face.push_back(fi);
+    // A map depends on the loops of its face alone. Look for all of them together; a neck changes the loops of other
+    // faces too, so after the first one they are looked for one by one.
+    std::vector<Map> map(face.size());
+    threads::for_all(face.size(),[&](size_t i){map[i]=map_of(s.faces[face[i]]);});
     int n=0;
-    const size_t end=s.faces.size();
-    for(size_t fi=first;fi<end;++fi) {
-        if((s.faces[fi].apex.empty() && !s.faces[fi].fold) || s.faces[fi].uv.empty()) continue;
-        if(own(s,fi)) {++n;continue;}
+    bool split=false;
+    for(size_t i=0;i<face.size();++i) {
+        const size_t fi=face[i];
+        if(own(s,fi,split?map_of(s.faces[fi]):map[i])) {++n;continue;}
         if(s.faces[fi].apex.empty()) continue;
         const size_t created=s.faces.size();
-        if(neck(s,fi) && own(s,fi) && own(s,created)) n+=2;
+        if(!neck(s,fi)) continue;
+        split=true;
+        if(own(s,fi,map_of(s.faces[fi])) && own(s,created,map_of(s.faces[created]))) n+=2;
     }
     return n;
 }
