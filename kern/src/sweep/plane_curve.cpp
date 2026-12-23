@@ -35,6 +35,34 @@ bool settle(const PlaneFunction& f,Xy& q,double reach) {
     }
     return false;
 }
+// A function on [0, 1] by its values in the Chebyshev points: interpolant and integral from 0 (Mason and Handscomb 2003, 2.4.4 and 6.3).
+// On a traced piece it is good to many digits, but where the trace stepped over a sharp turn it is not: it only says where to begin.
+struct Interpolant {
+    static constexpr int count=12;
+    using Values=std::array<double,count>;
+    std::array<double,count+1> c{},integral{};
+    static double node(int k) { return .5+.5*wave(2*k+1); }
+    Interpolant()=default;
+    explicit Interpolant(const Values& f) {
+        for (int j=0;j<count;++j) for (int k=0;k<count;++k) c[std::size_t(j)]+=f[std::size_t(k)]*wave(j*(2*k+1))*(j?2.:1.)/count;
+        integral[1]=.5*(c[0]-.5*c[2]);
+        for (int j=2;j<=count;++j) integral[std::size_t(j)]=(c[std::size_t(j)-1]-(j<count?c[std::size_t(j)+1]:0))/(4*j);
+        integral[0]=-sum(integral,0);
+    }
+    double operator()(double x) const { return sum(c,x); }
+    double until(double x) const { return sum(integral,x); }
+private:
+    static double wave(int i) {                        // cos(i pi / (2 count))
+        static const auto table=[] { std::array<double,4*count> w{}; for (int k=0;k<4*count;++k) w[std::size_t(k)]=dmath::cos(k*3.14159265358979323846/(2*count)); return w; }();
+        return table[std::size_t(i%(4*count))];
+    }
+    static double sum(const std::array<double,count+1>& a,double x) {
+        const double z=2*x-1;
+        double p=0,q=0;
+        for (int j=count;j>0;--j) { const double s=2*z*p-q+a[std::size_t(j)]; q=p; p=s; }
+        return z*p-q+a[0];
+    }
+};
 }
 
 std::vector<Xy> trace(const PlaneFunction& f,const std::vector<Xy>& nodes,std::size_t from,Xy inward,double step,std::size_t& to) {
@@ -96,12 +124,14 @@ Series<2> smooth_arc(const PlaneFunction& f,const std::vector<Xy>& traced,Xy sca
         require(settle(f,q,end_tolerance),"envelope: end of a contact curve does not lie on it");
         off[e]=node-q;
     }
-    // The point of piece i over the share x of its chord, and the length of the curve per unit of x there.
-    auto over=[&](std::size_t i,double x,double* speed) {
+    // The point of piece i over the share x of its chord. off: in, about its distance from the chord; out, that distance. speed: the length of
+    // the curve per unit of x there.
+    auto over=[&](std::size_t i,double x,double& off,double* speed) {
         const Xy c=points[i+1]-points[i];
         const double l=length(c);
         const Xy m{-c[1]/l,c[0]/l};
-        Xy q=points[i]+x*c;
+        const Xy start=points[i]+x*c;
+        Xy q=start+off*m;
         for (int k=0;k<20;++k) {
             const auto g=f(q[0],q[1]);
             const double across=g[1]*m[0]+g[2]*m[1],w=-g[0]/across;
@@ -110,12 +140,21 @@ Series<2> smooth_arc(const PlaneFunction& f,const std::vector<Xy>& traced,Xy sca
             if (speed) *speed=l*dmath::hypot(g[1],g[2])/instr::abs(across);
             if (instr::abs(w)<1e-11*l || instr::abs(w)<1e-15*(1+length(q))) break;
         }
+        off=dot(q-start,m);
         return q;
     };
+    struct Piece { Interpolant off,speed; };
+    std::vector<Piece> piece;
+    for (std::size_t i=0;i+1<n;++i) {
+        Interpolant::Values w{},v{};
+        for (int k=0;k<Interpolant::count;++k) over(i,Interpolant::node(k),w[std::size_t(k)],&v[std::size_t(k)]);
+        piece.push_back({Interpolant(w),Interpolant(v)});
+    }
+    auto place=[&](std::size_t i,double x,double* speed) { double w=piece[i].off(x); return over(i,x,w,speed); };
     auto stretch=[&](std::size_t i,double x) {                 // Gauss-Legendre with 6 points: a piece turns by a quarter radian at most
         constexpr double z[3]={.2386191860831969,.6612093864662645,.9324695142031521},w[3]={.4679139345726910,.3607615730481386,.1713244923791704};
         double r=0,v=0;
-        for (int k=0;k<3;++k) for (int side:{-1,1}) { over(i,.5*x*(1+side*z[k]),&v); r+=w[k]*v; }
+        for (int k=0;k<3;++k) for (int side:{-1,1}) { place(i,.5*x*(1+side*z[k]),&v); r+=w[k]*v; }
         return .5*x*r;
     };
     std::vector<double> at{0};
@@ -126,14 +165,16 @@ Series<2> smooth_arc(const PlaneFunction& f,const std::vector<Xy>& traced,Xy sca
         if (s==1) return traced.back();
         const double l=s*whole;
         const auto i=std::min(std::max<std::size_t>(std::size_t(std::upper_bound(at.begin(),at.end(),l)-at.begin()),1),n-1)-1;
+        const Interpolant& speed=piece[i].speed;
         double x=(l-at[i])/(at[i+1]-at[i]),v=1;
+        for (int k=0;k<4;++k) x=std::clamp(x+(l-at[i]-speed.until(x))/speed(x),0.,1.);
         for (int k=0;k<12;++k) {
-            over(i,x,&v);
+            place(i,x,&v);
             const double d=(l-at[i]-stretch(i,x))/v;
             x+=d;
-            if (instr::abs(d)*v<1e-13*(1+whole)) break;
+            if (instr::abs(d)<1e-8 || instr::abs(d)*v<1e-13*(1+whole)) break;       // quadratic: the next step is its square
         }
-        return over(i,x,nullptr)+(1-s)*off[0]+s*off[1];
+        return place(i,x,nullptr)+(1-s)*off[0]+s*off[1];
     },{0,1},2e-12,1e-6,"envelope: contact curve too rough for its interpolant");
     for (std::size_t j=0;j<2;++j) r.scale(j,scale[j],shift[j]);
     return r;

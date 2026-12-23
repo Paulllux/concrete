@@ -91,10 +91,14 @@ double lagrange0(const std::vector<double>& e,const std::vector<double>& y) {
 }
 
 // Which sides and corners of a patch a triangle or a point lies at: a bit per side and one per corner.
-using Mask=std::uint64_t;
-constexpr int mask_sides=32;
-constexpr Mask at_side(int z) { return Mask(1)<<z; }
-constexpr Mask at_corner(int h) { return Mask(1)<<(mask_sides+h); }
+struct Mask {
+    std::uint64_t sides=0,corners=0;
+    constexpr Mask& operator|=(const Mask& o) { sides|=o.sides; corners|=o.corners; return *this; }
+    constexpr bool meets(const Mask& o) const { return ((sides&o.sides)|(corners&o.corners))!=0; }
+};
+constexpr int mask_sides=64;
+constexpr Mask at_side(int z) { return {std::uint64_t(1)<<z,0}; }
+constexpr Mask at_corner(int h) { return {0,std::uint64_t(1)<<h}; }
 
 // The triangle mesh of a patch, for the starting points and the tangent places.
 struct Net {
@@ -417,7 +421,7 @@ struct Work : std::enable_shared_from_this<Work> {
             auto id=[w=t_now+1](int i,int j){return j*w+i;};
             constexpr int r=2;
             for(int j=0;j<nv;++j) for(int i=0;i<t_now;++i) {
-                Mask m=0;
+                Mask m;
                 const std::array<bool,4> at{j<r,i>=t_now-r,j>=nv-r,i<r};
                 for(int z=0;z<4;++z) {
                     if(at[size_t(z)]) m|=at_side(z);
@@ -447,7 +451,7 @@ struct Work : std::enable_shared_from_this<Work> {
                 }
                 auto append=[&](int p,int q,int s) {
                     V2 mid=mul2(1./3,plus2(l.uv[p],plus2(l.uv[q],l.uv[s])));
-                    Mask msk=0;
+                    Mask msk;
                     for(int y=0;y<l.n();++y) {
                         if(instr::abs(l.inner(y,mid))<2.5*l.magnitude) msk|=at_side(y);
                         if(length2(min2(mid,l.dom[y]))<2.5*l.magnitude) msk|=at_corner(y);
@@ -555,7 +559,7 @@ struct Work : std::enable_shared_from_this<Work> {
             for(int z=0;z<l.n();++z) {
                 Mask m=at_corner(z);
                 int v=(z+l.n()-1)%l.n();
-                if(l.pole[z]) m|=at_side(z)|at_corner((z+1)%l.n());
+                if(l.pole[z]) {m|=at_side(z);m|=at_corner((z+1)%l.n());}
                 if(l.pole[v]) m|=at_side(v);
                 r.push_back({l.angle3[z],m});
             }
@@ -778,8 +782,8 @@ struct Work : std::enable_shared_from_this<Work> {
                 else if(length2(min2(A.middle[p->t],A.middle[q->t]))<3*A.magnitude) return;
             }
             if(const auto* c=masks(p->l,q->l)) for(auto [ma,mb]:*c)
-                if(((A.near[p->t]&ma) && (B.near[q->t]&mb)) ||
-                   (p->l==q->l && (A.near[q->t]&ma) && (B.near[p->t]&mb))) return;
+                if((A.near[p->t].meets(ma) && B.near[q->t].meets(mb)) ||
+                   (p->l==q->l && A.near[q->t].meets(ma) && B.near[p->t].meets(mb))) return;
             ++checked;
             V3 tp[3],tq[3];
             for(int m=0;m<3;++m) {tp[m]=A.xyz[A.tri[p->t][m]];tq[m]=B.xyz[B.tri[q->t][m]];}
