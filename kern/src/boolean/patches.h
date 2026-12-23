@@ -1,5 +1,6 @@
 #pragma once
 #include "nurbs/box_tree.h"
+#include "blend/rolling_ball.h"
 #include "nurbs/nurbs.h"
 #include <array>
 #include <optional>
@@ -31,8 +32,12 @@ namespace wkern::patches {
 nurbs::Solid sew(const parameters::W& solid);
 // Sew B-spline patches (also with knots) into a closed shell; free planar edge loops become faces.
 nurbs::Solid sew_patches(const std::vector<free11::Patch>& laps);
+// Ruled surfaces between consecutive closed sections, piece j of one to piece j of the next, closed by its planar ends.
+nurbs::Solid loft(const std::vector<std::vector<nurbs::Curve>>& sections);
 nurbs::Solid unite(const nurbs::Solid& a,const nurbs::Solid& b);
 nurbs::Solid boolean(const nurbs::Solid& a,const nurbs::Solid& b,char kind);
+// Operations on one solid keep the search trees of its patches for the next one. For a solid that is finished: drop those of this thread.
+void forget_trees();
 // The parts of k before and after t, and the boxes around the pieces of a patch (at least sixteen per direction).
 std::pair<nurbs::Curve,nurbs::Curve> clip(nurbs::Curve k,double t);
 std::vector<box_tree::Box> patch_boxes(const free11::Patch&);
@@ -44,7 +49,13 @@ std::vector<box_tree::Box> patch_boxes(const free11::Patch&);
 //   faces_a   intersect only these faces of a (empty: all).
 //   on_b      (out) every face of a lies on the boundary of b, decided exactly (coincident with a face of b): for a
 //             difference with the same sense a is then a part of b and the empty result is proven.
-struct Options { bool open_b=false,parts=false,imprint=false; std::vector<int> faces_a; bool* on_b=nullptr; };
+// difference: with '*', filled with a - b as well when both follow from the same regions (no coincident faces).
+struct Options {
+    bool open_b=false,parts=false,imprint=false;
+    std::vector<int> faces_a;
+    bool* on_b=nullptr;
+    std::optional<nurbs::Solid>* difference=nullptr;
+};
 nurbs::Solid boolean(const nurbs::Solid& a,const nurbs::Solid& b,char kind,const Options&);
 // Separate shells side by side in one solid (a tool of separate parts for booleans).
 nurbs::Solid together(const std::vector<nurbs::Solid>& parts);
@@ -68,6 +79,8 @@ std::optional<nurbs::Solid> move_seams(const nurbs::Solid& g,const nurbs::Solid&
 std::optional<nurbs::Solid> as_patches(const nurbs::Solid& g);
 // Two cylinders of equal radius whose axes cross (exact): they touch in two points and meet in two ellipses.
 bool equal_crossing(const nurbs::Analytic& a,const nurbs::Analytic& b);
+// The surface of a face, and whether its outside is that of the surface.
+rolling_ball::Surface surface_of(const nurbs::Field& v,bool& sense);
 // The cylinder of which a rational Bezier patch is a piece to within the rounding of its poles (boolean/patches_round.cpp).
 std::optional<nurbs::Analytic> cylinder_of(const free11::Patch& l);
 // g with that cylinder as the label of every patch that crosses an equal cylinder of other; nothing if there is none.
@@ -106,5 +119,12 @@ Implicit implicit_face(nurbs::P c,nurbs::P n);
 std::optional<Implicit> implicit(const nurbs::Analytic&);
 struct LoopOutcome { std::vector<std::array<double,2>> points; bool decided=true; std::string reason; };
 LoopOutcome loop_points(const free11::Patch&,const Implicit&,double u0,double u1,double v0,double v1);
+// The same for two patches without an implicit form. Every closed intersection loop crosses one of these parameter lines of the
+// first patch: the curve, which parameter is fixed (0: u, 1: v), its value, and the range of the other. pieces: where the
+// patches do meet; every such loop crosses a line inside one of them, and a crossing found elsewhere is rounding beside a touch point.
+struct Region { double u0=0,u1=1,v0=0,v1=1; };
+struct LoopLine { nurbs::Curve k; int axis=0; double fixed=0,t0=0,t1=1; };
+struct LoopLines { std::vector<LoopLine> lines; std::vector<box_tree::Box> pieces; bool decided=true; std::string reason; };
+LoopLines loop_lines(const free11::Patch& a,const Region& ra,const free11::Patch& b,const Region& rb);
 nurbs::Solid build(const parameters::W& ops);
 }

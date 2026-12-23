@@ -1,0 +1,61 @@
+[
+ {
+  "name": "BB:swept/fine-thread-with-sharp-crests",
+  "group": "brepbench swept",
+  "ops": [
+   [
+    "swept",
+    {
+     "tool": [
+      "cuboid",
+      [
+       4.5,
+       -8,
+       -0.45
+      ],
+      [
+       12,
+       8,
+       0.45
+      ]
+     ],
+     "motion": [
+      "screw",
+      {
+       "axis": [
+        [
+         0,
+         0,
+         0
+        ],
+        [
+         0,
+         0,
+         1
+        ]
+       ],
+       "from": -180,
+       "to": 7380,
+       "pitch": 1
+      }
+     ],
+     "workpiece": [
+      "cylinder",
+      [
+       0,
+       0,
+       0
+      ],
+      [
+       0,
+       0,
+       20
+      ],
+      5
+     ],
+     "operation": "difference"
+    }
+   ]
+  ]
+ }
+]

@@ -1,0 +1,61 @@
+[
+ {
+  "name": "BB:thicken/spherical-cap-outward",
+  "group": "brepbench thicken",
+  "parameters": {
+   "radius": 10,
+   "half_angle": 53.13010235415598,
+   "thickness": 2
+  },
+  "kinds": {
+   "half_angle": "angle"
+  },
+  "ops": [
+   [
+    "base",
+    [
+     "sphere",
+     [
+      0,
+      0,
+      0
+     ],
+     "=radius"
+    ]
+   ],
+   [
+    "intersect",
+    [
+     "box",
+     [
+      "=-radius - 1",
+      "=-radius - 1",
+      "=radius*cosd(half_angle)"
+     ],
+     [
+      "=2*radius + 2",
+      "=2*radius + 2",
+      "=radius - radius*cosd(half_angle) + 1"
+     ]
+    ]
+   ],
+   [
+    "thicken",
+    {
+     "kind": "faces",
+     "points": [
+      [
+       "=radius*sind(half_angle/2)*cosd(30)",
+       "=radius*sind(half_angle/2)*sind(30)",
+       "=radius*cosd(half_angle/2)"
+      ]
+     ]
+    },
+    "=thickness",
+    {
+     "side": "outside"
+    }
+   ]
+  ]
+ }
+]

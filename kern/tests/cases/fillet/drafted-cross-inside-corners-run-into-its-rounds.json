@@ -1,0 +1,56 @@
+[
+ {
+  "name": "BB:fillet/drafted-cross-inside-corners-run-into-its-rounds",
+  "parameters": {},
+  "requirements": [],
+  "ops": [
+   [
+    "nurbs"
+   ],
+   [
+    "blocks",
+    [
+     [
+      -60,
+      -20,
+      0
+     ],
+     [
+      120,
+      40,
+      40
+     ]
+    ],
+    [
+     [
+      -20,
+      -60,
+      0
+     ],
+     [
+      40,
+      120,
+      40
+     ]
+    ]
+   ],
+   [
+    "draft",
+    2
+   ],
+   [
+    "fillet",
+    "all",
+    8
+   ],
+   [
+    "unite"
+   ],
+   [
+    "fillet",
+    "inside",
+    8
+   ]
+  ]
+ }
+]

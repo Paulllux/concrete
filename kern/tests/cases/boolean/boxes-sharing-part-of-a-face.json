@@ -1,0 +1,40 @@
+[
+ {
+  "name": "BB:boolean/boxes-sharing-part-of-a-face",
+  "group": "brepbench boolean",
+  "ops": [
+   [
+    "base",
+    [
+     "box",
+     [
+      0,
+      0,
+      0
+     ],
+     [
+      10,
+      10,
+      10
+     ]
+    ]
+   ],
+   [
+    "add",
+    [
+     "box",
+     [
+      5,
+      0,
+      10
+     ],
+     [
+      10,
+      10,
+      10
+     ]
+    ]
+   ]
+  ]
+ }
+]

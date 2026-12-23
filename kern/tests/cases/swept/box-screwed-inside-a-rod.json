@@ -1,0 +1,62 @@
+[
+ {
+  "name": "BB:swept/box-screwed-inside-a-rod",
+  "parameters": {},
+  "requirements": [],
+  "ops": [
+   [
+    "swept",
+    {
+     "tool": [
+      "cuboid",
+      [
+       2.5,
+       -0.5,
+       2
+      ],
+      [
+       3.5,
+       0.5,
+       3
+      ]
+     ],
+     "motion": [
+      "screw",
+      {
+       "axis": [
+        [
+         0,
+         0,
+         0
+        ],
+        [
+         0,
+         0,
+         1
+        ]
+       ],
+       "from": 0,
+       "to": 720,
+       "pitch": 4
+      }
+     ],
+     "workpiece": [
+      "cylinder",
+      [
+       0,
+       0,
+       0
+      ],
+      [
+       0,
+       0,
+       20
+      ],
+      5
+     ],
+     "operation": "difference"
+    }
+   ]
+  ]
+ }
+]

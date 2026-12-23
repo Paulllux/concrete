@@ -1,0 +1,57 @@
+[
+ {
+  "name": "BB:swept/ball-thread-groove",
+  "group": "brepbench swept",
+  "ops": [
+   [
+    "swept",
+    {
+     "tool": [
+      "sphere",
+      [
+       5,
+       0,
+       -2
+      ],
+      1
+     ],
+     "motion": [
+      "screw",
+      {
+       "axis": [
+        [
+         0,
+         0,
+         0
+        ],
+        [
+         0,
+         0,
+         1
+        ]
+       ],
+       "from": 0,
+       "to": 2160,
+       "pitch": 4
+      }
+     ],
+     "workpiece": [
+      "cylinder",
+      [
+       0,
+       0,
+       0
+      ],
+      [
+       0,
+       0,
+       20
+      ],
+      5
+     ],
+     "operation": "difference"
+    }
+   ]
+  ]
+ }
+]

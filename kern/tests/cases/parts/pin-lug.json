@@ -1,0 +1,38 @@
+[
+ {
+  "name": "BB:parts/pin-lug",
+  "group": "brepbench parts",
+  "ops": [
+   [
+    "base",
+    [
+     "box",
+     [
+      0,
+      -5,
+      0
+     ],
+     [
+      80,
+      10,
+      40
+     ]
+    ]
+   ],
+   [
+    "subtract",
+    [
+     "cyl",
+     [
+      60,
+      -6,
+      20
+     ],
+     8,
+     12,
+     "y"
+    ]
+   ]
+  ]
+ }
+]

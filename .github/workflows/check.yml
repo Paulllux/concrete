@@ -1,0 +1,96 @@
+# Every push and pull request: all cases on Linux must give the outcomes of the Windows build bit for bit
+# (kern/tests/outcomes.json), and no finding of the sanitizers or of clang-tidy.
+name: check
+
+on: [push, pull_request, workflow_dispatch]
+
+permissions:
+  contents: read
+
+env:
+  RUNNER_OPTIONS: -DKERNEL_NAME=Concrete -DKERNEL_BINARY=brep-bench-concrete
+
+jobs:
+  gcc:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build
+        run: |
+          g++ --version | head -1
+          cmake -S kern -B build -DCMAKE_BUILD_TYPE=Release $RUNNER_OPTIONS -DCMAKE_RUNTIME_OUTPUT_DIRECTORY="$PWD/bin"
+          cmake --build build -j 4 -- -k
+          bin/brep-bench-concrete --version
+      - name: All cases against Windows
+        run: python3 -I kern/tools/platform_test.py bin/brep-bench-concrete --cases kern/tests/cases --compare kern/tests/outcomes.json --jobs 4
+      - name: 1 against 8 threads, and the fingerprint of Windows
+        run: |
+          set -o pipefail
+          bin/project_test | tail -1
+          out=$(bin/stress_test --n 1000 --check 8 | tail -1); echo "$out"
+          echo "$out" | grep -q "bit for bit equal (6374149e66aba3dc)"
+
+  asan-ubsan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      LOGS: ${{ github.workspace }}/reports
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build
+        run: |
+          sudo apt-get update -q && sudo apt-get install -y -q clang
+          sudo sysctl -w vm.mmap_rnd_bits=28
+          cmake -S kern -B build -DCMAKE_BUILD_TYPE=RelWithDebInfo -DCMAKE_CXX_COMPILER=clang++ $RUNNER_OPTIONS \
+            -DCMAKE_CXX_FLAGS="-fsanitize=address,undefined -fno-sanitize=vptr -fno-omit-frame-pointer" \
+            -DCMAKE_EXE_LINKER_FLAGS="-fsanitize=address,undefined" -DCMAKE_RUNTIME_OUTPUT_DIRECTORY="$PWD/bin"
+          cmake --build build -j 4 --target brepbench
+      - name: Cases
+        run: |
+          mkdir -p "$LOGS"
+          export ASAN_OPTIONS="detect_leaks=0:abort_on_error=1:log_path=$LOGS/asan"
+          export UBSAN_OPTIONS="halt_on_error=1:print_stacktrace=1:log_path=$LOGS/ubsan"
+          python3 -I kern/tools/platform_test.py bin/brep-bench-concrete --cases kern/tests/cases --compare kern/tests/outcomes.json --jobs 4 \
+            --filter '^(boolean|chamfer|fillet|primitives|tangent|singular|geometry|draft|loft|shell|feature)/'
+      - name: Reports
+        if: always()
+        run: |
+          if compgen -G "$LOGS/*" > /dev/null; then cat "$LOGS"/* | head -200; exit 1; fi
+
+  tsan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build
+        run: |
+          sudo apt-get update -q && sudo apt-get install -y -q clang
+          sudo sysctl -w vm.mmap_rnd_bits=28
+          cmake -S kern -B build -DCMAKE_BUILD_TYPE=RelWithDebInfo -DCMAKE_CXX_COMPILER=clang++ $RUNNER_OPTIONS \
+            -DCMAKE_CXX_FLAGS="-fsanitize=thread -fno-omit-frame-pointer" -DCMAKE_EXE_LINKER_FLAGS="-fsanitize=thread" \
+            -DCMAKE_RUNTIME_OUTPUT_DIRECTORY="$PWD/bin"
+          cmake --build build -j 4 --target stress_test brepbench
+      - name: 1 against 8 threads
+        run: |
+          set -o pipefail
+          export TSAN_OPTIONS="halt_on_error=1:second_deadlock_stack=1"
+          out=$(bin/stress_test --n 200 --check 8 | tail -1); echo "$out"
+          echo "$out" | grep -q "bit for bit equal"
+      - name: Swept solids, 8 threads
+        run: |
+          export TSAN_OPTIONS="halt_on_error=1:second_deadlock_stack=1:log_path=$PWD/tsan" WKERN_THREADS=8
+          python3 -I kern/tools/platform_test.py bin/brep-bench-concrete --cases kern/tests/cases --compare kern/tests/outcomes.json --jobs 1 \
+            --filter '^swept/(tumbling-cube|tumbling-torus-crossed-difference|hypoid|tapered)' || { cat tsan.* | head -200; exit 1; }
+
+  clang-tidy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - name: clang-tidy (kern/.clang-tidy)
+        run: |
+          sudo apt-get update -q && sudo apt-get install -y -q clang clang-tidy
+          cmake -S kern -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER=clang++ -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
+          tidy=$(command -v run-clang-tidy || command -v run-clang-tidy-18 || echo /usr/lib/llvm-18/bin/run-clang-tidy)
+          "$tidy" -p build -j 4 -quiet -config-file kern/.clang-tidy 'kern/(src|api|apps)/'

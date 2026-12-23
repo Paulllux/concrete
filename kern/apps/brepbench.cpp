@@ -328,7 +328,7 @@ const char* type(const BRep& b,const Face& f) {
 int run_main(int argc,const std::vector<std::string>& argv) {
     using namespace wkern;
     if (argc==2 && argv[1]=="--version") {
-        std::cout<<KERNEL_NAME " 13 (brep-bench 1.23)\n";
+        std::cout<<KERNEL_NAME " 14 (brep-bench 1.23)\n";
         return 0;
     }
     std::cout<<std::setprecision(17);
@@ -445,7 +445,7 @@ int run_main(int argc,const std::vector<std::string>& argv) {
                 step_done(time());
             } else {
                 auto m=body_sweep::measure(s);
-                write_stl(body_sweep::mesh(s),stl,m.volume);
+                write_thin_stl(body_sweep::mesh(s),stl,m.volume);
                 std::map<std::string,std::size_t> faces;
                 for(auto& v:s.faces) ++faces[v.d.type=="spline"?"other":v.d.type];
                 Answer().field("volume",m.volume).field("area",m.area).faces(faces).ending(time());

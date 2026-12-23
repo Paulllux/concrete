@@ -1,0 +1,176 @@
+[
+ {
+  "name": "BB:boolean/rotary-valve-ports",
+  "group": "brepbench boolean",
+  "parameters": {
+   "open_port": 1,
+   "shift": 0.001
+  },
+  "kinds": {
+   "open_port": "count"
+  },
+  "ops": [
+   [
+    "round",
+    {
+     "solid": [
+      [
+       "base",
+       [
+        "cyl",
+        [
+         0,
+         0,
+         0
+        ],
+        11,
+        12,
+        "z"
+       ]
+      ],
+      [
+       "subtract",
+       [
+        "cyl",
+        [
+         0,
+         0,
+         0
+        ],
+        8,
+        12,
+        "z"
+       ]
+      ]
+     ]
+    }
+   ],
+   [
+    "subtract",
+    [
+     "revolution",
+     {
+      "o": [
+       0,
+       0,
+       0
+      ],
+      "axis": [
+       0,
+       0,
+       1
+      ],
+      "x": [
+       1,
+       0,
+       0
+      ],
+      "sketch": [
+       [
+        3,
+        7
+       ],
+       [
+        9,
+        7
+       ],
+       [
+        9,
+        12
+       ],
+       [
+        3,
+        12
+       ]
+      ],
+      "angle": 60
+     }
+    ]
+   ],
+   [
+    "add",
+    {
+     "round": [
+      [
+       "round",
+       {
+        "solid": [
+         [
+          "base",
+          [
+           "cyl",
+           [
+            0,
+            0,
+            0
+           ],
+           14,
+           12,
+           "z"
+          ]
+         ],
+         [
+          "subtract",
+          [
+           "cyl",
+           [
+            0,
+            0,
+            0
+           ],
+           11,
+           12,
+           "z"
+          ]
+         ]
+        ]
+       }
+      ],
+      [
+       "subtract",
+       [
+        "revolution",
+        {
+         "o": [
+          0,
+          0,
+          0
+         ],
+         "axis": [
+          0,
+          0,
+          1
+         ],
+         "x": [
+          "=cos(pi/3 + (1 - 2*open_port)*shift)",
+          "=sin(pi/3 + (1 - 2*open_port)*shift)",
+          0
+         ],
+         "sketch": [
+          [
+           3,
+           10
+          ],
+          [
+           9,
+           10
+          ],
+          [
+           9,
+           15
+          ],
+          [
+           3,
+           15
+          ]
+         ],
+         "angle": 60
+        }
+       ]
+      ]
+     ]
+    }
+   ]
+  ]
+ }
+]

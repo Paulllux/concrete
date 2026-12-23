@@ -1,0 +1,49 @@
+[
+ {
+  "name": "BB:swept/annular-sector-screwed-into-itself",
+  "group": "brepbench swept",
+  "parameters": {},
+  "ops": [
+   [
+    "swept",
+    {
+     "tool": [
+      "ring_sector",
+      [
+       2,
+       5
+      ],
+      [
+       0,
+       5
+      ],
+      [
+       0,
+       90
+      ]
+     ],
+     "motion": [
+      "screw",
+      {
+       "axis": [
+        [
+         0,
+         0,
+         0
+        ],
+        [
+         0,
+         0,
+         1
+        ]
+       ],
+       "from": 0,
+       "to": 540,
+       "pitch": "=2*pi"
+      }
+     ]
+    }
+   ]
+  ]
+ }
+]

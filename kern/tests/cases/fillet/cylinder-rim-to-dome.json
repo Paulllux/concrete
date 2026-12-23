@@ -1,0 +1,43 @@
+[
+ {
+  "name": "BB:fillet/cylinder-rim-to-dome",
+  "group": "brepbench fillet",
+  "ops": [
+   [
+    "base",
+    [
+     "cyl",
+     [
+      0,
+      0,
+      0
+     ],
+     5,
+     10,
+     "z"
+    ]
+   ],
+   [
+    "fillet",
+    {
+     "kind": "edges",
+     "list": [
+      [
+       [
+        -5.0,
+        -5.0,
+        10.0
+       ],
+       [
+        5.0,
+        5.0,
+        10.0
+       ]
+      ]
+     ]
+    },
+    5
+   ]
+  ]
+ }
+]

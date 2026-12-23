@@ -1,0 +1,35 @@
+[
+ {
+  "name": "BB:tangent/ice-cream-cone",
+  "group": "brepbench tangent",
+  "ops": [
+   [
+    "base",
+    [
+     "sphere",
+     [
+      0,
+      0,
+      0
+     ],
+     15
+    ]
+   ],
+   [
+    "add",
+    [
+     "cone",
+     [
+      0,
+      0,
+      -25
+     ],
+     0,
+     12,
+     16,
+     "z"
+    ]
+   ]
+  ]
+ }
+]

@@ -1,0 +1,25 @@
+[
+ {
+  "name": "BB:geometry/hyperboloid",
+  "group": "brepbench geometry",
+  "ops": [
+   [
+    "nurbs"
+   ],
+   [
+    "base",
+    [
+     "quadric",
+     [
+      9,
+      -4,
+      0,
+      -144
+     ],
+     -6,
+     6
+    ]
+   ]
+  ]
+ }
+]

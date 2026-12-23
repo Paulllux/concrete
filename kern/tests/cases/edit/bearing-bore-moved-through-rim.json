@@ -1,0 +1,68 @@
+[
+ {
+  "name": "BB:edit/bearing-bore-moved-through-rim",
+  "group": "brepbench edit",
+  "parameters": {
+   "breakout": 1,
+   "step": 1
+  },
+  "kinds": {
+   "breakout": "count"
+  },
+  "ops": [
+   [
+    "round",
+    {
+     "solid": [
+      [
+       "base",
+       [
+        "cyl",
+        [
+         0,
+         0,
+         0
+        ],
+        10,
+        6,
+        "z"
+       ]
+      ],
+      [
+       "subtract",
+       [
+        "cyl",
+        [
+         4,
+         0,
+         0
+        ],
+        4,
+        6,
+        "z"
+       ]
+      ]
+     ]
+    }
+   ],
+   [
+    "move_faces",
+    {
+     "kind": "faces",
+     "points": [
+      [
+       8,
+       0,
+       3
+      ]
+     ]
+    },
+    [
+     "=2 + (2*breakout - 1)*step",
+     0,
+     0
+    ]
+   ]
+  ]
+ }
+]

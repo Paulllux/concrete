@@ -1,0 +1,53 @@
+[
+ {
+  "name": "BB:sweep/mitered-pipe-on-cube-edges",
+  "group": "brepbench sweep",
+  "ops": [
+   [
+    "base",
+    [
+     "sweep",
+     {
+      "profile": [
+       [
+        "circle",
+        [
+         0,
+         0,
+         0
+        ],
+        2
+       ]
+      ],
+      "path": [
+       "polygon_path",
+       [
+        [
+         0,
+         0,
+         0
+        ],
+        [
+         30,
+         0,
+         0
+        ],
+        [
+         30,
+         30,
+         0
+        ],
+        [
+         30,
+         30,
+         30
+        ]
+       ],
+       "miter"
+      ]
+     }
+    ]
+   ]
+  ]
+ }
+]

@@ -1,0 +1,36 @@
+[
+ {
+  "name": "BB:tangent/equal-cylinders-crossing-a-hair-apart",
+  "group": "brepbench tangent",
+  "ops": [
+   [
+    "base",
+    [
+     "cyl",
+     [
+      -7,
+      0,
+      0
+     ],
+     3.5,
+     14,
+     "x"
+    ]
+   ],
+   [
+    "intersect",
+    [
+     "cyl",
+     [
+      0,
+      -7,
+      0.0002
+     ],
+     3.5,
+     14,
+     "y"
+    ]
+   ]
+  ]
+ }
+]

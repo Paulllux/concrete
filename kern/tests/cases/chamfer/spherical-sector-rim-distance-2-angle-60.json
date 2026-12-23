@@ -1,0 +1,64 @@
+[
+ {
+  "name": "BB:chamfer/spherical-sector-rim-distance-2-angle-60",
+  "group": "brepbench chamfer",
+  "ops": [
+   [
+    "base",
+    [
+     "sphere",
+     [
+      0,
+      0,
+      0
+     ],
+     5
+    ]
+   ],
+   [
+    "intersect",
+    [
+     "cone",
+     [
+      0,
+      0,
+      0
+     ],
+     0,
+     8,
+     6,
+     "z"
+    ]
+   ],
+   [
+    "chamfer",
+    {
+     "kind": "edges",
+     "list": [
+      [
+       [
+        -4.0,
+        -4.0,
+        3.0
+       ],
+       [
+        4.0,
+        4.0,
+        3.0
+       ]
+      ]
+     ]
+    },
+    {
+     "distance": 2,
+     "angle": 60,
+     "face": [
+      1.7320508075688774,
+      0.9999999999999999,
+      1.5
+     ]
+    }
+   ]
+  ]
+ }
+]

@@ -1,0 +1,95 @@
+[
+ {
+  "name": "BB:swept/spline-bar-screwed-through-rod",
+  "group": "brepbench swept",
+  "ops": [
+   [
+    "swept",
+    {
+     "tool": [
+      "spline_bar",
+      [
+       0,
+       0,
+       0
+      ],
+      [
+       0,
+       1,
+       0
+      ],
+      [
+       -8,
+       8
+      ],
+      [
+       [
+        3.5,
+        0
+       ],
+       [
+        4.5,
+        -1.5
+       ],
+       [
+        8,
+        -1.5
+       ],
+       [
+        12,
+        -1
+       ],
+       [
+        12,
+        1
+       ],
+       [
+        8,
+        1.5
+       ],
+       [
+        4.5,
+        1.5
+       ]
+      ]
+     ],
+     "motion": [
+      "screw",
+      {
+       "axis": [
+        [
+         0,
+         0,
+         0
+        ],
+        [
+         0,
+         0,
+         1
+        ]
+       ],
+       "from": -90,
+       "to": 1350,
+       "pitch": 6
+      }
+     ],
+     "workpiece": [
+      "cylinder",
+      [
+       0,
+       0,
+       0
+      ],
+      [
+       0,
+       0,
+       20
+      ],
+      5
+     ],
+     "operation": "difference"
+    }
+   ]
+  ]
+ }
+]

@@ -1,0 +1,229 @@
+[
+ {
+  "name": "BB:swept/drum-with-rounded-ends-pushed-through-plate",
+  "group": "brepbench swept",
+  "parameters": {
+   "length": 20,
+   "width": 10,
+   "thickness": 4,
+   "tilt": 0,
+   "radius": 2,
+   "rounded": 0,
+   "flat": 0,
+   "span": 8
+  },
+  "kinds": {
+   "tilt": "angle",
+   "rounded": "count"
+  },
+  "ops": [
+   [
+    "if",
+    "=rounded == 0",
+    [
+     "swept",
+     {
+      "tool": [
+       "cylinder",
+       [
+        "=(length/2) - span/2",
+        "=(((-2.5*radius - thickness/2)/cosd(tilt))*sind(tilt))",
+        "=(-2.5*radius)"
+       ],
+       [
+        "=(length/2) + span/2",
+        "=(((-2.5*radius - thickness/2)/cosd(tilt))*sind(tilt))",
+        "=(-2.5*radius)"
+       ],
+       "=radius"
+      ],
+      "motion": [
+       "translate",
+       [
+        0,
+        "=((thickness + 6*radius)/cosd(tilt))*sind(tilt)",
+        "=((thickness + 6*radius)/cosd(tilt))*cosd(tilt)"
+       ]
+      ],
+      "workpiece": [
+       "cuboid",
+       [
+        0,
+        "=-width/2",
+        0
+       ],
+       [
+        "=length",
+        "=width/2",
+        "=thickness"
+       ]
+      ],
+      "operation": "difference"
+     }
+    ]
+   ],
+   [
+    "if",
+    "=rounded == 1",
+    [
+     "swept",
+     {
+      "tool": [
+       "revolved_profile",
+       [
+        "=(length/2) + span/2",
+        "=(((-2.5*radius - thickness/2)/cosd(tilt))*sind(tilt))",
+        "=(-2.5*radius)"
+       ],
+       [
+        -1,
+        0,
+        0
+       ],
+       [
+        [
+         "arc",
+         [
+          0,
+          "=flat"
+         ],
+         [
+          "=(radius - flat)",
+          "=radius"
+         ],
+         [
+          "=(radius - flat)",
+          "=flat"
+         ],
+         "=(radius - flat)"
+        ],
+        [
+         "line",
+         [
+          "=(radius - flat)",
+          "=radius"
+         ],
+         [
+          "=span",
+          "=radius"
+         ]
+        ]
+       ]
+      ],
+      "motion": [
+       "translate",
+       [
+        0,
+        "=((thickness + 6*radius)/cosd(tilt))*sind(tilt)",
+        "=((thickness + 6*radius)/cosd(tilt))*cosd(tilt)"
+       ]
+      ],
+      "workpiece": [
+       "cuboid",
+       [
+        0,
+        "=-width/2",
+        0
+       ],
+       [
+        "=length",
+        "=width/2",
+        "=thickness"
+       ]
+      ],
+      "operation": "difference"
+     }
+    ]
+   ],
+   [
+    "if",
+    "=rounded == 2",
+    [
+     "swept",
+     {
+      "tool": [
+       "revolved_profile",
+       [
+        "=(length/2) + span/2",
+        "=(((-2.5*radius - thickness/2)/cosd(tilt))*sind(tilt))",
+        "=(-2.5*radius)"
+       ],
+       [
+        -1,
+        0,
+        0
+       ],
+       [
+        [
+         "arc",
+         [
+          0,
+          "=flat"
+         ],
+         [
+          "=(radius - flat)",
+          "=radius"
+         ],
+         [
+          "=(radius - flat)",
+          "=flat"
+         ],
+         "=(radius - flat)"
+        ],
+        [
+         "line",
+         [
+          "=(radius - flat)",
+          "=radius"
+         ],
+         [
+          "=span - (radius - flat)",
+          "=radius"
+         ]
+        ],
+        [
+         "arc",
+         [
+          "=span - (radius - flat)",
+          "=radius"
+         ],
+         [
+          "=span",
+          "=flat"
+         ],
+         [
+          "=span - (radius - flat)",
+          "=flat"
+         ],
+         "=(radius - flat)"
+        ]
+       ]
+      ],
+      "motion": [
+       "translate",
+       [
+        0,
+        "=((thickness + 6*radius)/cosd(tilt))*sind(tilt)",
+        "=((thickness + 6*radius)/cosd(tilt))*cosd(tilt)"
+       ]
+      ],
+      "workpiece": [
+       "cuboid",
+       [
+        0,
+        "=-width/2",
+        0
+       ],
+       [
+        "=length",
+        "=width/2",
+        "=thickness"
+       ]
+      ],
+      "operation": "difference"
+     }
+    ]
+   ]
+  ]
+ }
+]

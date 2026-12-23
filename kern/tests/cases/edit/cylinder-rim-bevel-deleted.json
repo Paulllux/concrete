@@ -1,0 +1,50 @@
+[
+ {
+  "name": "BB:edit/cylinder-rim-bevel-deleted",
+  "group": "brepbench edit",
+  "ops": [
+   [
+    "base",
+    [
+     "cyl",
+     [
+      0,
+      0,
+      0
+     ],
+     6,
+     8,
+     "z"
+    ]
+   ],
+   [
+    "add",
+    [
+     "cone",
+     [
+      0,
+      0,
+      8
+     ],
+     6,
+     4,
+     2,
+     "z"
+    ]
+   ],
+   [
+    "delete_faces",
+    {
+     "kind": "faces",
+     "points": [
+      [
+       5,
+       0,
+       9
+      ]
+     ]
+    }
+   ]
+  ]
+ }
+]

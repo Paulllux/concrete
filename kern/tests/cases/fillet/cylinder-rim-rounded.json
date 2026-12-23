@@ -1,0 +1,48 @@
+[
+ {
+  "name": "BB:fillet/cylinder-rim-rounded",
+  "group": "brepbench fillet",
+  "parameters": {
+   "radius": 5,
+   "height": 10,
+   "round": 1
+  },
+  "ops": [
+   [
+    "base",
+    [
+     "cyl",
+     [
+      0,
+      0,
+      0
+     ],
+     "=radius",
+     "=height",
+     "z"
+    ]
+   ],
+   [
+    "fillet",
+    {
+     "kind": "edges",
+     "list": [
+      [
+       [
+        "=-radius",
+        "=-radius",
+        "=height"
+       ],
+       [
+        "=radius",
+        "=radius",
+        "=height"
+       ]
+      ]
+     ]
+    },
+    "=round"
+   ]
+  ]
+ }
+]

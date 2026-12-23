@@ -1,0 +1,30 @@
+[
+ {
+  "name": "BB:spline/pipe-on-twisted-cubic",
+  "ops": [
+   [
+    "spline11",
+    "normal",
+    {
+     "radius": [
+      8
+     ],
+     "bezier_xyz": [
+      0,
+      0,
+      0,
+      12,
+      16,
+      0,
+      26,
+      8,
+      0,
+      24,
+      0,
+      16
+     ]
+    }
+   ]
+  ]
+ }
+]

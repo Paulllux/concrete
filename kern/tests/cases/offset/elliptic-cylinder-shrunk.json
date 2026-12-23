@@ -1,0 +1,31 @@
+[
+ {
+  "name": "BB:offset/elliptic-cylinder-shrunk",
+  "group": "brepbench offset",
+  "ops": [
+   [
+    "nurbs"
+   ],
+   [
+    "base",
+    [
+     "ellipse_prism",
+     [
+      0,
+      0,
+      0
+     ],
+     [
+      5,
+      3
+     ],
+     10
+    ]
+   ],
+   [
+    "offset",
+    -1
+   ]
+  ]
+ }
+]

@@ -315,6 +315,10 @@ static void halve(Hull& r,const Face& f) {
         r.faces.push_back(std::move(half));
     }
 }
+void add_face(Hull& r,Face f) {
+    if (whole_sphere(f)) halve(r,f);
+    else r.faces.push_back(std::move(f));
+}
 
 Hull read_step_text(const std::string& text,bool multiple,bool voids) {
     const File b(text);
@@ -370,8 +374,7 @@ Hull read_step_text(const std::string& text,bool multiple,bool voids) {
                 if (bound.type=="FACE_OUTER_BOUND") w.loops.insert(w.loops.begin(),l);
                 else w.loops.push_back(l);
             }
-            if (whole_sphere(w)) halve(r,w);
-            else r.faces.push_back(std::move(w));
+            add_face(r,std::move(w));
         }
     };
     int shells=0;
@@ -397,7 +400,7 @@ Hull read_step_text(const std::string& text,bool multiple,bool voids) {
 }
 
 // The connected parts of a hull (faces that share edges), each as a hull of its own.
-std::vector<Hull> parts(const Hull& r) {
+std::vector<Hull> parts(const Hull& r,std::vector<std::vector<int>>* faces) {
     const std::size_t n=r.faces.size();
     std::vector<std::size_t> parent(n);
     for (std::size_t i=0;i<n;++i) parent[i]=i;
@@ -416,7 +419,8 @@ std::vector<Hull> parts(const Hull& r) {
     std::map<std::pair<std::size_t,int>,int> new_point;
     for (std::size_t i=0;i<n;++i) {
         const std::size_t w=locate(i);
-        if (part[w]==n) { part[w]=out.size(); out.emplace_back(); out.back().deviation=r.deviation; }
+        if (part[w]==n) { part[w]=out.size(); out.emplace_back(); out.back().deviation=r.deviation; if (faces) faces->emplace_back(); }
+        if (faces) (*faces)[part[w]].push_back(int(i));
         Hull& d=out[part[w]];
         const std::size_t dn=part[w];
         Face v=r.faces[i];

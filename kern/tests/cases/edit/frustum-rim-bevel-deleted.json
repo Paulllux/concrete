@@ -1,0 +1,51 @@
+[
+ {
+  "name": "BB:edit/frustum-rim-bevel-deleted",
+  "group": "brepbench edit",
+  "ops": [
+   [
+    "base",
+    [
+     "cone",
+     [
+      0,
+      0,
+      0
+     ],
+     6,
+     3.5,
+     5,
+     "z"
+    ]
+   ],
+   [
+    "add",
+    [
+     "cone",
+     [
+      0,
+      0,
+      5
+     ],
+     3.5,
+     2,
+     1,
+     "z"
+    ]
+   ],
+   [
+    "delete_faces",
+    {
+     "kind": "faces",
+     "points": [
+      [
+       2.75,
+       0,
+       5.5
+      ]
+     ]
+    }
+   ]
+  ]
+ }
+]

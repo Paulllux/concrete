@@ -1,0 +1,68 @@
+[
+ {
+  "name": "BB:edit/hemisphere-rim-round-deleted",
+  "group": "brepbench edit",
+  "ops": [
+   [
+    "base",
+    [
+     "sphere",
+     [
+      0,
+      0,
+      0
+     ],
+     5
+    ]
+   ],
+   [
+    "intersect",
+    [
+     "cyl",
+     [
+      0,
+      0,
+      0
+     ],
+     6,
+     6,
+     "z"
+    ]
+   ],
+   [
+    "fillet",
+    {
+     "kind": "edges",
+     "list": [
+      [
+       [
+        -5,
+        -5,
+        0
+       ],
+       [
+        5,
+        5,
+        0
+       ]
+      ]
+     ]
+    },
+    1
+   ],
+   [
+    "delete_faces",
+    {
+     "kind": "faces",
+     "points": [
+      [
+       4.620983133994804,
+       0,
+       0.3363010339995828
+      ]
+     ]
+    }
+   ]
+  ]
+ }
+]

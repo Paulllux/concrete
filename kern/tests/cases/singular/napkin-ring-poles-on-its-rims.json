@@ -1,0 +1,53 @@
+[
+ {
+  "name": "BB:singular/napkin-ring-poles-on-its-rims",
+  "group": "brepbench singular",
+  "ops": [
+   [
+    "base",
+    [
+     "rotate",
+     [
+      "sphere",
+      [
+       0,
+       0,
+       0
+      ],
+      5
+     ],
+     [
+      0,
+      1,
+      0
+     ],
+     36.86989764584402,
+     [
+      0,
+      0,
+      0
+     ],
+     [
+      0,
+      0,
+      0
+     ]
+    ]
+   ],
+   [
+    "subtract",
+    [
+     "cyl",
+     [
+      0,
+      0,
+      -6
+     ],
+     3,
+     12,
+     "z"
+    ]
+   ]
+  ]
+ }
+]

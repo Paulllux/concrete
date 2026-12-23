@@ -1,0 +1,64 @@
+[
+ {
+  "name": "BB:offset/countersunk-plate-grown",
+  "group": "brepbench offset",
+  "ops": [
+   [
+    "round",
+    {
+     "solid": [
+      [
+       "base",
+       [
+        "box",
+        [
+         -20,
+         -20,
+         0
+        ],
+        [
+         40,
+         40,
+         10
+        ]
+       ]
+      ],
+      [
+       "subtract",
+       [
+        "cyl",
+        [
+         0,
+         0,
+         -1
+        ],
+        4,
+        8,
+        "z"
+       ]
+      ],
+      [
+       "subtract",
+       [
+        "cone",
+        [
+         0,
+         0,
+         6
+        ],
+        4,
+        9,
+        5,
+        "z"
+       ]
+      ]
+     ]
+    }
+   ],
+   [
+    "offset",
+    1
+   ]
+  ]
+ }
+]

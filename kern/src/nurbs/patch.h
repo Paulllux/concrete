@@ -42,14 +42,20 @@ struct Patch {
 };
 Patch part(const Patch& l,double umin,double vmin);
 Patch read_surface(std::string_view text,bool filling);
+// Volume and area, with the first moments (the integrals of x, y and z over the volume) from the same points of the surface. The
+// quadrature stops by volume and area alone, so that these do not depend on the moments; moment_scale > 0 makes the moments count too.
 struct M {
     double v=0,a=0;
     double dv=0,da=0; // estimated absolute quadrature errors
-    M operator+(M b) const { return {v+b.v,a+b.a,dv+b.dv,da+b.da}; }
-    M operator-(M b) const { return {v-b.v,a-b.a,dv+b.dv,da+b.da}; }
-    M operator*(double k) const { return {v*k,a*k,dv*instr::abs(k),da*instr::abs(k)}; }
-    M& operator+=(M b) { return *this=*this+b; }
+    P m{0,0,0};
+    double dm=0;
+    M operator+(const M& b) const { return {v+b.v,a+b.a,dv+b.dv,da+b.da,m+b.m,dm+b.dm}; }
+    M operator-(const M& b) const { return {v-b.v,a-b.a,dv+b.dv,da+b.da,m-b.m,dm+b.dm}; }
+    M operator*(double k) const { return {v*k,a*k,dv*instr::abs(k),da*instr::abs(k),m*k,dm*instr::abs(k)}; }
+    M& operator+=(const M& b) { return *this=*this+b; }
+    static double sum(P p) { return instr::abs(p.x)+instr::abs(p.y)+instr::abs(p.z); }
 };
+inline thread_local double moment_scale=0; // size of a moment per area
 M integral(double a,double b,const std::function<M(double)>& f);
 
 struct Build {

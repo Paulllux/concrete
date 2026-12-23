@@ -1,5 +1,10 @@
 #pragma once
 #include "sweep/swept_family.h"
+#include <array>
+#include <functional>
+#include <map>
+#include <string>
+#include <vector>
 
 // Oriented boundary of a solid. All sizes in mm. The domains of edges and rectangular pieces are [0,1] and [0,1]^2.
 namespace wkern::body_sweep {
@@ -28,6 +33,10 @@ inline Surface torus(V3 c,V3 axis,double R,double r){return {"torus",c,unit(axis
 inline Surface cone(V3 c,V3 axis,double r,double angle){return {"cone",c,unit(axis),r,angle};}
 inline Surface flat(){return {"plane"};}
 
+// For whoever wants many places of a surface with one v: the place for u, and both derivatives unless they are null, with the bits of the
+// surface itself. slopes: whether derivatives will be asked.
+using Isoline=std::function<void(double u,V3&,V3*,V3*)>;
+using IsolineOf=std::function<Isoline(double v,bool slopes)>;
 struct Face {
     int part;
     Surface d;
@@ -39,6 +48,10 @@ struct Face {
     // collapsed ones (a pole) too. uv_edge gives per side the place in loops, or -1 for a collapsed side.
     std::vector<std::vector<std::function<V2(double)>>> uv;
     std::vector<std::vector<int>> uv_edge;
+    // Optional for a free face: f with both derivatives. Without it the measurement takes differences of f.
+    std::function<void(double,double,V3&,V3&,V3&)> jet;
+    // Optional: the same places along a line of constant v.
+    IsolineOf line;
     // Optional for a free face: a smooth outward normal in the parameters of f. Where a fold runs through the surface
     // outside the region, dot(du x dv, normal) is the smooth continuation of |du x dv|.
     std::function<V3(double,double)> normal;
@@ -54,6 +67,7 @@ struct Face {
     // Optional: a surface of its own for the STEP, the patch over the region of the face itself
     // (sweep/dovetail_surface.cpp). Mesh and measurement keep using f and uv.
     Field own;
+    std::array<std::vector<double>,2> own_kinks{};   // lines of its parameters across which it is only continuous
     // Optional: ask for a surface of its own without an apex too: the surface f contains a fold outside the region (a
     // patch with an edge of regression), where a measuring tool that projects the edges back onto the surface finds a
     // second place.
@@ -63,7 +77,22 @@ struct Face {
     // a fixed linear map that makes the surface conformal on average, instead of on the angles in space.
     bool skew_mesh=false;
 };
-struct Edge {int a,b; Curve f;};
+// kinks: where in (0,1) f changes from one formula to another, so that only its place is sure to be continuous there.
+struct Edge {int a,b; Curve f; std::vector<double> kinks{};};
+// Names for the ends of an edge of a new face and for the edge itself, from a maker that knows its neighbors: equal names are one node and
+// one edge, also where two faces draw them a little apart; the name of an edge that is one point starts with -1. Without names the shell
+// compares places. A name says which edge is meant, not that it fits: a face farther than `apart` from its edge or vertex is refused.
+// kinks: those of the edge, in the direction of the loop.
+struct Named {int a,b; std::array<int,5> edge; std::vector<double> kinks{};};
+struct Names {
+    std::map<int,int> node;                 // name -> number in the shell
+    std::map<std::array<int,5>,int> edge;
+    double apart=0;                         // allowed distance
+    double worst=0;                         // largest one found
+    // Side j of loop q of a face, still to be compared with its edge (number from 0; along: in the same direction).
+    struct Fit {int face,q,j,edge; bool along; Curve f; std::vector<double> kinks;};
+    std::vector<Fit> open;
+};
 struct Shell {
     int part=0; // 0 main solid, -1 cavity in it, 1 another solid
     std::vector<V3> points;
@@ -75,16 +104,22 @@ struct Shell {
     // divide into semicircles.
     void piece(Field f,Surface d={},bool times=false);
     // Arbitrarily trimmed analytic face. Positive for an outward surface normal.
-    void trim(Surface d,bool positive,Loop outer,std::vector<Loop> holes={});
+    void trim(Surface d,bool positive,Loop outer,std::vector<Loop> holes={},const std::vector<std::vector<Named>>& name={},Names* names=nullptr);
     // Free surface f with du x dv outward, bounded by arbitrary loops. The first loop is the outer boundary. uv gives
     // every edge in the parameters of f.
-    void freeform(Field f,std::vector<Loop> loops,std::vector<std::vector<std::function<V2(double)>>> uv);
+    void freeform(Field f,std::vector<Loop> loops,std::vector<std::vector<std::function<V2(double)>>> uv,const std::vector<std::vector<Named>>& name={},Names* names=nullptr);
+    // Compares the faces made with names with their edges. Whoever hands over names calls it after the last face.
+    void fit(Names&) const;
     void validation() const;
 private:
-    void append(Face v,std::vector<Loop> loops);
+    void append(Face v,std::vector<Loop> loops,const std::vector<std::vector<Named>>& name={},Names* names=nullptr);
 };
 struct Coord {double volume=0,area=0;};
 Coord measure(const Shell&);
+// du x dv of a free face, and its point.
+V3 area_vector(const Face&,double u,double v,V3& point);
+// A flat face as a trimmed free one: its plane over a rectangle around its loops, with every edge in the parameters of it.
+Face charted(const Shell&,const Face&);
 Mesh mesh(const Shell&);
 Shell sweep(const Json& command);
 void unite(Shell&,const Json&);
@@ -94,6 +129,8 @@ void loop_path(Shell&,const Json&);
 Coord cone_size(const Shell&,const Face&,int,V3 origin);
 void face_path(Shell&,const Json&);
 void along_path(Shell&,const Json&);
+// A body given by its own operations ([["round", ...], ...]) under a chain of turns and a shift.
+void free_body(Shell&,const Json& tool,const Json& motion);
 void shift(Shell&,const Recipe&);
 void rotate(Shell&,const Recipe&);
 void screw(Shell&,const Recipe&);

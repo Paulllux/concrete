@@ -1,0 +1,32 @@
+[
+ {
+  "name": "BB:scale/balls-united-tens-of-metres-across",
+  "group": "brepbench scale",
+  "ops": [
+   [
+    "base",
+    [
+     "sphere",
+     [
+      0,
+      0,
+      0
+     ],
+     50000
+    ]
+   ],
+   [
+    "add",
+    [
+     "sphere",
+     [
+      20000,
+      30000,
+      60000
+     ],
+     40000
+    ]
+   ]
+  ]
+ }
+]

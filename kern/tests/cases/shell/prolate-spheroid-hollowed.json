@@ -1,0 +1,31 @@
+[
+ {
+  "name": "BB:shell/prolate-spheroid-hollowed",
+  "group": "brepbench shell",
+  "ops": [
+   [
+    "nurbs"
+   ],
+   [
+    "base",
+    [
+     "ellipsoid",
+     [
+      0,
+      0,
+      0
+     ],
+     [
+      3,
+      3,
+      6
+     ]
+    ]
+   ],
+   [
+    "shell",
+    1
+   ]
+  ]
+ }
+]

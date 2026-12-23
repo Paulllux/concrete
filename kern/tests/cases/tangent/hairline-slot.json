@@ -1,0 +1,40 @@
+[
+ {
+  "name": "BB:tangent/hairline-slot",
+  "group": "brepbench tangent",
+  "ops": [
+   [
+    "base",
+    [
+     "box",
+     [
+      0,
+      0,
+      0
+     ],
+     [
+      10,
+      10,
+      10
+     ]
+    ]
+   ],
+   [
+    "subtract",
+    [
+     "box",
+     [
+      5,
+      -1,
+      5
+     ],
+     [
+      1e-06,
+      12,
+      6
+     ]
+    ]
+   ]
+  ]
+ }
+]

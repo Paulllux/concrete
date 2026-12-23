@@ -679,24 +679,34 @@ std::optional<Hull> subtract_grown(const Hull& x,const Hull& b,double t) {
     return std::nullopt;
 }
 
-Hull shell(const Hull& r,const std::vector<P>& open,double t) {
+Hull shell(const Hull& r,const std::vector<P>& open,double t,const std::vector<std::pair<P,double>>& own) {
     require(t>0,"shell: thickness must be positive");
     std::optional<Layers> L0;
     try { L0.emplace(layers_from(r)); }
     catch (const Unsupported& e) {
         // Not a 2.5D solid: the general shell (offset/offset_general.cpp), the cavity being the solid extended over
         // the open faces and shrunk by t.
+        if (!own.empty()) throw Unsupported(std::string("shell: a thickness per face: ")+e.what());
         try { return general_shell(r,open,t); }
         catch (const std::exception& e2) { throw Unsupported(std::string(e.what())+"; general: "+e2.what()); }
     }
     Layers& L=*L0;
     const double tol=1e-9*L.size;
-    // The solid extended by 2t over every open cap (perpendicular to the axis).
+    // Where a face has its own thickness s, the cavity is that of the solid with this face moved in by s - t.
+    Hull moved;
+    for (auto& [p,s]:own) {
+        require(s>0,"shell: thickness must be positive");
+        if (s!=t) moved=translate_faces(moved.faces.empty()?r:moved,{p},t-s);
+    }
+    const Hull& c=moved.faces.empty()?r:moved;
+    const Layers C=moved.faces.empty()?L:layers_from(c,&L.a);
+    // That solid extended by 2t over every open cap (perpendicular to the axis).
     std::vector<Layer> extra;
     for (P p:open) {
-        int f=locate_face(r,p);
-        require(f>=0,"shell: no face through a chosen point");
-        const auto& v=r.faces[f];
+        int f=locate_face(c,p);
+        require(f>=0,own.empty()?"shell: no face through a chosen point"
+                                :"shell: the chosen point of an open face does not lie inside the walls");
+        const auto& v=c.faces[f];
         require(v.d.kind==Surface::plane && std::abs(free11::dot(unit(v.d.z),L.a))>1-1e-12,
             "shell: open face not perpendicular to the axis of the 2.5D solid");
         const bool op=free11::dot(v.d.z,L.a)*(v.sense?1:-1)>0;
@@ -706,7 +716,7 @@ Hull shell(const Hull& r,const std::vector<P>& open,double t) {
         for (auto& loop:v.loops) {
             Loop l;
             for (int id:loop) {
-                const auto& e=r.edges[std::abs(id)-1];
+                const auto& e=c.edges[std::abs(id)-1];
                 El x=face_element(L,id>0?e.k:nurbs::times(e.k),tol);
                 l.push_back(x);
             }
@@ -724,7 +734,7 @@ Hull shell(const Hull& r,const std::vector<P>& open,double t) {
     Layers V;
     V.e1=L.e1; V.e2=L.e2; V.a=L.a; V.size=L.size;
     std::vector<double> z;
-    for (auto& l:L.layers) { z.push_back(l.z0); z.push_back(l.z1); }
+    for (auto& l:C.layers) { z.push_back(l.z0); z.push_back(l.z1); }
     for (auto& l:extra) { z.push_back(l.z0); z.push_back(l.z1); }
     std::stable_sort(z.begin(),z.end());
     std::vector<double> h;
@@ -732,7 +742,7 @@ Hull shell(const Hull& r,const std::vector<P>& open,double t) {
     for (std::size_t i=0;i+1<h.size();++i) {
         const double mid=(h[i]+h[i+1])/2;
         std::vector<const Layer*> source;
-        for (auto& l:L.layers) if (l.z0<mid && mid<l.z1) source.push_back(&l);
+        for (auto& l:C.layers) if (l.z0<mid && mid<l.z1) source.push_back(&l);
         for (auto& l:extra) if (l.z0<mid && mid<l.z1) source.push_back(&l);
         Layer lg;
         lg.z0=h[i]; lg.z1=h[i+1];

@@ -1,0 +1,24 @@
+[
+ {
+  "name": "BB:primitives/box",
+  "group": "brepbench primitives",
+  "ops": [
+   [
+    "base",
+    [
+     "box",
+     [
+      0,
+      0,
+      0
+     ],
+     [
+      10,
+      20,
+      30
+     ]
+    ]
+   ]
+  ]
+ }
+]

@@ -1,0 +1,72 @@
+[
+ {
+  "name": "BB:edit/hole-rim-round-deleted",
+  "group": "brepbench edit",
+  "ops": [
+   [
+    "base",
+    [
+     "box",
+     [
+      0,
+      0,
+      0
+     ],
+     [
+      20,
+      10,
+      10
+     ]
+    ]
+   ],
+   [
+    "subtract",
+    [
+     "cyl",
+     [
+      10,
+      5,
+      -1
+     ],
+     2,
+     12,
+     "z"
+    ]
+   ],
+   [
+    "fillet",
+    {
+     "kind": "edges",
+     "list": [
+      [
+       [
+        8,
+        3,
+        10
+       ],
+       [
+        12,
+        7,
+        10
+       ]
+      ]
+     ]
+    },
+    1
+   ],
+   [
+    "delete_faces",
+    {
+     "kind": "faces",
+     "points": [
+      [
+       12.4,
+       5,
+       9.8
+      ]
+     ]
+    }
+   ]
+  ]
+ }
+]

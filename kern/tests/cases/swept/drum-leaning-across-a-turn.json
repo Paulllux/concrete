@@ -1,0 +1,62 @@
+[
+ {
+  "name": "BB:swept/drum-leaning-across-a-turn",
+  "group": "brepbench swept",
+  "ops": [
+   [
+    "swept",
+    {
+     "tool": [
+      "cylinder",
+      [
+       4.366072607388951,
+       1.2,
+       -1.3594616805549748
+      ],
+      [
+       5.633927392611049,
+       1.2,
+       1.3594616805549748
+      ],
+      1
+     ],
+     "motion": [
+      "rotate",
+      {
+       "axis": [
+        [
+         0,
+         0,
+         0
+        ],
+        [
+         0,
+         0,
+         1
+        ]
+       ],
+       "from": 0,
+       "to": 100
+      }
+     ],
+     "workpiece": [
+      "tube",
+      [
+       0,
+       0,
+       -2.5
+      ],
+      [
+       0,
+       0,
+       2.5
+      ],
+      3,
+      8
+     ],
+     "operation": "difference"
+    }
+   ]
+  ]
+ }
+]

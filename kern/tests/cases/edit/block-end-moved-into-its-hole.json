@@ -1,0 +1,56 @@
+[
+ {
+  "name": "BB:edit/block-end-moved-into-its-hole",
+  "group": "brepbench edit",
+  "ops": [
+   [
+    "base",
+    [
+     "box",
+     [
+      0,
+      0,
+      0
+     ],
+     [
+      40,
+      30,
+      10
+     ]
+    ]
+   ],
+   [
+    "subtract",
+    [
+     "cyl",
+     [
+      30,
+      15,
+      -1
+     ],
+     5,
+     12,
+     "z"
+    ]
+   ],
+   [
+    "move_faces",
+    {
+     "kind": "faces",
+     "points": [
+      [
+       40,
+       15,
+       5
+      ]
+     ]
+    },
+    [
+     -12,
+     0,
+     0
+    ]
+   ]
+  ]
+ }
+]

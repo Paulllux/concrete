@@ -1,0 +1,36 @@
+# clang-tidy for the kernel (CI job clang-tidy in .github/workflows/kern-sanitize.yml).
+# A modest set of checks for real bug classes. The checks listed in WarningsAsErrors are clean today and
+# must stay clean. The others are report-only (printed in the CI log, the job stays green); counts on
+# 21/12/2026: misplaced-widening-cast 68 (size_t(i*n) idioms), concurrency-mt-unsafe 14 (getenv, ...),
+# branch-clone 9, redundant-expression 4, incorrect-roundings 4 (changing them would change results),
+# misleading-indentation 1.
+Checks: >
+  -*,
+  bugprone-use-after-move,
+  bugprone-dangling-handle,
+  bugprone-undefined-memory-manipulation,
+  bugprone-move-forwarding-reference,
+  bugprone-unused-raii,
+  bugprone-string-constructor,
+  bugprone-suspicious-memset-usage,
+  bugprone-infinite-loop,
+  bugprone-misplaced-widening-cast,
+  bugprone-sizeof-expression,
+  bugprone-suspicious-string-compare,
+  bugprone-incorrect-roundings,
+  readability-misleading-indentation,
+  misc-redundant-expression,
+  bugprone-branch-clone,
+  concurrency-mt-unsafe
+WarningsAsErrors: >
+  bugprone-use-after-move,
+  bugprone-dangling-handle,
+  bugprone-undefined-memory-manipulation,
+  bugprone-move-forwarding-reference,
+  bugprone-unused-raii,
+  bugprone-string-constructor,
+  bugprone-suspicious-memset-usage,
+  bugprone-infinite-loop,
+  bugprone-sizeof-expression,
+  bugprone-suspicious-string-compare
+HeaderFilterRegex: '.*[/\\]kern[/\\](src|api|apps)[/\\].*'

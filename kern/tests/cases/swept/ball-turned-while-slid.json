@@ -1,0 +1,50 @@
+[
+ {
+  "name": "BB:swept/ball-turned-while-slid",
+  "parameters": {},
+  "requirements": [],
+  "ops": [
+   [
+    "swept",
+    {
+     "tool": [
+      "sphere",
+      [
+       5,
+       0,
+       0
+      ],
+      1
+     ],
+     "motion": [
+      "simultaneous",
+      [
+       "rotate",
+       [
+        [
+         0,
+         0,
+         0
+        ],
+        [
+         0,
+         0,
+         1
+        ]
+       ],
+       180
+      ],
+      [
+       "translate",
+       [
+        25,
+        0,
+        0
+       ]
+      ]
+     ]
+    }
+   ]
+  ]
+ }
+]

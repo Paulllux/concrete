@@ -1,0 +1,39 @@
+[
+ {
+  "name": "BB:tangent/cone-tip-on-face",
+  "group": "brepbench tangent",
+  "ops": [
+   [
+    "base",
+    [
+     "box",
+     [
+      -10,
+      -10,
+      0
+     ],
+     [
+      20,
+      20,
+      10
+     ]
+    ]
+   ],
+   [
+    "add",
+    [
+     "cone",
+     [
+      0,
+      0,
+      0
+     ],
+     0,
+     5,
+     15,
+     "z"
+    ]
+   ]
+  ]
+ }
+]

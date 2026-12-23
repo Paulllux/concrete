@@ -1,0 +1,50 @@
+[
+ {
+  "name": "BB:shell/sphere-pinhole-opening",
+  "group": "brepbench shell",
+  "ops": [
+   [
+    "base",
+    [
+     "sphere",
+     [
+      0,
+      0,
+      0
+     ],
+     5
+    ]
+   ],
+   [
+    "intersect",
+    [
+     "box",
+     [
+      -6,
+      -6,
+      -6
+     ],
+     [
+      12,
+      12,
+      9.9999
+     ]
+    ]
+   ],
+   [
+    "shell",
+    {
+     "kind": "faces",
+     "points": [
+      [
+       0.8660254037844387,
+       0.49999999999999994,
+       3.9999
+      ]
+     ]
+    },
+    1
+   ]
+  ]
+ }
+]

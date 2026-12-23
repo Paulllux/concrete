@@ -1,0 +1,53 @@
+[
+ {
+  "name": "BB:thicken/spherical-cap",
+  "group": "brepbench thicken",
+  "ops": [
+   [
+    "base",
+    [
+     "sphere",
+     [
+      0,
+      0,
+      0
+     ],
+     10
+    ]
+   ],
+   [
+    "intersect",
+    [
+     "box",
+     [
+      -11,
+      -11,
+      6
+     ],
+     [
+      22,
+      22,
+      5
+     ]
+    ]
+   ],
+   [
+    "thicken",
+    {
+     "kind": "faces",
+     "points": [
+      [
+       3.464101615137755,
+       1.9999999999999998,
+       9.16515138991168
+      ]
+     ]
+    },
+    2,
+    {
+     "side": "outside"
+    }
+   ]
+  ]
+ }
+]

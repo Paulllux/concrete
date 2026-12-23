@@ -1,0 +1,38 @@
+[
+ {
+  "name": "BB:fillet/conic-edge",
+  "group": "brepbench fillet",
+  "ops": [
+   [
+    "nurbs"
+   ],
+   [
+    "base",
+    [
+     "box",
+     [
+      0,
+      0,
+      0
+     ],
+     [
+      20,
+      10,
+      10
+     ]
+    ]
+   ],
+   [
+    "conic",
+    [
+     "block_edge",
+     "y",
+     1,
+     1
+    ],
+    3,
+    0.5
+   ]
+  ]
+ }
+]

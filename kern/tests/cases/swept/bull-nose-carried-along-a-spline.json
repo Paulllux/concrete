@@ -1,0 +1,68 @@
+[
+ {
+  "name": "BB:swept/bull-nose-carried-along-a-spline",
+  "parameters": {},
+  "requirements": [],
+  "ops": [
+   [
+    "swept",
+    {
+     "tool": [
+      "cylinder_with_root_fillet",
+      [
+       0,
+       0,
+       -1
+      ],
+      [
+       1.5,
+       0,
+       1.598076211353316
+      ],
+      2,
+      0.5
+     ],
+     "motion": [
+      "bezier_tangent",
+      [
+       [
+        0,
+        0,
+        0
+       ],
+       [
+        10,
+        0,
+        0
+       ],
+       [
+        20,
+        20,
+        0
+       ],
+       [
+        30,
+        20,
+        0
+       ]
+      ]
+     ],
+     "workpiece": [
+      "cuboid",
+      [
+       -6,
+       -6,
+       -8
+      ],
+      [
+       36,
+       26,
+       0
+      ]
+     ],
+     "operation": "difference"
+    }
+   ]
+  ]
+ }
+]

@@ -16,24 +16,8 @@ using wkern::free11::cross;
 using wkern::free11::dot;
 using wkern::free11::norm;
 
-// A piece of a boundary, with the center and radius when it is a circular arc.
-struct Arc { nurbs::Curve c; std::optional<NP> m; double r=0; };
 struct Profile { std::vector<std::vector<Arc>> loops; NP n; }; // the outer boundary counterclockwise about n, the holes clockwise
 
-// Where a curve has to be cut before it sweeps a patch: at a crease, and halfway when it is closed.
-std::vector<double> cuts(const nurbs::Curve& c) {
-    std::vector<double> at;
-    const bool closed=norm(c.p.back()-c.p.front())<=nurbs::Solid::resolution;
-    for (std::size_t i=std::size_t(c.g)+1;i<c.p.size();++i) {
-        const double t=c.k[i];
-        if (c.k[i-1]==t || std::count(c.k.begin(),c.k.end(),t)<c.g) continue;
-        const NP u=c.p[i]-c.p[i-1],v=c.p[i-1]-c.p[i-2]; // from and to the pole at t
-        const bool smooth=norm(cross(u,v))<=1e-9*norm(u)*norm(v) && dot(u,v)>0;
-        if (!smooth || (closed && t==.5)) at.push_back(t);
-    }
-    if (closed && std::find(at.begin(),at.end(),.5)==at.end()) at.insert(std::upper_bound(at.begin(),at.end(),.5),.5);
-    return at;
-}
 Profile profile(const std::vector<Path>& edges,const std::string& what) {
     auto f=planar_loops(edges,what);
     Profile out;
@@ -41,12 +25,7 @@ Profile profile(const std::vector<Path>& edges,const std::string& what) {
     for (auto& loop:f.loops) {
         nurbs::Loop pieces;
         auto& arcs=out.loops.emplace_back();
-        for (auto& k:loop) for (auto& c:cut(k,cuts(k))) {
-            Arc a{c,{},0};
-            std::vector<NP> q;
-            for (int i=0;i<=16;++i) q.push_back(c(i/16.));
-            if (const auto s=wkern::rolling_ball::recognize(q,1e-13*std::max(1.,f.size));s.kind==2) { a.m=s.c; a.r=s.R; }
-            else if (s.kind==1) a.c=nurbs::line(c.p.front(),c.p.back());
+        for (auto& k:loop) for (auto& a:smooth_pieces(k,f.size)) {
             pieces.push_back(a.c);
             arcs.push_back(std::move(a));
         }
@@ -225,7 +204,7 @@ Solid turned(const std::vector<std::vector<Arc>>& loops,P o,P axis,double degree
             }
         }
         require(directed_volume(g)>0,"revolve: solid oriented inward");
-        return free_solid(degrees==360 && loops.size()>1?pack(g,"revolution"):std::move(g)); // full turn: a hole is a cavity
+        return free_solid(degrees==360 && loops.size()>1?pack(std::move(g),"revolution"):std::move(g)); // full turn: a hole is a cavity
     });
 }
 }

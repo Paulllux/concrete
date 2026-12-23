@@ -27,6 +27,12 @@ template<class F> void before(std::size_t n,F&& f) {
     for_all(n,std::function<void(std::size_t)>(std::forward<F>(f)));
 }
 
+// The same, but in the calling thread when there is too little work to wake other threads for.
+template<class F> void for_all_when(bool worth_it,std::size_t n,const F& f) {
+    if (worth_it) for_all(n,f);
+    else for (std::size_t i=0;i<n;++i) f(i);
+}
+
 // End the workers; the next for_all starts new ones. For a host that unloads the library: call it first, not from a
 // task. Without the call the library stays loaded (Windows) or ends its workers itself (elsewhere).
 void stop();

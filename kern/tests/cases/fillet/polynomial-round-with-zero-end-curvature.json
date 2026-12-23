@@ -1,0 +1,55 @@
+[
+ {
+  "name": "BB:fillet/polynomial-round-with-zero-end-curvature",
+  "group": "brepbench fillet",
+  "ops": [
+   [
+    "nurbs"
+   ],
+   [
+    "base",
+    [
+     "box",
+     [
+      0,
+      0,
+      0
+     ],
+     [
+      10,
+      8,
+      6
+     ]
+    ]
+   ],
+   [
+    "blend",
+    [
+     "block_edge",
+     "z",
+     1,
+     -1
+    ],
+    {
+     "x": [
+      0,
+      3,
+      0,
+      0,
+      0,
+      "-27/5",
+      6,
+      "-12/7"
+     ],
+     "y": [
+      0,
+      0,
+      0,
+      6,
+      -3
+     ]
+    }
+   ]
+  ]
+ }
+]

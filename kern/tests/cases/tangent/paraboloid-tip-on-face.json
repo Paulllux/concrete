@@ -1,0 +1,41 @@
+[
+ {
+  "name": "BB:tangent/paraboloid-tip-on-face",
+  "group": "brepbench tangent",
+  "ops": [
+   [
+    "nurbs"
+   ],
+   [
+    "base",
+    [
+     "box",
+     [
+      -10,
+      -10,
+      0
+     ],
+     [
+      20,
+      20,
+      10
+     ]
+    ]
+   ],
+   [
+    "add",
+    [
+     "quadric",
+     [
+      1,
+      0,
+      -8,
+      0
+     ],
+     0,
+     12.5
+    ]
+   ]
+  ]
+ }
+]

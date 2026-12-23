@@ -1,0 +1,50 @@
+[
+ {
+  "name": "BB:swept/core-drill-pushed-aslant-through-plate",
+  "group": "brepbench swept",
+  "ops": [
+   [
+    "swept",
+    {
+     "tool": [
+      "tube",
+      [
+       -8.999999999999998,
+       0,
+       -13.588457268119896
+      ],
+      [
+       -2.9999999999999996,
+       0,
+       -3.196152422706632
+      ],
+      1.5,
+      2.5
+     ],
+     "motion": [
+      "translate",
+      [
+       11.999999999999998,
+       0,
+       20.784609690826528
+      ]
+     ],
+     "workpiece": [
+      "cuboid",
+      [
+       -10,
+       -10,
+       0
+      ],
+      [
+       10,
+       10,
+       4
+      ]
+     ],
+     "operation": "difference"
+    }
+   ]
+  ]
+ }
+]

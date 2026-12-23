@@ -122,11 +122,6 @@ const Rule& lobatto(int n) {
     return cache.emplace(n,std::move(g)).first->second;
 }
 
-template<class F> V3 derivative(F f,double t) {
-    double h=std::min({.0001,t/3,(1-t)/3});
-    return (1/(12*h))*(8*(f(t+h)-f(t-h))-(f(t+2*h)-f(t-2*h)));
-}
-
 // Densities of volume and area on K x K panels of N x N Gauss points over the rectangle [u0,u1] x [v0,v1], with their
 // primitive in u from u0.
 struct Grid {
@@ -145,12 +140,13 @@ struct Grid {
         const double du=(u1-u0)/K,dv=(v1-v0)/K;
         for(int j=0;j<M;++j) {
             const double t=v0+dv*(j/N+q.x[j%N]);
+            const Isoline line=v.line?v.line(t,true):Isoline{};
             for(int i=0;i<M;++i) {
                 const double u=u0+du*(i/N+q.x[i%N]);
-                auto p=derivative([&](double s){return v.f(s,t);},u);
-                auto r=derivative([&](double s){return v.f(u,s);},t);
-                V3 nrm=cross(p,r);
-                gi[size_t(j)*M+i]=dot(v.f(u,t)-origin,nrm)/3;
+                V3 x3,p,q;
+                if(line) line(u,x3,&p,&q);
+                const V3 nrm=line?cross(p,q):area_vector(v,u,t,x3);
+                gi[size_t(j)*M+i]=dot(x3-origin,nrm)/3;
                 if(v.normal) {
                     // smooth across a fold outside the region
                     V3 e=v.normal(u,t);
@@ -213,7 +209,10 @@ Panel panel(const std::function<V2(double)>& k,double a,double b) {
     p.a=a;
     p.b=b;
     // the ends exactly at a and b: the next panel starts at the same point
-    for(int i=0;i<MP;++i) p.q[i]=k(i==0?a:i==MP-1?b:a+(b-a)*g.x[i]);
+    for(int i=0;i<MP;++i) {
+        p.q[i]=k(i==0?a:i==MP-1?b:a+(b-a)*g.x[i]);
+        if(!(std::isfinite(p.q[i][0]) && std::isfinite(p.q[i][1]))) refuse("measuring: an edge without a place in the parameters of its face");
+    }
     for(int i=0;i<MP;++i) {
         double d=0;
         for(int j=0;j<MP;++j) d+=g.D[size_t(i)*MP+j]*p.q[j][1];

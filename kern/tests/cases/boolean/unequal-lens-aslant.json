@@ -1,0 +1,32 @@
+[
+ {
+  "name": "BB:boolean/unequal-lens-aslant",
+  "group": "brepbench boolean",
+  "ops": [
+   [
+    "base",
+    [
+     "sphere",
+     [
+      0,
+      0,
+      0
+     ],
+     5.511
+    ]
+   ],
+   [
+    "intersect",
+    [
+     "sphere",
+     [
+      4.231,
+      3.467,
+      2.653
+     ],
+     3.317
+    ]
+   ]
+  ]
+ }
+]

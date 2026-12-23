@@ -1,0 +1,61 @@
+[
+ {
+  "name": "BB:offset/filleted-post-grown-past-its-fillet",
+  "group": "brepbench offset",
+  "ops": [
+   [
+    "base",
+    [
+     "cyl",
+     [
+      0,
+      0,
+      -4
+     ],
+     8,
+     4,
+     "z"
+    ]
+   ],
+   [
+    "add",
+    [
+     "cyl",
+     [
+      0,
+      0,
+      0
+     ],
+     3,
+     8,
+     "z"
+    ]
+   ],
+   [
+    "fillet",
+    {
+     "kind": "edges",
+     "list": [
+      [
+       [
+        -3.0,
+        -3.0,
+        0.0
+       ],
+       [
+        3.0,
+        3.0,
+        0.0
+       ]
+      ]
+     ]
+    },
+    2
+   ],
+   [
+    "offset",
+    3
+   ]
+  ]
+ }
+]

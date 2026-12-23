@@ -1,0 +1,37 @@
+[
+ {
+  "name": "BB:thicken/sphere-skin",
+  "group": "brepbench thicken",
+  "ops": [
+   [
+    "base",
+    [
+     "sphere",
+     [
+      0,
+      0,
+      0
+     ],
+     5
+    ]
+   ],
+   [
+    "thicken",
+    {
+     "kind": "faces",
+     "points": [
+      [
+       3.061862178478973,
+       1.7677669529663687,
+       3.5355339059327378
+      ]
+     ]
+    },
+    1,
+    {
+     "side": "outside"
+    }
+   ]
+  ]
+ }
+]

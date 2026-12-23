@@ -52,8 +52,10 @@ struct Surface {
     struct Grid {
         Patch patch; std::vector<P> p; std::vector<int> tree; std::vector<unsigned char> axis;
         bool closed_u=false,closed_v=false; // closed patch: the boundary rows u = 0 and 1 (v = 0 and 1) coincide
+        double lo_u=-.25,hi_u=1.25,lo_v=-.25,hi_v=1.25; // where a foot point may lie: beyond a side the patch continues
         mutable bool has=false;
         mutable P vq,vs,vn;
+        mutable double vu=0,vv=0; // the parameters of vs, also past the sides
     };
     mutable std::shared_ptr<const Grid> grid;
     // The grid already compared with this patch (a copy inherits it: same patch). Whoever replaces the patch resets
@@ -62,6 +64,8 @@ struct Surface {
     // Foot point on the unbounded surface and the natural unit normal there. The hint chooses the direction where the
     // projection is undetermined (on the axis).
     P foot(P q,P& n,P hint) const;
+    // A patch continued as far as the foot points of q lie past its sides; any other surface, or one that reaches them, as it is.
+    Surface reaching(const std::vector<P>& q) const;
 };
 struct HullEdge { int a,b; Curve k; };
 struct Face {
@@ -117,7 +121,20 @@ struct Piece {
 };
 // STEP text. multiple: more than one shell allowed; voids: cavities too, their faces turned inward (Hull::hollow).
 Hull read_step_text(const std::string& text,bool multiple=false,bool voids=false);
-std::vector<Hull> parts(const Hull&);                     // connected parts
+std::vector<Hull> parts(const Hull&,std::vector<std::vector<int>>* faces=nullptr); // connected parts, and the faces in each
+// The face with its other side out.
+void turn(Face&);
+// The loops of a face without its seams, the edges that run back and forth in one loop: a lateral with a seam becomes a band with
+// two loops. seams: how many there were.
+std::vector<std::vector<int>> without_seams(std::vector<std::vector<int>> loops,int& seams);
+// Directions for a free axis: those of the surface and the diagonals between them.
+std::vector<P> free_axes(const Surface&);
+// The axis of a sphere is free: that of the surface or one of those given, if every edge is a parallel about it. Otherwise one of
+// these or the other two of the surface, whichever stays furthest from the boundary of the face (the first on a tie). If they all run
+// close past it: a diagonal between them too.
+void choose_sphere_axis(Face&,const Hull&,const std::vector<P>& also);
+// A face added to a hull; a whole sphere, bounded by its seam only, as two halves.
+void add_face(Hull&,Face);
 // The hull of faces given by their boundary curves. If every curve names its ends (Curve::a, b), points and edges are
 // matched by those names (edges between the same two points by Curve::id, or else by their middle); otherwise by distance.
 Hull sew(const std::vector<Piece>&);
@@ -125,6 +142,7 @@ Hull sew(const std::vector<Piece>&);
 // that has no other vertices (one of them stays).
 Hull simplify(const Hull&,double tol,bool closed=false);
 std::vector<Piece> pieces(const Hull&);
+Piece piece(const Hull&,const Face&); // one face, its edges as they are
 std::vector<Piece> pieces(const Hull&,bool stick); // snap: end poles onto the shared vertices
 // Cut a shared edge that was cut in one face (a vertex of another face lies on it) in the neighbors too.
 void clip_shared(std::vector<Piece>&);

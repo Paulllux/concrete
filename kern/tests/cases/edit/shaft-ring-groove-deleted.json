@@ -1,0 +1,74 @@
+[
+ {
+  "name": "BB:edit/shaft-ring-groove-deleted",
+  "group": "brepbench edit",
+  "ops": [
+   [
+    "base",
+    [
+     "cyl",
+     [
+      0,
+      0,
+      0
+     ],
+     5,
+     20,
+     "z"
+    ]
+   ],
+   [
+    "subtract",
+    [
+     "revolved",
+     [
+      [
+       4,
+       8
+      ],
+      [
+       6,
+       8
+      ],
+      [
+       6,
+       12
+      ],
+      [
+       4,
+       12
+      ]
+     ],
+     [
+      0,
+      0,
+      0
+     ]
+    ]
+   ],
+   [
+    "delete_faces",
+    {
+     "kind": "faces",
+     "points": [
+      [
+       4,
+       0,
+       10
+      ],
+      [
+       4.5,
+       0,
+       8
+      ],
+      [
+       4.5,
+       0,
+       12
+      ]
+     ]
+    }
+   ]
+  ]
+ }
+]

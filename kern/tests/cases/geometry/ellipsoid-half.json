@@ -1,0 +1,34 @@
+[
+ {
+  "name": "BB:geometry/ellipsoid-half",
+  "group": "brepbench geometry",
+  "ops": [
+   [
+    "nurbs"
+   ],
+   [
+    "base",
+    [
+     "ellipsoid",
+     [
+      0,
+      0,
+      0
+     ],
+     [
+      6,
+      4,
+      3
+     ]
+    ]
+   ],
+   [
+    "intersect",
+    [
+     "top",
+     0
+    ]
+   ]
+  ]
+ }
+]

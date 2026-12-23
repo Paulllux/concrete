@@ -1,0 +1,48 @@
+[
+ {
+  "name": "BB:scale/cone-spun-about-a-line-through-it-ten-times-larger",
+  "parameters": {},
+  "requirements": [],
+  "ops": [
+   [
+    "swept",
+    {
+     "tool": [
+      "cone",
+      [
+       -17.320508075688775,
+       0,
+       -9.999999999999998
+      ],
+      [
+       43.30127018922194,
+       0,
+       24.999999999999996
+      ],
+      0,
+      32.6415360708499
+     ],
+     "motion": [
+      "rotate",
+      {
+       "axis": [
+        [
+         0,
+         0,
+         0
+        ],
+        [
+         0,
+         0,
+         1
+        ]
+       ],
+       "from": 0,
+       "to": 150
+      }
+     ]
+    }
+   ]
+  ]
+ }
+]

@@ -84,8 +84,8 @@ struct Reader {
             }
         }
         if (c == '"') { j.kind = Json::text; j.s = text(); return j; }
-        if (t.compare(i, 4, "true") == 0) { i += 4; j.kind = Json::number; j.g = 1; return j; }
-        if (t.compare(i, 5, "false") == 0) { i += 5; j.kind = Json::number; j.g = 0; return j; }
+        if (t.compare(i, 4, "true") == 0) { i += 4; j.kind = Json::number; j.g = 1; j.s = "true"; return j; }
+        if (t.compare(i, 5, "false") == 0) { i += 5; j.kind = Json::number; j.g = 0; j.s = "false"; return j; }
         if (t.compare(i, 4, "null") == 0) { i += 4; return j; }
         // The whole number (an exact decimal text can be long).
         std::size_t n = 0;

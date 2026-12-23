@@ -1,0 +1,65 @@
+[
+ {
+  "name": "BB:boolean/countersink-undercutting-a-counterbore",
+  "group": "brepbench boolean",
+  "ops": [
+   [
+    "base",
+    [
+     "cyl",
+     [
+      0,
+      0,
+      -20
+     ],
+     100,
+     40,
+     "z"
+    ]
+   ],
+   [
+    "subtract",
+    [
+     "cyl",
+     [
+      0,
+      0,
+      0
+     ],
+     60,
+     21,
+     "z"
+    ]
+   ],
+   [
+    "subtract",
+    [
+     "cyl",
+     [
+      59.9,
+      0,
+      -15
+     ],
+     3.5,
+     15,
+     "z"
+    ]
+   ],
+   [
+    "subtract",
+    [
+     "cone",
+     [
+      59.9,
+      0,
+      -4
+     ],
+     0,
+     4,
+     4,
+     "z"
+    ]
+   ]
+  ]
+ }
+]

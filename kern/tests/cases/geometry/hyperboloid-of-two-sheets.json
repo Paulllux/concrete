@@ -1,0 +1,25 @@
+[
+ {
+  "name": "BB:geometry/hyperboloid-of-two-sheets",
+  "group": "brepbench geometry",
+  "ops": [
+   [
+    "nurbs"
+   ],
+   [
+    "base",
+    [
+     "quadric",
+     [
+      9,
+      -16,
+      0,
+      144
+     ],
+     3,
+     6
+    ]
+   ]
+  ]
+ }
+]

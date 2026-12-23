@@ -182,6 +182,31 @@ struct Curve {
 using Path=std::vector<Curve>;
 Path polyline(const std::vector<P>& points,bool closed=false);
 Path as_path(const Sketch&);
+double length(const Path&);
+
+// The path at a distance from a planar path (build123d: offset_2d): concrete cover, formwork, the axis of a bar beside an edge.
+// Every point of the result has exactly that distance to the path and nothing of the path is nearer, so it may fall apart into
+// several paths, and where nothing is that far from the path it is empty.
+//   closed path: outward for a positive distance, inward for a negative one; the results run along with the path.
+//   open path:   all round with round ends (both), or beside it on the left or right side, seen against `normal`; these run along with
+//                the path. A negative distance is the other side.
+// kind: what joins two sides at a corner that opens to the side of the offset: an arc about the corner, or (intersection) the two
+// sides extended until they meet; refused where they never do. A piece of the path gives one piece of the result, or more where
+// another piece lies between.
+// Lines and arcs give lines and arcs, decided exactly. A free curve is replaced by arcs within `tolerance` that join smoothly, and
+// their offset is exact. Refused at a cusp of the curve, and where the number of resulting paths depends on the tolerance.
+enum class Kind { arc, intersection };
+enum class Side { both, left, right };
+struct OffsetPaths {
+    std::vector<Path> paths;
+    // The distance of the path to any point of the result differs by no more than this from the one asked for (proven); 0 for lines
+    // and arcs.
+    double deviation=0;
+};
+OffsetPaths offset_2d(const Path& path,double distance,Kind kind=Kind::arc,Side side=Side::both,P normal={0,0,1},
+                      double tolerance=1e-3);
+// The same for the boundary of a region, the outer path and then its holes: grown for a positive distance, shrunk for a negative one.
+OffsetPaths offset_2d(const std::vector<Path>& region,double distance,Kind kind=Kind::arc,double tolerance=1e-3);
 
 // ---------------------------------------------------------------- building
 // CreateFrustumOfPyramid: rectangle length x width in the plane (o, u, v), top face at height along
@@ -298,7 +323,7 @@ struct SurfaceShape {
     P axis{0,0,1};           // plane: normal; otherwise the axis
     P x{0,0,0};            // x axis (perpendicular to axis; zero: arbitrary)
     double radius=0;       // cylinder, sphere; cone: radius in the plane through o; torus: tube radius
-    double major_radius=0; // torus: radius of the center circle
+    double major_radius=0; // torus: radius of the center circle; negative: the inner part of a spindle torus (radius > -major_radius)
     double half_angle=0;   // cone, degrees (-90, 90): the radius grows along axis with tan(half_angle)
     int degree_u=0,degree_v=0;                    // B-spline (clamped, knots on every interval)
     std::vector<double> knots_u,knots_v;      // full vectors
@@ -337,6 +362,33 @@ private:
     std::vector<Face_> faces_;
 };
 
+// ---------------------------------------------------------------- sewing
+// A face on its own, as imported files give them: its surface, the side of it that is outside, and its loops of curves, each with the
+// face on its left seen from that side. Neighbours each have their own copy of an edge, and may name opposite sides.
+struct LooseFace { SurfaceShape surface; bool sense=true; std::vector<Path> loops; };
+struct SewnShell {
+    Solid solid;            // closed: a solid, its outside chosen by its volume; otherwise an open sheet solid
+    std::vector<int> face;  // the faces in it, by their number in what was given
+    Path free_edges;        // the edges with one face, in no order: empty when closed
+    bool closed() const { return free_edges.empty(); }
+};
+struct Sewn {
+    std::vector<SewnShell> shells;
+    double moved=0;            // the largest distance between a shared edge and the two copies given
+    std::vector<int> left_out; // faces given twice (one of them stays) and faces without area
+    // Edges within the tolerance of each other that stay free: the surfaces of the faces a and b do not say where the shared edge lies.
+    struct Apart { int a=0,b=0; double distance=0; std::string reason; };
+    std::vector<Apart> apart;
+};
+// Faces that meet within the tolerance become shells (build123d: Face.sew_faces). The tolerance only decides which edges belong
+// together: the nearest, when the gap is at most half of what else is near, and never across a hole. Where the shared edge lies
+// follows from the two surfaces; of two faces on one surface the edge of one of them stays. The result does not depend on the order
+// of the faces. Refused, naming the faces: an edge with more than one possible partner, surfaces that miss each other at a vertex or
+// become tangent on their edge, a boundary that touches itself, faces without a common outside.
+Sewn sew_faces(const std::vector<LooseFace>& faces,double tolerance);
+// The same for the faces of solids and open sheets; the faces count on over the solids.
+Sewn sew_faces(const std::vector<Solid>& solids,double tolerance);
+
 // ---------------------------------------------------------------- sweeps between limits
 // Where a sweep begins or ends: at an amount from the profile along the sweep (mm, or degrees of a revolution), past the whole of
 // `target`, or at a surface: that of a face, extended. The sweep goes from its begin towards the surface, on whichever side it lies:
@@ -370,7 +422,8 @@ std::vector<Cell> cells(const std::vector<Solid>&);
 // Some of the pieces of cells(solids) as one solid, without the boundaries between them.
 Solid joined(const std::vector<Solid>& solids,const std::vector<Cell>& pieces,const std::vector<int>& chosen);
 // The pieces of space that unlimited surfaces close off: planes, cylinders, cones (the nappe along the axis), spheres, tori. Pieces
-// with a vertex more than 20 m from the mean of the points `o` count as open.
+// with a vertex more than 20 m from the mean of the points `o` count as open; pieces thinner than 1e-8 mm are left out (surfaces meant
+// to pass through one curve do so up to rounding).
 std::vector<Solid> enclosed(const std::vector<SurfaceShape>&);
 
 // Volume, area and centroid from the kernel's quadrature, also for free forms (where the centroid of

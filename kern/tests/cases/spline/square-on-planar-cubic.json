@@ -1,0 +1,30 @@
+[
+ {
+  "name": "BB:spline/square-on-planar-cubic",
+  "ops": [
+   [
+    "spline11",
+    "normal",
+    {
+     "square": [
+      20
+     ],
+     "bezier_xyz": [
+      0,
+      0,
+      0,
+      16,
+      12,
+      0,
+      18,
+      26,
+      0,
+      12,
+      34,
+      0
+     ]
+    }
+   ]
+  ]
+ }
+]

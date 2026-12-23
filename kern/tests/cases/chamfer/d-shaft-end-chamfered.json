@@ -1,0 +1,64 @@
+[
+ {
+  "name": "BB:chamfer/d-shaft-end-chamfered",
+  "group": "brepbench chamfer",
+  "ops": [
+   [
+    "round",
+    {
+     "solid": [
+      [
+       "base",
+       [
+        "cyl",
+        [
+         0,
+         0,
+         0
+        ],
+        10,
+        30,
+        "z"
+       ]
+      ],
+      [
+       "subtract",
+       [
+        "box",
+        [
+         -20,
+         7,
+         -1
+        ],
+        [
+         40,
+         20,
+         32
+        ]
+       ]
+      ]
+     ]
+    }
+   ],
+   [
+    "chamfer",
+    {
+     "kind": "points",
+     "list": [
+      [
+       0,
+       -10,
+       30
+      ],
+      [
+       0,
+       7,
+       30
+      ]
+     ]
+    },
+    2
+   ]
+  ]
+ }
+]

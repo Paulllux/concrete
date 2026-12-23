@@ -1,0 +1,76 @@
+[
+ {
+  "name": "BB:edit/shaft-shoulder-moved-into-groove",
+  "group": "brepbench edit",
+  "ops": [
+   [
+    "round",
+    {
+     "solid": [
+      [
+       "base",
+       [
+        "cyl",
+        [
+         0,
+         0,
+         -10
+        ],
+        10,
+        14,
+        "z"
+       ]
+      ],
+      [
+       "add",
+       [
+        "cyl",
+        [
+         0,
+         0,
+         4
+        ],
+        6,
+        6,
+        "z"
+       ]
+      ],
+      [
+       "subtract",
+       [
+        "torus",
+        [
+         0,
+         0,
+         0
+        ],
+        10,
+        2,
+        0,
+        360
+       ]
+      ]
+     ]
+    }
+   ],
+   [
+    "move_faces",
+    {
+     "kind": "faces",
+     "points": [
+      [
+       8,
+       0,
+       4
+      ]
+     ]
+    },
+    [
+     0,
+     0,
+     -4
+    ]
+   ]
+  ]
+ }
+]

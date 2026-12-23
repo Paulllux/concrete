@@ -1,0 +1,209 @@
+[
+ {
+  "name": "BB:offset/disphenoid-grown",
+  "group": "brepbench offset",
+  "parameters": {
+   "half_length": 3,
+   "half_width": 3,
+   "half_height": 3,
+   "growth": 1
+  },
+  "ops": [
+   [
+    "round",
+    {
+     "solid": [
+      [
+       "base",
+       [
+        "box",
+        [
+         "=-1.5*half_length",
+         "=-1.5*half_width",
+         "=-1.5*half_height"
+        ],
+        [
+         "=3*half_length",
+         "=3*half_width",
+         "=3*half_height"
+        ]
+       ]
+      ]
+     ]
+    }
+   ],
+   [
+    "intersect",
+    {
+     "solid": [
+      [
+       "base",
+       [
+        "rotate",
+        [
+         "box",
+         [
+          "=-(10*(half_length + half_width + half_height))",
+          "=-(10*(half_length + half_width + half_height))",
+          "=-2*(10*(half_length + half_width + half_height))"
+         ],
+         [
+          "=2*(10*(half_length + half_width + half_height))",
+          "=2*(10*(half_length + half_width + half_height))",
+          "=2*(10*(half_length + half_width + half_height))"
+         ]
+        ],
+        [
+         "=-(-1/half_width/sqrt(1/half_length**2 + 1/half_width**2 + 1/half_height**2))",
+         "=(-1/half_length/sqrt(1/half_length**2 + 1/half_width**2 + 1/half_height**2))",
+         0
+        ],
+        "=degrees(acos((-1/half_height/sqrt(1/half_length**2 + 1/half_width**2 + 1/half_height**2))))",
+        [
+         0,
+         0,
+         0
+        ],
+        [
+         "=(-1/half_length/sqrt(1/half_length**2 + 1/half_width**2 + 1/half_height**2))/sqrt(1/half_length**2 + 1/half_width**2 + 1/half_height**2)",
+         "=(-1/half_width/sqrt(1/half_length**2 + 1/half_width**2 + 1/half_height**2))/sqrt(1/half_length**2 + 1/half_width**2 + 1/half_height**2)",
+         "=(-1/half_height/sqrt(1/half_length**2 + 1/half_width**2 + 1/half_height**2))/sqrt(1/half_length**2 + 1/half_width**2 + 1/half_height**2)"
+        ]
+       ]
+      ]
+     ]
+    }
+   ],
+   [
+    "intersect",
+    {
+     "solid": [
+      [
+       "base",
+       [
+        "rotate",
+        [
+         "box",
+         [
+          "=-(10*(half_length + half_width + half_height))",
+          "=-(10*(half_length + half_width + half_height))",
+          "=-2*(10*(half_length + half_width + half_height))"
+         ],
+         [
+          "=2*(10*(half_length + half_width + half_height))",
+          "=2*(10*(half_length + half_width + half_height))",
+          "=2*(10*(half_length + half_width + half_height))"
+         ]
+        ],
+        [
+         "=-(1/half_width/sqrt(1/half_length**2 + 1/half_width**2 + 1/half_height**2))",
+         "=(-1/half_length/sqrt(1/half_length**2 + 1/half_width**2 + 1/half_height**2))",
+         0
+        ],
+        "=degrees(acos((1/half_height/sqrt(1/half_length**2 + 1/half_width**2 + 1/half_height**2))))",
+        [
+         0,
+         0,
+         0
+        ],
+        [
+         "=(-1/half_length/sqrt(1/half_length**2 + 1/half_width**2 + 1/half_height**2))/sqrt(1/half_length**2 + 1/half_width**2 + 1/half_height**2)",
+         "=(1/half_width/sqrt(1/half_length**2 + 1/half_width**2 + 1/half_height**2))/sqrt(1/half_length**2 + 1/half_width**2 + 1/half_height**2)",
+         "=(1/half_height/sqrt(1/half_length**2 + 1/half_width**2 + 1/half_height**2))/sqrt(1/half_length**2 + 1/half_width**2 + 1/half_height**2)"
+        ]
+       ]
+      ]
+     ]
+    }
+   ],
+   [
+    "intersect",
+    {
+     "solid": [
+      [
+       "base",
+       [
+        "rotate",
+        [
+         "box",
+         [
+          "=-(10*(half_length + half_width + half_height))",
+          "=-(10*(half_length + half_width + half_height))",
+          "=-2*(10*(half_length + half_width + half_height))"
+         ],
+         [
+          "=2*(10*(half_length + half_width + half_height))",
+          "=2*(10*(half_length + half_width + half_height))",
+          "=2*(10*(half_length + half_width + half_height))"
+         ]
+        ],
+        [
+         "=-(-1/half_width/sqrt(1/half_length**2 + 1/half_width**2 + 1/half_height**2))",
+         "=(1/half_length/sqrt(1/half_length**2 + 1/half_width**2 + 1/half_height**2))",
+         0
+        ],
+        "=degrees(acos((1/half_height/sqrt(1/half_length**2 + 1/half_width**2 + 1/half_height**2))))",
+        [
+         0,
+         0,
+         0
+        ],
+        [
+         "=(1/half_length/sqrt(1/half_length**2 + 1/half_width**2 + 1/half_height**2))/sqrt(1/half_length**2 + 1/half_width**2 + 1/half_height**2)",
+         "=(-1/half_width/sqrt(1/half_length**2 + 1/half_width**2 + 1/half_height**2))/sqrt(1/half_length**2 + 1/half_width**2 + 1/half_height**2)",
+         "=(1/half_height/sqrt(1/half_length**2 + 1/half_width**2 + 1/half_height**2))/sqrt(1/half_length**2 + 1/half_width**2 + 1/half_height**2)"
+        ]
+       ]
+      ]
+     ]
+    }
+   ],
+   [
+    "intersect",
+    {
+     "solid": [
+      [
+       "base",
+       [
+        "rotate",
+        [
+         "box",
+         [
+          "=-(10*(half_length + half_width + half_height))",
+          "=-(10*(half_length + half_width + half_height))",
+          "=-2*(10*(half_length + half_width + half_height))"
+         ],
+         [
+          "=2*(10*(half_length + half_width + half_height))",
+          "=2*(10*(half_length + half_width + half_height))",
+          "=2*(10*(half_length + half_width + half_height))"
+         ]
+        ],
+        [
+         "=-(1/half_width/sqrt(1/half_length**2 + 1/half_width**2 + 1/half_height**2))",
+         "=(1/half_length/sqrt(1/half_length**2 + 1/half_width**2 + 1/half_height**2))",
+         0
+        ],
+        "=degrees(acos((-1/half_height/sqrt(1/half_length**2 + 1/half_width**2 + 1/half_height**2))))",
+        [
+         0,
+         0,
+         0
+        ],
+        [
+         "=(1/half_length/sqrt(1/half_length**2 + 1/half_width**2 + 1/half_height**2))/sqrt(1/half_length**2 + 1/half_width**2 + 1/half_height**2)",
+         "=(1/half_width/sqrt(1/half_length**2 + 1/half_width**2 + 1/half_height**2))/sqrt(1/half_length**2 + 1/half_width**2 + 1/half_height**2)",
+         "=(-1/half_height/sqrt(1/half_length**2 + 1/half_width**2 + 1/half_height**2))/sqrt(1/half_length**2 + 1/half_width**2 + 1/half_height**2)"
+        ]
+       ]
+      ]
+     ]
+    }
+   ],
+   [
+    "offset",
+    "=growth"
+   ]
+  ]
+ }
+]

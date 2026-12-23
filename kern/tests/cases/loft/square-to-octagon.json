@@ -1,0 +1,21 @@
+[
+ {
+  "name": "BB:loft/square-to-octagon",
+  "ops": [
+   [
+    "spline11",
+    "loft",
+    {
+     "hull_square": [
+      40
+     ],
+     "octagon": [
+      14,
+      6,
+      30
+     ]
+    }
+   ]
+  ]
+ }
+]

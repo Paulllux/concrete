@@ -1,0 +1,27 @@
+[
+ {
+  "name": "BB:geometry/ellipsoid",
+  "group": "brepbench geometry",
+  "ops": [
+   [
+    "nurbs"
+   ],
+   [
+    "base",
+    [
+     "ellipsoid",
+     [
+      0,
+      0,
+      0
+     ],
+     [
+      6,
+      4,
+      3
+     ]
+    ]
+   ]
+  ]
+ }
+]

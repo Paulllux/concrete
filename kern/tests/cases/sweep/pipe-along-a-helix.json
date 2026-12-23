@@ -1,0 +1,52 @@
+[
+ {
+  "name": "BB:sweep/pipe-along-a-helix",
+  "group": "brepbench sweep",
+  "parameters": {
+   "radius": 10,
+   "pitch": 5,
+   "turns": 3,
+   "section": 1
+  },
+  "kinds": {
+   "turns": "ratio"
+  },
+  "ops": [
+   [
+    "base",
+    [
+     "sweep",
+     {
+      "profile": [
+       [
+        "circle",
+        [
+         "=radius",
+         0,
+         0
+        ],
+        "=section"
+       ]
+      ],
+      "path": [
+       "helix",
+       [
+        0,
+        0,
+        0
+       ],
+       [
+        0,
+        0,
+        1
+       ],
+       "=pitch",
+       "=turns"
+      ],
+      "ending": "flat"
+     }
+    ]
+   ]
+  ]
+ }
+]

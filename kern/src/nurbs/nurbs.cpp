@@ -1,7 +1,9 @@
 // Basis of the NURBS shell: curves, chains, reversing and comparing parametrizations.
 #include "nurbs/nurbs.h"
+#include <algorithm>
 #include <cstdio>
 #include <numeric>
+#include <set>
 #include "core/libm.h"
 
 namespace wkern::nurbs {
@@ -120,8 +122,39 @@ Patch ruled(const Curve& a,const Curve& b) {
     }
     return l;
 }
+// Does a piece in Bezier form with these first coordinates (each times its weight) stay on the side x >= 0? If none of them is
+// negative, or else by halving (de Casteljau): the hull of the poles closes in on the curve.
+static bool beside_axis(std::vector<double> x,int depth) {
+    if (std::all_of(x.begin(),x.end(),[](double a) { return a>=0; })) return true;
+    if (!(x.front()>=0) || !(x.back()>=0) || !depth) return false;
+    std::vector<double> low{x.front()},high{x.back()};
+    while (x.size()>1) {
+        for (std::size_t i=1;i<x.size();++i) x[i-1]=(x[i-1]+x[i])/2;
+        x.pop_back();
+        low.push_back(x.front()); high.push_back(x.back());
+    }
+    std::reverse(high.begin(),high.end());
+    return beside_axis(std::move(low),depth-1) && beside_axis(std::move(high),depth-1);
+}
+// A profile to turn about the z axis lies in the half-plane x >= 0. A pole of it may lie past the axis: that of an arc round the inside
+// of a ring with a small hole.
+static void require_beside_axis(const Curve& k) {
+    bool beside=true;
+    for (P p:k.p) { require(p.y==0,"profile not in the positive xz half-plane"); beside=beside && p.x>=0; }
+    if (beside) return;
+    const std::size_t g=std::size_t(k.g);
+    for (std::size_t i=1;i+1<k.k.size();++i) // only a chain of Bezier pieces can be halved
+        if (k.k[i]>k.k.front() && k.k[i]<k.k.back())
+            require(std::count(k.k.begin(),k.k.end(),k.k[i])==k.g,"profile not in the positive xz half-plane");
+    for (std::size_t i=0;i+g<k.p.size();i+=g) {
+        std::vector<double> x;
+        for (std::size_t j=i;j<=i+g;++j) x.push_back(k.p[j].x*k.w[j]);
+        require(beside_axis(std::move(x),50),"profile not in the positive xz half-plane");
+    }
+}
 Patch rotate(const Curve& profile,double a,double b) {
     validation(profile);
+    require_beside_axis(profile);
     require(b>a && b-a<=2*pi+1e-12,"invalid rotation angle");
     int n=int(std::ceil((b-a)/(pi/2)-1e-13));
     require(n>0,"rotation angle too small");
@@ -133,7 +166,6 @@ Patch rotate(const Curve& profile,double a,double b) {
         auto& gew=l.w.emplace_back();
         for (std::size_t j=0;j<profile.p.size();++j) {
             auto p=profile.p[j];
-            require(p.y==0 && p.x>=0,"profile not in the positive xz half-plane");
             row.push_back({p.x*dmath::cos(t)/w,p.x*dmath::sin(t)/w,p.z});
             gew.push_back(w*profile.w[j]);
         }
@@ -144,6 +176,7 @@ Patch rotate(const Curve& profile,double a,double b) {
 
 Patch rotate_quarters(const Curve& profile,int first,int k) {
     validation(profile);
+    require_beside_axis(profile);
     require(k>=1 && k<=4 && first>=0,"invalid number of quarters");
     // cos t / cos(pi/4) and sin t / cos(pi/4) for t = j pi/4: on the axes (even j) and on the diagonals (odd
     // j).
@@ -157,7 +190,6 @@ Patch rotate_quarters(const Curve& profile,int first,int k) {
         const double g=i%2?w:1;
         for (std::size_t j=0;j<profile.p.size();++j) {
             const auto p=profile.p[j];
-            require(p.y==0 && p.x>=0,"profile not in the positive xz half-plane");
             const int a=(2*first+i)%8;
             row.push_back({p.x*c[a],p.x*s[a],p.z});
             gew.push_back(g*profile.w[j]);
@@ -186,7 +218,7 @@ int Solid::edge_number(const Curve& k) {
         if (created) edges.push_back({a,b,k.nameless()});
         return s*it->second;
     }
-    if (a==b && std::all_of(k.p.begin(),k.p.end(),[&](P p){return norm(p-k.p.front())<tol;})) return 0;
+    if (a==b && std::all_of(k.p.begin(),k.p.end(),[&](P p){return norm(p-k.p.front())<=tol;})) return 0;
     for (std::size_t i=0;i<edges.size();++i) {
         const auto& e=edges[i];
         if (e.b==a && e.a==b && same(k,e.curve,true)) return -int(i+1);
@@ -211,11 +243,11 @@ void Solid::append(const Patch& l,bool around,Loop names) {
     l.check();
     std::array<Curve,4> side;
     for (int i=0;i<4;++i) side[std::size_t(i)]=edge(l,i);
-    std::vector<int> s{0,1,2,3}; // the sides that are an edge: with three named curves the shortest is the top of the patch
+    std::vector<int> s{0,1,2,3}; // the sides that are an edge: with three named curves the shortest is the top of the patch, with two it has one at both ends
     if (!names.empty()) {
         if (around) names=times(std::move(names));
         auto length=[&](int i) { double d=0; for (P p:side[std::size_t(i)].p) d+=norm(p-side[std::size_t(i)].p.front()); return d; };
-        if (names.size()==3) s.erase(std::min_element(s.begin(),s.end(),[&](int i,int j) { return length(i)<length(j); }));
+        while (s.size()>std::max<std::size_t>(names.size(),2)) s.erase(std::min_element(s.begin(),s.end(),[&](int i,int j) { return length(i)<length(j); }));
         require(names.size()==s.size(),"named boundary does not have the sides of its patch");
         // Both are the same closed chain in the same direction: only its starting place is open.
         const std::size_t n=s.size();
@@ -248,6 +280,28 @@ void Solid::trim(const Patch& l,const Loop& outer,const std::vector<Loop>& holes
     v.patch=l; v.around=around;
     limit(v,outer);
     for (auto& hole:holes) limit(v,hole);
+    close_poles(v);
+}
+// A side of the patch within the resolution of a vertex of the face is that vertex, unless an edge runs between two named points there.
+// Other programs write the apex of a cone with control points rounding apart: the boundary then jumps along a side that is a point to
+// the solid but not to the patch, and the measurement missed the region behind it without noticing.
+void Solid::close_poles(Field& v) const {
+    auto& p=v.patch.p;
+    const std::size_t m=p.size(),n=p.front().size();
+    for (int side=0;side<4;++side) {
+        auto at=[&](std::size_t i)->P& { return side==0?p[0][i]:side==1?p[m-1][i]:side==2?p[i][0]:p[i][n-1]; };
+        const std::size_t count=side<2?n:m;
+        double spread=0;
+        for (std::size_t i=1;i<count;++i) spread=std::max(spread,norm(at(i)-at(0)));
+        if (spread==0 || spread>tol) continue;
+        std::vector<Id> near;
+        for (auto& loop:v.loops) for (int id:loop) {
+            const auto& e=edges[std::size_t(std::abs(id)-1)];
+            for (Id a:{e.a,e.b})
+                if (norm(points[a]-at(0))<=2*tol && std::find(near.begin(),near.end(),a)==near.end()) near.push_back(a);
+        }
+        if (near.size()==1) for (std::size_t i=0;i<count;++i) at(i)=points[near.front()];
+    }
 }
 void Solid::face(const Loop& outer,const std::vector<Loop>& holes) {
     auto& v=fields.emplace_back();
@@ -267,7 +321,7 @@ void Solid::face(const Loop& outer,const std::vector<Loop>& holes) {
     v.n=n/norm(n);
     for (auto& loop:v.loops) for (int id:loop)
         for (P p:edges[std::abs(id)-1].curve.p)
-            require(std::abs(dot(v.n,p-v.c))<tol,"edge off the planar surface");
+            require(std::abs(dot(v.n,p-v.c))<=tol,"edge off the planar surface");
 }
 void Solid::cylinder(P c,P axis,double r,const Loop& outer,bool around) {
     require(norm(axis)>0 && r>0,"invalid cylinder");
@@ -302,6 +356,10 @@ void Solid::check() const {
             side=j;
         }
         require(begin!=none && begin==end,"open boundary in free shell");
+        // Two straight edges between the same points are one segment: corners closer together than points are told apart became one.
+        const bool flat=!fields[j].patch.gu && !fields[j].radius;
+        require(!flat || loop.size()>2 || std::any_of(loop.begin(),loop.end(),[&](int id) { return edges[std::size_t(std::abs(id)-1)].curve.g>1; }),
+                "planar face with fewer than three straight edges: the solid is too thin there to tell its corners apart");
     }
     for (std::size_t i=0;i<edges.size();++i) {
         require(forward[i]!=none && back[i]!=none,"edge without opposite edge in free shell");
@@ -317,6 +375,50 @@ void Solid::check() const {
     }
 }
 
+// A face whose edges all run back along themselves has no area: a ring or strip narrower than the resolution, of which both sides
+// became the same edge. Without it its neighbors meet there. Not so on a patch that closes on itself (a whole sphere with its seam).
+// If two planar faces then have the same edges, nothing is left between them and the solid itself is that thin.
+bool Solid::drop_collapsed() {
+    auto planar=[](const Field& v) { return !v.patch.gu && !v.radius; };
+    auto net=[](const Field& v) {
+        std::map<int,int> n; // edge number -> uses along minus uses against the curve
+        for (auto& loop:v.loops) for (int id:loop) if (const int i=std::abs(id); !(n[i]+=id>0?1:-1)) n.erase(i);
+        return n;
+    };
+    // The patch between two opposite sides: thin when no control point is further than the resolution from the first side, closed when
+    // the last side is back there and the patch goes away from it in between.
+    enum class Between { open,closed,thin };
+    auto between=[](const Patch& l,bool along_u) {
+        const std::size_t m=l.p.size(),n=l.p.front().size(),last=(along_u?m:n)-1;
+        auto off=[&](std::size_t row) {
+            double d=0;
+            for (std::size_t k=0;k<(along_u?n:m);++k) d=std::max(d,along_u?norm(l.p[row][k]-l.p[0][k]):norm(l.p[k][row]-l.p[k][0]));
+            return d;
+        };
+        if (off(last)>tol) return Between::open;
+        for (std::size_t i=1;i<last;++i) if (off(i)>tol) return Between::closed;
+        return Between::thin;
+    };
+    auto collapsed=[&](const Field& v) {
+        if (!net(v).empty()) return false;
+        if (!v.patch.gu) return true;
+        const Between a=between(v.patch,true),b=between(v.patch,false);
+        return a==Between::thin || b==Between::thin || (!v.complete && a==Between::open && b==Between::open);
+    };
+    const auto end=std::remove_if(fields.begin(),fields.end(),collapsed);
+    if (end==fields.end()) return false;
+    require(cavities.empty(),"solid with a cavity: a face is too thin there to tell its edges apart");
+    fields.erase(end,fields.end());
+    std::set<std::map<int,int>> seen;
+    for (auto& v:fields) if (planar(v)) {
+        auto n=net(v),turned=n;
+        for (auto& [i,s]:turned) s=-s;
+        require(!seen.count(turned),"two planar faces with the same edges: the solid is too thin there to tell its corners apart");
+        seen.insert(n);
+    }
+    return true;
+}
+
 void Solid::scale(double factor,P center) {
     require(factor>0 && std::isfinite(factor),"positive scale factor expected");
     auto set=[&](P& p) {
@@ -330,8 +432,30 @@ void Solid::scale(double factor,P center) {
         v.radius*=factor;
         if (v.turned) set(*v.turned);
         for (auto& row:v.patch.p) for (P& p:row) set(p);
+        if (v.analytic) {
+            auto a=*v.analytic;
+            set(a.o); a.r*=factor;
+            if (a.kind==4) a.k*=factor; // torus: large radius
+            v.analytic=std::make_shared<const Analytic>(a);
+        }
     }
     deviation*=factor;
+}
+
+void Solid::move(P by) {
+    auto add=[&](P& p) { p=p+by; };
+    for (P& p:points) add(p);
+    for (auto& e:edges) for (P& p:e.curve.p) add(p);
+    for (auto& v:fields) {
+        add(v.c);
+        if (v.turned) add(*v.turned);
+        for (auto& row:v.patch.p) for (P& p:row) add(p);
+        if (v.analytic) {
+            auto a=*v.analytic;
+            add(a.o);
+            v.analytic=std::make_shared<const Analytic>(a);
+        }
+    }
 }
 
 void Solid::stretch(P f) {

@@ -1,0 +1,83 @@
+[
+ {
+  "name": "BB:boolean/opposed-ball-end-bores",
+  "group": "brepbench boolean",
+  "parameters": {
+   "connected": 1,
+   "step": 0.01
+  },
+  "kinds": {
+   "connected": "count"
+  },
+  "ops": [
+   [
+    "base",
+    [
+     "box",
+     [
+      -20,
+      -15,
+      -15
+     ],
+     [
+      40,
+      30,
+      30
+     ]
+    ]
+   ],
+   [
+    "subtract",
+    [
+     "cyl",
+     [
+      -3,
+      0,
+      "=(8 + (1 - 2*connected)*step)/2"
+     ],
+     5,
+     "=16 - (8 + (1 - 2*connected)*step)/2",
+     "z"
+    ]
+   ],
+   [
+    "subtract",
+    [
+     "sphere",
+     [
+      -3,
+      0,
+      "=(8 + (1 - 2*connected)*step)/2"
+     ],
+     5
+    ]
+   ],
+   [
+    "subtract",
+    [
+     "cyl",
+     [
+      3,
+      0,
+      -16
+     ],
+     5,
+     "=16 - (8 + (1 - 2*connected)*step)/2",
+     "z"
+    ]
+   ],
+   [
+    "subtract",
+    [
+     "sphere",
+     [
+      3,
+      0,
+      "=-(8 + (1 - 2*connected)*step)/2"
+     ],
+     5
+    ]
+   ]
+  ]
+ }
+]

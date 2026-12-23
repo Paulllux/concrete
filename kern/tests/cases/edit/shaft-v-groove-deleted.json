@@ -1,0 +1,65 @@
+[
+ {
+  "name": "BB:edit/shaft-v-groove-deleted",
+  "group": "brepbench edit",
+  "ops": [
+   [
+    "base",
+    [
+     "cyl",
+     [
+      0,
+      0,
+      0
+     ],
+     5,
+     20,
+     "z"
+    ]
+   ],
+   [
+    "subtract",
+    [
+     "revolved",
+     [
+      [
+       6,
+       7
+      ],
+      [
+       3,
+       10
+      ],
+      [
+       6,
+       13
+      ]
+     ],
+     [
+      0,
+      0,
+      0
+     ]
+    ]
+   ],
+   [
+    "delete_faces",
+    {
+     "kind": "faces",
+     "points": [
+      [
+       4,
+       0,
+       9
+      ],
+      [
+       4,
+       0,
+       11
+      ]
+     ]
+    }
+   ]
+  ]
+ }
+]

@@ -3303,6 +3303,36 @@ void touch_point(const ArcPiece& a, const ArcPiece& b, double scale, double& x, 
 }
 } // namespace
 
+namespace {
+// Do two sides of the closed polygon v that are not neighbors cross? Sides in a row go together in blocks; blocks whose boxes lie
+// apart have no crossing.
+bool crosses_itself(const std::vector<std::array<double,2>>& v) {
+    using Q = std::array<double,2>;
+    constexpr std::size_t size = 16;
+    const std::size_t N = v.size();
+    struct Block { Q lo, hi; };
+    std::vector<Block> blocks;
+    for (std::size_t from = 0; from < N; from += size) {
+        Block b{v[from],v[from]};
+        for (std::size_t i = from; i <= std::min(from + size,N); ++i) for (int k : {0,1}) {
+            b.lo[k] = std::min(b.lo[k],v[i%N][k]); b.hi[k] = std::max(b.hi[k],v[i%N][k]);
+        }
+        blocks.push_back(b);
+    }
+    auto apart = [](const Block& a, const Block& b) { return a.hi[0] < b.lo[0] || b.hi[0] < a.lo[0] || a.hi[1] < b.lo[1] || b.hi[1] < a.lo[1]; };
+    auto left_of = [](const Q& o, const Q& a, const Q& b) { return (a[0] - o[0])*(b[1] - o[1]) - (a[1] - o[1])*(b[0] - o[0]) > 0; };
+    auto cross = [&](std::size_t i, std::size_t j) {
+        const auto &a = v[i], &b = v[(i+1)%N], &c = v[j], &d = v[(j+1)%N];
+        return left_of(a,b,c) != left_of(a,b,d) && left_of(c,d,a) != left_of(c,d,b);
+    };
+    for (std::size_t x = 0; x < blocks.size(); ++x) for (std::size_t y = x; y < blocks.size(); ++y) if (!apart(blocks[x],blocks[y]))
+        for (std::size_t i = x*size; i < std::min((x+1)*size,N); ++i)
+            for (std::size_t j = std::max(i + 2,y*size); j < std::min((y+1)*size,N); ++j)
+                if (!(i == 0 && j == N - 1) && cross(i,j)) return true;
+    return false;
+}
+} // namespace
+
 ArcLoop close_loop(ArcLoop l);
 ArcLoop arc_loop(const Json& list) {
     ArcLoop l;
@@ -3388,20 +3418,9 @@ ArcLoop close_loop(ArcLoop l) {
         } else m.push_back({s.sx,s.sy});
         l.samples.push_back(m);
     }
-    // simple loop: no two non-adjacent sides of the sample polygon intersect
     std::vector<std::array<double,2>> v;
     for (const auto& m : l.samples) v.insert(v.end(),m.begin(),m.end());
-    const std::size_t N = v.size();
-    auto cross = [](const std::array<double,2>& o, const std::array<double,2>& a, const std::array<double,2>& b) {
-        return (a[0] - o[0])*(b[1] - o[1]) - (a[1] - o[1])*(b[0] - o[0]);
-    };
-    for (std::size_t i = 0; i < N; ++i)
-        for (std::size_t j = i + 2; j < N; ++j) {
-            if (i == 0 && j == N - 1) continue;
-            const auto &a = v[i], &b = v[(i+1)%N], &c = v[j], &d = v[(j+1)%N];
-            const double d1 = cross(a,b,c), d2 = cross(a,b,d), d3 = cross(c,d,a), d4 = cross(c,d,b);
-            if (((d1 > 0) != (d2 > 0)) && ((d3 > 0) != (d4 > 0))) refuse("arc outline intersects itself");
-        }
+    if (crosses_itself(v)) refuse("arc outline intersects itself");
     return l;
 }
 

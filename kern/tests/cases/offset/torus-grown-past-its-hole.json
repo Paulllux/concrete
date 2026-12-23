@@ -1,0 +1,27 @@
+[
+ {
+  "name": "BB:offset/torus-grown-past-its-hole",
+  "group": "brepbench offset",
+  "ops": [
+   [
+    "base",
+    [
+     "torus",
+     [
+      0,
+      0,
+      0
+     ],
+     4,
+     2,
+     0,
+     360
+    ]
+   ],
+   [
+    "offset",
+    3
+   ]
+  ]
+ }
+]

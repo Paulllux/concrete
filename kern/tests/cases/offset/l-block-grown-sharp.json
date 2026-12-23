@@ -1,0 +1,47 @@
+[
+ {
+  "name": "BB:offset/l-block-grown-sharp",
+  "group": "brepbench offset",
+  "ops": [
+   [
+    "base",
+    [
+     "box",
+     [
+      0,
+      0,
+      0
+     ],
+     [
+      20,
+      5,
+      8
+     ]
+    ]
+   ],
+   [
+    "add",
+    [
+     "box",
+     [
+      0,
+      0,
+      0
+     ],
+     [
+      5,
+      15,
+      8
+     ]
+    ]
+   ],
+   [
+    "offset",
+    1,
+    {
+     "join": "intersection"
+    }
+   ]
+  ]
+ }
+]

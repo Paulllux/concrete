@@ -1,0 +1,67 @@
+[
+ {
+  "name": "BB:sweep/mitered-elbow",
+  "group": "brepbench sweep",
+  "ops": [
+   [
+    "base",
+    [
+     "sweep",
+     {
+      "profile": [
+       [
+        "polygon",
+        [
+         [
+          0,
+          -5,
+          -5
+         ],
+         [
+          0,
+          5,
+          -5
+         ],
+         [
+          0,
+          5,
+          5
+         ],
+         [
+          0,
+          -5,
+          5
+         ]
+        ]
+       ]
+      ],
+      "path": [
+       "polygon_path",
+       [
+        [
+         0,
+         0,
+         0
+        ],
+        [
+         40,
+         0,
+         0
+        ],
+        [
+         20,
+         [
+          "sqrt",
+          1200
+         ],
+         0
+        ]
+       ],
+       "miter"
+      ]
+     }
+    ]
+   ]
+  ]
+ }
+]

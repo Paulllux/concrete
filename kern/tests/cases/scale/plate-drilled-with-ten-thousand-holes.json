@@ -1,0 +1,57 @@
+[
+ {
+  "name": "BB:scale/plate-drilled-with-ten-thousand-holes",
+  "group": "brepbench scale",
+  "ops": [
+   [
+    "base",
+    [
+     "box",
+     [
+      0,
+      0,
+      0
+     ],
+     [
+      400,
+      400,
+      2
+     ]
+    ]
+   ],
+   [
+    "subtract",
+    [
+     "pattern",
+     [
+      "cyl",
+      [
+       2,
+       2,
+       -1
+      ],
+      1.5,
+      4,
+      "z"
+     ],
+     [
+      [
+       4,
+       0,
+       0
+      ],
+      100
+     ],
+     [
+      [
+       0,
+       4,
+       0
+      ],
+      100
+     ]
+    ]
+   ]
+  ]
+ }
+]

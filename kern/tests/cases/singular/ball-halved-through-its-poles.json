@@ -1,0 +1,36 @@
+[
+ {
+  "name": "BB:singular/ball-halved-through-its-poles",
+  "group": "brepbench singular",
+  "ops": [
+   [
+    "base",
+    [
+     "sphere",
+     [
+      0,
+      0,
+      0
+     ],
+     5
+    ]
+   ],
+   [
+    "intersect",
+    [
+     "box",
+     [
+      0,
+      -6,
+      -6
+     ],
+     [
+      6,
+      12,
+      12
+     ]
+    ]
+   ]
+  ]
+ }
+]

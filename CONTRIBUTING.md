@@ -10,9 +10,15 @@ cmake -S kern -B build -DCMAKE_BUILD_TYPE=Release -DKERNEL_NAME=Concrete -DKERNE
 cmake --build build -j
 ```
 
-The brep-bench recipes live in the [brep-bench repository](https://github.com/bmander/brep-bench) under
-`kernels/concrete/cases`. A change should keep every case that passes now passing, with the same result
-bit for bit. Run its harness (`harness/run.py --kernel Concrete`) before and after your change.
+Every case must keep its result bit for bit:
+
+```
+python kern/tools/platform_test.py build/brep-bench-concrete --cases kern/tests/cases --compare kern/tests/outcomes.json --jobs 4
+```
+
+The same comparison runs on Linux for every push and pull request, with the sanitizers and clang-tidy. If a change is
+meant to change a result, write the outcomes again (`--write`) and say why. The grades come from the
+[brep-bench repository](https://github.com/bmander/brep-bench) (`harness/run.py --kernel Concrete`).
 
 ## The rules that keep the kernel exact and deterministic
 

@@ -267,19 +267,31 @@ void open_size(const nurbs::Solid& g,Mass& m) {
                 }
         } else { exact=false; approximated.push_back(int(f)); }
     }
+    double error=1e-13*A;
     if (!approximated.empty()) {
+        // The area by quadrature along the edges; the mesh gives the centroid, and the area where the quadrature refuses.
+        nurbs::Solid part=g;
+        part.fields.clear();
+        for (int f:approximated) part.fields.push_back(g.fields[std::size_t(f)]);
+        std::optional<wkern::nurbs::Build> size_of;
+        try { size_of=part.measure_faces(); } catch (const wkern::Unsupported&) {}
+        double mesh=0;
+        P moment{};
         const auto w=remesh(g,1e-5*size(g));
         for (auto& f:w.faces) if (std::find(approximated.begin(),approximated.end(),f.id)!=approximated.end())
             for (std::uint32_t t=f.first;t<f.first+f.count;++t) {
                 auto q=[&](std::uint32_t k){ return P{w.points[3*k],w.points[3*k+1],w.points[3*k+2]}; };
                 const P a=q(w.triangles[3*t]),b=q(w.triangles[3*t+1]),c=q(w.triangles[3*t+2]);
                 const double d=length(uitp(min(b,a),min(c,a)))/2;
-                A+=d; S=plus(S,mul(plus(a,plus(b,c)),d/3));
+                mesh+=d; moment=plus(moment,mul(plus(a,plus(b,c)),d/3));
             }
+        const double area=size_of?size_of->m.a:mesh;
+        A+=area; S=plus(S,mul(moment,area/mesh));
+        error=size_of?1e-13*A+size_of->m.da:1e-4*A;
     }
     m.volume=0; m.volume_error=0;
     m.area=A;
-    m.area_error=exact?1e-13*A:1e-4*A;
+    m.area_error=error;
     m.exact=exact;
     if (A>0) m.centroid=mul(S,1/A);
 }
@@ -293,7 +305,7 @@ double directed_volume(const nurbs::Solid& g) {
     return v;
 }
 
-std::vector<nurbs::Solid> split(const nurbs::Solid& g) {
+std::vector<nurbs::Solid> split(nurbs::Solid g) {
     const std::size_t n=g.fields.size();
     std::vector<std::size_t> group(n);
     for (std::size_t i=0;i<n;++i) group[i]=i;
@@ -307,9 +319,10 @@ std::vector<nurbs::Solid> split(const nurbs::Solid& g) {
     std::map<std::size_t,std::vector<std::size_t>> comp;
     for (std::size_t j=0;j<n;++j) comp[locate(j)].push_back(j);
     if (comp.size()==1 && g.cavities.empty()) {
-        auto d=g;
-        d.parts=false;
-        return {d};
+        g.parts=false;
+        std::vector<nurbs::Solid> whole;
+        whole.push_back(std::move(g));
+        return whole;
     }
     std::vector<nurbs::Solid> outer,cavities;
     std::vector<double> vb,vh;
@@ -348,10 +361,10 @@ std::vector<nurbs::Solid> split(const nurbs::Solid& g) {
     return out;
 }
 
-nurbs::Solid pack(const nurbs::Solid& g,const char* what) {
+nurbs::Solid pack(nurbs::Solid g,const char* what) {
     require(!g.fields.empty(),std::string(what)+": empty solid");
-    auto d=split(g);
-    if (d.size()==1) return d.front();
+    auto d=split(std::move(g));
+    if (d.size()==1) return std::move(d.front());
     for (auto& x:d) require(x.cavities.empty(),std::string(what)+": separate parts with cavities in one solid (use parts)");
     auto s=wkern::patches::together(d);
     s.parts=true;
@@ -429,6 +442,40 @@ Curve api(const nurbs::Curve& c) {
 bool closed(const Path& p) {
     if (p.empty()) return false;
     return length(min(p.back().end(),p.front().start()))<=1e-9*std::max(1.,length(p.front().start()));
+}
+
+namespace {
+// Where a curve has to be cut before it sweeps a patch: at a crease, and halfway when it is closed.
+std::vector<double> cuts(const nurbs::Curve& c) {
+    std::vector<double> at;
+    const bool closed=wkern::free11::norm(c.p.back()-c.p.front())<=nurbs::Solid::resolution;
+    for (std::size_t i=std::size_t(c.g)+1;i<c.p.size();++i) {
+        const double t=c.k[i];
+        if (c.k[i-1]==t || std::count(c.k.begin(),c.k.end(),t)<c.g) continue;
+        const NP u=c.p[i]-c.p[i-1],v=c.p[i-1]-c.p[i-2]; // from and to the pole at t
+        const bool smooth=wkern::free11::norm(wkern::free11::cross(u,v))<=1e-9*wkern::free11::norm(u)*wkern::free11::norm(v) && wkern::free11::dot(u,v)>0;
+        if (!smooth || (closed && t==.5)) at.push_back(t);
+    }
+    if (closed && std::find(at.begin(),at.end(),.5)==at.end()) at.insert(std::upper_bound(at.begin(),at.end(),.5),.5);
+    return at;
+}
+}
+std::vector<nurbs::Curve> spans(const nurbs::Curve& c) {
+    std::vector<double> at;
+    for (double t:c.k) if (t>0 && t<1 && (at.empty() || t>at.back())) at.push_back(t);
+    return cut(c,at);
+}
+std::vector<Arc> smooth_pieces(const nurbs::Curve& k,double size) {
+    std::vector<Arc> out;
+    for (auto& c:cut(k,cuts(k))) {
+        Arc a{c,{},0};
+        std::vector<NP> q;
+        for (int i=0;i<=16;++i) q.push_back(c(i/16.));
+        if (const auto s=wkern::rolling_ball::recognize(q,1e-13*std::max(1.,size));s.kind==2) { a.m=s.c; a.r=s.R; }
+        else if (s.kind==1) a.c=nurbs::line(c.p.front(),c.p.back());
+        out.push_back(std::move(a));
+    }
+    return out;
 }
 
 PlanarLoops planar_loops(const std::vector<Path>& edges,const std::string& what) {
@@ -556,12 +603,6 @@ Solid scaled(const Solid& l,double k,P c) {
     const NP C=np(c);
     return capture("scale",[&]{
         g.scale(k,C);
-        for (auto& v:g.fields) if (v.analytic) {
-            auto a=*v.analytic;
-            a.o=C+(a.o-C)*k; a.r*=k;
-            if (a.kind==4) a.k*=k; // torus: large radius
-            v.analytic=std::make_shared<const nurbs::Analytic>(a);
-        }
         return free_solid(std::move(g),is_open(l));
     });
 }
@@ -702,29 +743,24 @@ std::pair<Solid,Solid> cut_with_plane(const Solid& l,P p,P n) {
     // gives and 1e-9 of the volume). A plane that only touches the solid (in one point of an edge) made the
     // intersection return the whole cutting block: silently wrong. Refuse with the reason then; no tolerance on
     // the shape.
-    auto volume=[](const Solid& x)->std::pair<double,double> {
-        if (x.empty()) return {0.,0.};
-        const auto& t=*x.state();
-        if (t.brep || t.model) { const Mass m=x.mass(); return {m.volume,m.volume_error}; }
-        const auto& g=*t.shell;
-        const auto b=g.measure_and_triangulate(false);
-        return {b.m.v,b.m.dv+g.deviation*b.m.a};
-    };
-    auto halves=[&](const std::function<Solid()>& front,const std::function<Solid()>& rear) {
-        std::pair<Solid,Solid> r{or_empty_raw(front),or_empty_raw(rear)};
+    auto measured=[](const Solid& x) { return x.empty()?Mass():quadrature_of(*x.state()); };
+    // The solid cut by a tool that fills the half space in front of the plane.
+    auto halves=[&](const Solid& tool) {
+        std::optional<Solid> behind;
+        std::pair<Solid,Solid> r;
+        r.first=or_empty_raw([&]{ return intersection(l,tool,behind); });
+        r.second=behind?*behind:or_empty_raw([&]{ return l.difference(tool); });
         // An empty half while the solid has points beyond the margin on both sides of the plane (bounds: points
         // on the solid itself): impossible, even when the volumes add up (the whole solid on one side).
         if ((r.first.empty() || r.second.empty()) && d.low.z<h-margin && d.high.z>h+margin)
             throw Error("cut with a plane: one half is empty, but the solid lies on both sides of the plane");
-        const auto [v0,f0]=volume(l);
-        const auto [v1,f1]=volume(r.first);
-        const auto [v2,f2]=volume(r.second);
-        const double rest=std::abs(v1+v2-v0);
-        if (!(rest<=f0+f1+f2+1e-9*std::abs(v0))) {
-            char b[240];
-            std::snprintf(b,sizeof b,"cut with a plane: the halves (%.9g and %.9g) do not add up to the solid (%.9g); "
-                          "does the plane only touch the solid?",v1,v2,v0);
-            throw Error(b);
+        const Mass whole=measured(l),a=measured(r.first),b=measured(r.second);
+        const double rest=std::abs(a.volume+b.volume-whole.volume);
+        if (!(rest<=whole.volume_error+a.volume_error+b.volume_error+1e-9*std::abs(whole.volume))) {
+            char t[240];
+            std::snprintf(t,sizeof t,"cut with a plane: the halves (%.9g and %.9g) do not add up to the solid (%.9g); "
+                          "does the plane only touch the solid?",a.volume,b.volume,whole.volume);
+            throw Error(t);
         }
         return r;
     };
@@ -739,24 +775,22 @@ std::pair<Solid,Solid> cut_with_plane(const Solid& l,P p,P n) {
             const Box w=bounds(l,{1,0,0},{0,1,0},{0,0,1});
             const double lo[3]={w.low.x,w.low.y,w.low.z},hi[3]={w.high.x,w.high.y,w.high.z};
             double a[3],m[3];
+            // Beside the plane the block only has to reach beyond the solid: whole numbers, free of the rounding of the bounds.
             const double edge=.1*scale+1;
-            for (int q=0;q<3;++q) { a[q]=lo[q]-edge; m[q]=hi[q]-lo[q]+2*edge; }
+            for (int q=0;q<3;++q) { a[q]=std::floor(lo[q]-edge); m[q]=std::ceil(hi[q]+edge)-a[q]; }
             const double face=c[k]>0?h:-h;
-            if (c[k]>0) { a[k]=face; m[k]=std::max(hi[k]-face,0.)+edge; }
-            else { m[k]=std::max(face-lo[k],0.)+edge; a[k]=face-m[k]; }
+            if (c[k]>0) { a[k]=face; m[k]=std::ceil(std::max(hi[k]-face,0.)+edge); }
+            else { m[k]=std::ceil(std::max(face-lo[k],0.)+edge); a[k]=face-m[k]; }
             const Solid block=Solid::block({a[0],a[1],a[2]},{m[0],m[1],m[2]});
-            return halves([&]{ return l.intersection(block); },[&]{ return l.difference(block); });
+            return halves(block);
         }
     }
-    // The half space in front of the plane as a block: large enough to contain the solid.
-    const double R=2*(scale+std::abs(d.low.x)+std::abs(d.high.x)+std::abs(d.low.y)+std::abs(d.high.y)+
-                      std::abs(d.high.z-h)+std::abs(d.low.z-h));
+    // The tool stands on the point p as given: a point worked out from the bounds lies beside the plane by their rounding, and a plane
+    // meant to go through an edge or a touching circle then leaves a ring of 1e-15 mm. R: from p far enough to contain the solid.
+    const double px=inp(p,ex),py=inp(p,ey);
     const double cx=(d.low.x+d.high.x)/2,cy=(d.low.y+d.high.y)/2;
-    // Block in the axes (ex, ey, n): the exact kernel rotates z onto n, the general B-rep gets it as is.
-    const P k=uitp(P{0,0,1},n);
-    const double s=length(k);
-    const P axis=s<1e-15?P{1,0,0}:mul(k,1/s);
-    const double degrees=s<1e-15?(n.z>0?0.:180.):wkern::dmath::atan2(s,n.z)*180/wkern::pi_d;
+    const double R=std::ceil(2*(scale+std::abs(d.low.x)+std::abs(d.high.x)+std::abs(d.low.y)+std::abs(d.high.y)+
+                                std::abs(d.high.z-h)+std::abs(d.low.z-h))+wkern::dmath::hypot(px-cx,py-cy));
     // The half space as a large cylinder with its base exactly in the cutting plane: point p and axis n enter
     // the kernel as given, so the plane is exactly the requested one when the direction lies exactly on the
     // kernel's grid (integer or finite decimal ratios: (16, -12, 15)). A rotated block (below) puts the angle
@@ -764,30 +798,25 @@ std::pair<Solid,Solid> cut_with_plane(const Solid& l,P p,P n) {
     // volume too large or small, with an error bound of 1e-12 (silently wrong). A direction that is itself
     // already rounded (a plane after a rotation of 60 degrees) cannot be given exactly; there the block
     // remains.
-    if (on_raster) try {
-        const double px=inp(p,ex)-cx,py=inp(p,ey)-cy;
-        const Solid cyl=Solid::cylinder(p,n0,R+wkern::dmath::hypot(px,py),R);
-        return halves([&]{ return l.intersection(cyl); },[&]{ return l.difference(cyl); });
-    } catch (const Error&) {}
-    Solid block;
+    if (on_raster) try { return halves(Solid::cylinder(p,n0,R,R)); }
+    catch (const Error&) {}
     if (!l.state()->ops.empty()) {
-        // The motion of the block symbolically, so the exact kernel can keep following the solid.
-        try {
-            const P q=plus(plus(mul(ex,cx),mul(ey,cy)),mul(n,h));
-            const Solid b0=Solid::block({-R,-R,0},{2*R,2*R,R}).rotated({0,0,0},axis,degrees);
-            // After rotating, the axes of the block need not lie along ex, ey: the block is large enough.
-            block=b0.translated(q);
-            return halves([&]{ return l.intersection(block); },[&]{ return l.difference(block); });
-        } catch (const Error&) {}
+        // The motion of the block (z onto n, the origin onto p) symbolically, so the exact kernel can keep following the solid.
+        const P k=uitp(P{0,0,1},n);
+        const double s=length(k);
+        const P axis=s<1e-15?P{1,0,0}:mul(k,1/s);
+        const double degrees=s<1e-15?(n.z>0?0.:180.):wkern::dmath::atan2(s,n.z)*180/wkern::pi_d;
+        try { return halves(Solid::block({-R,-R,0},{2*R,2*R,R}).rotated({0,0,0},axis,degrees).translated(p)); }
+        catch (const Error&) {}
     }
     // The general B-rep: a block that encloses the solid with a tenth of its size all around. It computes its
     // bounds (marching, coincident points) relative to the size of both solids together; a block much larger
     // than the solid (like R above, which includes the absolute position) made them twenty times coarser than
-    // needed.
-    const double m=.1*scale,bx=(d.high.x-d.low.x)/2+m,by=(d.high.y-d.low.y)/2+m,bz=d.high.z-h+m;
-    const P o=plus(plus(mul(ex,cx-bx),mul(ey,cy-by)),mul(n,h));
-    block=free_solid(box(o,ex,ey,n,2*bx,2*by,bz));
-    return halves([&]{ return l.intersection(block); },[&]{ return l.difference(block); });
+    // needed. Its sides, measured from p, on a coarse grid: free of the rounding of the bounds.
+    const double m=.1*scale,grid=std::scalbn(1.,std::ilogb(scale)-10);
+    auto down=[&](double x) { return std::floor(x/grid)*grid; };
+    const double x0=down(d.low.x-m-px),y0=down(d.low.y-m-py),x1=-down(px-d.high.x-m),y1=-down(py-d.high.y-m),z1=-down(h-d.high.z-m);
+    return halves(free_solid(box(plus(p,plus(mul(ex,x0),mul(ey,y0))),ex,ey,n,x1-x0,y1-y0,z1)));
 }
 
 std::vector<Solid> cut_with_sheet(const Solid& l,const Solid& v) {
@@ -919,22 +948,13 @@ Solid loft(const std::vector<Sketch>& outer,const std::vector<Sketch>& inner) {
 namespace {
 // Ruled surfaces between consecutive closed paths with equal piece counts (like Solid::loft).
 Solid loft_paths(const std::vector<Path>& sections) {
-    require(sections.size()>=2,"loft: at least two sections");
     return capture("loft",[&]{
         std::vector<std::vector<nurbs::Curve>> k;
         for (auto& d:sections) {
             require(closed(d),"loft: section not closed");
             k.push_back(kernel(d));
-            require(k.back().size()==k.front().size(),"loft: sections with different piece counts");
         }
-        std::vector<wkern::free11::Patch> laps;
-        for (std::size_t i=0;i+1<k.size();++i)
-            for (std::size_t j=0;j<k[i].size();++j) {
-                const auto &a=k[i][j],&b=k[i+1][j];
-                require(a.g==b.g && a.k==b.k,"loft: different curves at the same place in two sections");
-                laps.push_back(nurbs::ruled(a,b));
-            }
-        return free_solid(wkern::patches::sew_patches(laps));
+        return free_solid(wkern::patches::loft(k));
     });
 }
 }

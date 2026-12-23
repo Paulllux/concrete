@@ -115,7 +115,7 @@ if(KERNEL_PYTHON)
     endif()
 endif()
 
-# Test programs (tests/CMakeLists.txt; not part of the public export).
+# Test programs (the public export has a small tests/CMakeLists.txt of its own: public/).
 if(EXISTS ${KERNEL_DIR}/tests/CMakeLists.txt)
     if(KERNEL_TESTS)
         enable_testing()

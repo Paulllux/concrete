@@ -1,0 +1,32 @@
+[
+ {
+  "name": "BB:singular/balls-meeting-through-a-pole",
+  "group": "brepbench singular",
+  "ops": [
+   [
+    "base",
+    [
+     "sphere",
+     [
+      0,
+      0,
+      0
+     ],
+     5
+    ]
+   ],
+   [
+    "add",
+    [
+     "sphere",
+     [
+      4.8,
+      0,
+      3.6
+     ],
+     5
+    ]
+   ]
+  ]
+ }
+]

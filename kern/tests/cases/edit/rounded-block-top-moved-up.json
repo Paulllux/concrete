@@ -1,0 +1,63 @@
+[
+ {
+  "name": "BB:edit/rounded-block-top-moved-up",
+  "group": "brepbench edit",
+  "ops": [
+   [
+    "base",
+    [
+     "box",
+     [
+      0,
+      0,
+      0
+     ],
+     [
+      40,
+      30,
+      10
+     ]
+    ]
+   ],
+   [
+    "fillet",
+    {
+     "kind": "edges",
+     "list": [
+      [
+       [
+        0,
+        30,
+        10
+       ],
+       [
+        40,
+        30,
+        10
+       ]
+      ]
+     ]
+    },
+    3
+   ],
+   [
+    "move_faces",
+    {
+     "kind": "faces",
+     "points": [
+      [
+       20,
+       15,
+       10
+      ]
+     ]
+    },
+    [
+     0,
+     0,
+     6
+    ]
+   ]
+  ]
+ }
+]

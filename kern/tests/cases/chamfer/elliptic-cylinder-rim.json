@@ -1,0 +1,32 @@
+[
+ {
+  "name": "BB:chamfer/elliptic-cylinder-rim",
+  "group": "brepbench chamfer",
+  "ops": [
+   [
+    "nurbs"
+   ],
+   [
+    "base",
+    [
+     "ellipse_prism",
+     [
+      0,
+      0,
+      0
+     ],
+     [
+      10,
+      6
+     ],
+     8
+    ]
+   ],
+   [
+    "chamfer",
+    "top",
+    2
+   ]
+  ]
+ }
+]

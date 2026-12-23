@@ -1,0 +1,40 @@
+[
+ {
+  "name": "BB:offset/flanged-drum-shrunk",
+  "group": "brepbench offset",
+  "ops": [
+   [
+    "base",
+    [
+     "cyl",
+     [
+      0,
+      0,
+      0
+     ],
+     8,
+     6,
+     "z"
+    ]
+   ],
+   [
+    "add",
+    [
+     "cyl",
+     [
+      0,
+      0,
+      2.2
+     ],
+     11,
+     1.6,
+     "z"
+    ]
+   ],
+   [
+    "offset",
+    -1
+   ]
+  ]
+ }
+]

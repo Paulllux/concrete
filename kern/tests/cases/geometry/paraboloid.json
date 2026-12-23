@@ -1,0 +1,25 @@
+[
+ {
+  "name": "BB:geometry/paraboloid",
+  "group": "brepbench geometry",
+  "ops": [
+   [
+    "nurbs"
+   ],
+   [
+    "base",
+    [
+     "quadric",
+     [
+      1,
+      0,
+      -8,
+      0
+     ],
+     0,
+     8
+    ]
+   ]
+  ]
+ }
+]

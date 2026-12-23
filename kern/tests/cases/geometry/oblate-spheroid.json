@@ -1,0 +1,25 @@
+[
+ {
+  "name": "BB:geometry/oblate-spheroid",
+  "group": "brepbench geometry",
+  "ops": [
+   [
+    "nurbs"
+   ],
+   [
+    "base",
+    [
+     "quadric",
+     [
+      1,
+      4,
+      0,
+      -36
+     ],
+     -3,
+     3
+    ]
+   ]
+  ]
+ }
+]

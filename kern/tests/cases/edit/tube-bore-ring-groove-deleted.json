@@ -1,0 +1,73 @@
+[
+ {
+  "name": "BB:edit/tube-bore-ring-groove-deleted",
+  "group": "brepbench edit",
+  "ops": [
+   [
+    "base",
+    [
+     "cyl",
+     [
+      0,
+      0,
+      0
+     ],
+     10,
+     20,
+     "z"
+    ]
+   ],
+   [
+    "subtract",
+    [
+     "cyl",
+     [
+      0,
+      0,
+      -1
+     ],
+     4,
+     22,
+     "z"
+    ]
+   ],
+   [
+    "subtract",
+    [
+     "cyl",
+     [
+      0,
+      0,
+      8
+     ],
+     6,
+     4,
+     "z"
+    ]
+   ],
+   [
+    "delete_faces",
+    {
+     "kind": "faces",
+     "points": [
+      [
+       6,
+       0,
+       10
+      ],
+      [
+       5,
+       0,
+       8
+      ],
+      [
+       5,
+       0,
+       12
+      ]
+     ]
+    }
+   ]
+  ]
+ }
+]

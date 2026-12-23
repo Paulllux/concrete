@@ -1,0 +1,48 @@
+[
+ {
+  "name": "BB:fillet/elliptic-boss-root",
+  "group": "brepbench fillet",
+  "ops": [
+   [
+    "nurbs"
+   ],
+   [
+    "base",
+    [
+     "box",
+     [
+      -20,
+      -15,
+      0
+     ],
+     [
+      40,
+      30,
+      4
+     ]
+    ]
+   ],
+   [
+    "add",
+    [
+     "ellipse_prism",
+     [
+      0,
+      0,
+      4
+     ],
+     [
+      10,
+      6
+     ],
+     6
+    ]
+   ],
+   [
+    "fillet",
+    "foot",
+    2
+   ]
+  ]
+ }
+]

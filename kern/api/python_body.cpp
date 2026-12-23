@@ -17,6 +17,7 @@
 //          may go back in as the empty solid)
 // Place:   shifted [d]; rotated [point, axis, degrees]; mirrored [point, normal];
 //          scaled [factor, center]
+// Paths:   offset_2d, length and arc (json_arguments.h, on_paths)
 // Edges:   filleted, chamfered [[point, ...], size] (per point the closest edge);
 //          chamfer [[{"edge": point, "distance", "second" | "degrees", "face": point}, ...]] (concrete::Chamfer)
 // Build:   builder {points, edges, faces} (face by face, concrete::Builder), builder_check (list of problems)
@@ -88,18 +89,11 @@ concrete::Builder builder(const W& a) {
         else if (s=="cone") d.kind=concrete::FaceKind::cone;
         else if (s=="sphere") d.kind=concrete::FaceKind::sphere;
         else if (s=="torus") d.kind=concrete::FaceKind::torus;
-        else if (s=="bspline") d.kind=concrete::FaceKind::bspline;
+        else if (s=="bspline") d=any_surface(f);
         else throw concrete::Error("builder: unknown surface "+s);
         d.o=point_or(f,"o",d.o); d.axis=point_or(f,"axis",d.axis); d.x=point_or(f,"x",d.x);
         d.radius=number_or(f,"radius",0); d.major_radius=number_or(f,"major_radius",0);
         d.half_angle=number_or(f,"half_angle",0);
-        d.degree_u=int(number_or(f,"degree_u",0)); d.degree_v=int(number_or(f,"degree_v",0));
-        d.knots_u=numbers_or_none(f.field("knots_u")); d.knots_v=numbers_or_none(f.field("knots_v"));
-        if (const W* q=f.field("poles")) for (auto& row:q->a) {
-            auto& r=d.poles.emplace_back();
-            for (auto& p:row.a) r.push_back(pnt(p));
-        }
-        if (const W* q=f.field("weights")) for (auto& row:q->a) d.weights.push_back(numbers(row));
         const W* z=f.field("sense");
         const int i=b.face(d,!z || (z->kind=='l' && z->s=="true"));
         for (auto& l:field(f,"loops").a) {
@@ -129,6 +123,7 @@ PyObject* execute(const std::string& m,const W& a,const std::vector<const Solid*
         if (l.empty()) throw concrete::Error(m+": solid expected");
         return *l[0];
     };
+    if (const auto answer=on_paths(m,a)) return json(*answer);
     // ---- make
     if (m=="block") return capsule(Solid::block(pnt(arg(a,0,m)),pnt(arg(a,1,m))));
     if (m=="cylinder") return capsule(Solid::cylinder(pnt(arg(a,0,m)),pnt(arg(a,1,m)),num(arg(a,2,m)),num(arg(a,3,m))));
@@ -265,6 +260,12 @@ PyObject* execute(const std::string& m,const W& a,const std::vector<const Solid*
     if (m=="parts") {
         return capsules(concrete::parts(one()));
     }
+    if (m=="sew_faces") { // the solids of the shells, and the rest as JSON
+        const auto r=concrete::arguments::sewn(a,l);
+        std::vector<Solid> s;
+        for (auto& x:r.shells) s.push_back(x.solid);
+        return Py_BuildValue("(NN)",capsules(s),json(text(r)));
+    }
     if (m=="enclosed") return capsules(concrete::enclosed(surfaces(arg(a,0,m))));
     if (m=="joined") { // [per piece in which solids it lies, the pieces wanted], the pieces, then the solids
         const auto c=pieces(arg(a,0,m),l);
@@ -325,6 +326,12 @@ PyObject* execute(const std::string& m,const W& a,const std::vector<const Solid*
         const W& p=arg(a,0,m);
         if (p.kind!='"') throw concrete::Error("write_step: path as text expected");
         one().write_step(p.s);
+        return json("null");
+    }
+    if (m=="write_stl") {
+        const W& p=arg(a,0,m);
+        if (p.kind!='"') throw concrete::Error("write_stl: path as text expected");
+        one().write_stl(p.s);
         return json("null");
     }
     throw concrete::Error("solid: unknown method "+m);

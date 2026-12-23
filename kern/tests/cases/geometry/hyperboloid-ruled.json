@@ -1,0 +1,21 @@
+[
+ {
+  "name": "BB:geometry/hyperboloid-ruled",
+  "group": "brepbench geometry",
+  "ops": [
+   [
+    "nurbs"
+   ],
+   [
+    "base",
+    [
+     "ruled_surface",
+     5,
+     -5,
+     5,
+     90
+    ]
+   ]
+  ]
+ }
+]

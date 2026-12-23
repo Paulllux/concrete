@@ -115,7 +115,10 @@ bool split(Shell& s,int r,double tr,int q) {
     const int b=s.edges[r].b;
     s.edges[r].f=[f,tr](double t){return f(t*tr);};
     s.edges[r].b=q;
-    s.edges.push_back({q,b,[f,tr](double t){return f(tr+t*(1-tr));}});
+    std::vector<double> before,after;
+    for(double t:s.edges[r].kinks) if(t<tr) before.push_back(t/tr); else if(t>tr) after.push_back((t-tr)/(1-tr));
+    s.edges[r].kinks=std::move(before);
+    s.edges.push_back({q,b,[f,tr](double t){return f(tr+t*(1-tr));},std::move(after)});
     const int created=int(s.edges.size());
     const V3 Q=s.points[q];
     for(auto& v:s.faces) for(size_t l=0;l<v.loops.size();++l) {

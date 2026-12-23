@@ -1,0 +1,96 @@
+[
+ {
+  "name": "BB:fillet/spherical-octant-variable-round",
+  "group": "brepbench fillet",
+  "ops": [
+   [
+    "round",
+    {
+     "solid": [
+      [
+       "base",
+       [
+        "sphere",
+        [
+         0,
+         0,
+         0
+        ],
+        8
+       ]
+      ],
+      [
+       "intersect",
+       [
+        "box",
+        [
+         0,
+         0,
+         0
+        ],
+        [
+         9,
+         9,
+         9
+        ]
+       ]
+      ],
+      [
+       "subtract",
+       [
+        "sphere",
+        [
+         0,
+         0,
+         0
+        ],
+        2
+       ]
+      ]
+     ]
+    }
+   ],
+   [
+    "fillet",
+    {
+     "kind": "edges",
+     "list": [
+      [
+       [
+        0,
+        0,
+        2
+       ],
+       [
+        0,
+        0,
+        8
+       ]
+      ]
+     ]
+    },
+    {
+     "variation": [
+      [
+       [
+        0,
+        0,
+        0
+       ],
+       0
+      ],
+      [
+       [
+        0,
+        0,
+        8
+       ],
+       5.656854249492381
+      ]
+     ],
+     "section": "ball"
+    }
+   ]
+  ]
+ }
+]

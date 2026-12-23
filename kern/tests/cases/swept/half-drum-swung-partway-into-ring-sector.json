@@ -1,0 +1,67 @@
+[
+ {
+  "name": "BB:swept/half-drum-swung-partway-into-ring-sector",
+  "group": "brepbench swept",
+  "ops": [
+   [
+    "swept",
+    {
+     "tool": [
+      "half_cylinder",
+      [
+       10,
+       0,
+       -0.5
+      ],
+      [
+       10,
+       0,
+       0.5
+      ],
+      1,
+      [
+       0,
+       1,
+       0
+      ]
+     ],
+     "motion": [
+      "rotate",
+      {
+       "axis": [
+        [
+         0,
+         0,
+         0
+        ],
+        [
+         0,
+         0,
+         1
+        ]
+       ],
+       "from": -140,
+       "to": 30
+      }
+     ],
+     "workpiece": [
+      "ring_sector",
+      [
+       8,
+       12
+      ],
+      [
+       -1,
+       1
+      ],
+      [
+       0,
+       60
+      ]
+     ],
+     "operation": "difference"
+    }
+   ]
+  ]
+ }
+]

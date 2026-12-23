@@ -1,0 +1,51 @@
+[
+ {
+  "name": "BB:edit/shaft-flat-deleted",
+  "group": "brepbench edit",
+  "ops": [
+   [
+    "base",
+    [
+     "cyl",
+     [
+      0,
+      0,
+      0
+     ],
+     5,
+     20,
+     "z"
+    ]
+   ],
+   [
+    "subtract",
+    [
+     "box",
+     [
+      -7,
+      -7,
+      -1
+     ],
+     [
+      14,
+      3,
+      22
+     ]
+    ]
+   ],
+   [
+    "delete_faces",
+    {
+     "kind": "faces",
+     "points": [
+      [
+       0,
+       -4,
+       10
+      ]
+     ]
+    }
+   ]
+  ]
+ }
+]

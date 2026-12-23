@@ -1,0 +1,28 @@
+[
+ {
+  "name": "BB:shell/sphere-hollowed",
+  "group": "brepbench shell",
+  "ops": [
+   [
+    "base",
+    [
+     "sphere",
+     [
+      0,
+      0,
+      0
+     ],
+     5
+    ]
+   ],
+   [
+    "shell",
+    {
+     "kind": "faces",
+     "points": []
+    },
+    1
+   ]
+  ]
+ }
+]

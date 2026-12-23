@@ -1,0 +1,46 @@
+[
+ {
+  "name": "BB:swept/box-slid-any-way",
+  "group": "brepbench swept",
+  "parameters": {
+   "length": 10,
+   "width": 6,
+   "height": 4,
+   "distance": 9.899494936611665,
+   "lean": 72.35936908636698,
+   "turn": 32.005383208083494
+  },
+  "kinds": {
+   "lean": "angle",
+   "turn": "angle"
+  },
+  "ops": [
+   [
+    "swept",
+    {
+     "tool": [
+      "cuboid",
+      [
+       0,
+       0,
+       0
+      ],
+      [
+       "=length",
+       "=width",
+       "=height"
+      ]
+     ],
+     "motion": [
+      "translate",
+      [
+       "=distance*sind(lean)*cosd(turn)",
+       "=distance*sind(lean)*sind(turn)",
+       "=distance*cosd(lean)"
+      ]
+     ]
+    }
+   ]
+  ]
+ }
+]

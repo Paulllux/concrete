@@ -1,0 +1,63 @@
+[
+ {
+  "name": "BB:swept/flat-ring-swung-partway-into-ring-sector",
+  "group": "brepbench swept",
+  "ops": [
+   [
+    "swept",
+    {
+     "tool": [
+      "torus",
+      [
+       10,
+       0,
+       0
+      ],
+      [
+       0,
+       0,
+       1
+      ],
+      1,
+      0.4
+     ],
+     "motion": [
+      "rotate",
+      {
+       "axis": [
+        [
+         0,
+         0,
+         0
+        ],
+        [
+         0,
+         0,
+         1
+        ]
+       ],
+       "from": -140,
+       "to": 30
+      }
+     ],
+     "workpiece": [
+      "ring_sector",
+      [
+       8,
+       12
+      ],
+      [
+       -1,
+       1
+      ],
+      [
+       0,
+       60
+      ]
+     ],
+     "operation": "difference"
+    }
+   ]
+  ]
+ }
+]

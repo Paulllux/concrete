@@ -1,0 +1,47 @@
+[
+ {
+  "name": "BB:swept/rod-spun-about-a-line-through-it",
+  "parameters": {},
+  "requirements": [],
+  "ops": [
+   [
+    "swept",
+    {
+     "tool": [
+      "cylinder",
+      [
+       -3,
+       0,
+       0
+      ],
+      [
+       5,
+       0,
+       0
+      ],
+      0.5
+     ],
+     "motion": [
+      "rotate",
+      {
+       "axis": [
+        [
+         0,
+         0,
+         0
+        ],
+        [
+         0,
+         0,
+         1
+        ]
+       ],
+       "from": 0,
+       "to": 120
+      }
+     ]
+    }
+   ]
+  ]
+ }
+]

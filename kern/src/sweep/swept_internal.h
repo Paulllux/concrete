@@ -48,7 +48,7 @@ void base_perpendicular(const V3& n, V3& u, V3& v);
 struct Json {
     enum OpKind { nothing, number, text, list, object } kind = nothing;
     double g = 0;
-    std::string s;
+    std::string s;                       // also "true" or "false" where a number was written so
     std::vector<Json> a;
     std::vector<std::pair<std::string, Json>> o;
     const Json* field(std::string_view k) const;

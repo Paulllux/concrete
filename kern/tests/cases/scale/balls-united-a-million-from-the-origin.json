@@ -1,0 +1,32 @@
+[
+ {
+  "name": "BB:scale/balls-united-a-million-from-the-origin",
+  "group": "brepbench scale",
+  "ops": [
+   [
+    "base",
+    [
+     "sphere",
+     [
+      600000,
+      -800000,
+      0
+     ],
+     5
+    ]
+   ],
+   [
+    "add",
+    [
+     "sphere",
+     [
+      600002,
+      -799997,
+      6
+     ],
+     4
+    ]
+   ]
+  ]
+ }
+]

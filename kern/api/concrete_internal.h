@@ -32,8 +32,11 @@ struct State {
     mutable std::shared_ptr<const wkern::nurbs::Solid> shell;
     bool open=false; // open sheet solid (shell only): edges with a single face, no volume
     mutable std::shared_ptr<const Mass> mass;
+    mutable std::shared_ptr<const Mass> quadrature; // see quadrature_of
+    mutable bool centroid=false; // the centroid in there is good to 1e-9 of the size of the solid
     mutable std::shared_ptr<const Display> display; // last requested, with its chord
     mutable double chord=0;
+    mutable double fine_chord=0; // the chord of the mesh for the queries, once known
     // A rotated solid also remembers the solid before the rotation and the rotations themselves, symbolically
     // (point, axis and angle as given, on their grid). Two solids with exactly the same rotations are combined
     // in their own frame and the result is rotated afterwards: touching and coincidence are then decided on the
@@ -44,6 +47,11 @@ struct State {
 };
 
 const wkern::nurbs::Solid& shell_of(const State&);
+// Volume and area with their error bounds, centroid and inertia only where they come for free: for the checks of an operation.
+// Measured once per solid.
+const Mass& quadrature_of(const State&);
+// The intersection of a and b; difference becomes a - b when the same operation gives it, otherwise it stays empty.
+Solid intersection(const Solid& a,const Solid& b,std::optional<Solid>& difference);
 
 // A recipe (the operations as JSON, without the brackets of the list) through the exact kernel, as Model builds
 // it (model.cpp). empty: the kernel proved that the result has no volume (touching does not count); the state

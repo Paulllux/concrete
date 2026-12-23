@@ -1,0 +1,37 @@
+[
+ {
+  "name": "BB:shell/cone-open-base",
+  "group": "brepbench shell",
+  "ops": [
+   [
+    "base",
+    [
+     "cone",
+     [
+      0,
+      0,
+      0
+     ],
+     6,
+     0,
+     8,
+     "z"
+    ]
+   ],
+   [
+    "shell",
+    {
+     "kind": "faces",
+     "points": [
+      [
+       0.8660254037844387,
+       0.49999999999999994,
+       0.0
+      ]
+     ]
+    },
+    1
+   ]
+  ]
+ }
+]

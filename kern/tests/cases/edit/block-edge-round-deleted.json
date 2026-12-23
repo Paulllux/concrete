@@ -1,0 +1,58 @@
+[
+ {
+  "name": "BB:edit/block-edge-round-deleted",
+  "group": "brepbench edit",
+  "ops": [
+   [
+    "base",
+    [
+     "box",
+     [
+      0,
+      0,
+      0
+     ],
+     [
+      20,
+      10,
+      10
+     ]
+    ]
+   ],
+   [
+    "fillet",
+    {
+     "kind": "edges",
+     "list": [
+      [
+       [
+        20,
+        0,
+        10
+       ],
+       [
+        20,
+        10,
+        10
+       ]
+      ]
+     ]
+    },
+    2
+   ],
+   [
+    "delete_faces",
+    {
+     "kind": "faces",
+     "points": [
+      [
+       19.2,
+       5,
+       9.6
+      ]
+     ]
+    }
+   ]
+  ]
+ }
+]

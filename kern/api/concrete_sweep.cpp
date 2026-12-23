@@ -60,12 +60,6 @@ Piece piece(const nurbs::Curve& c,double size) {
     if (const double quarters=std::round(p.degrees/90);std::abs(p.degrees-90*quarters)<1e-10) p.degrees=90*quarters;
     return p;
 }
-// A free curve is one piece per span: across a knot it is only finitely smooth, and a fit converges slowly there.
-std::vector<nurbs::Curve> spans(const nurbs::Curve& c) {
-    std::vector<double> at;
-    for (double t:c.k) if (t>0 && t<1 && (at.empty() || t>at.back())) at.push_back(t);
-    return cut(c,at);
-}
 // Arcs that go on about the same axis are one arc.
 std::vector<Piece> pieces_of(const Path& path,double& size) {
     const auto curves=kernel(path);
@@ -222,7 +216,7 @@ Solid sweep(const std::vector<Path>& profile,const Path& path) {
         nurbs::Solid g;
         for (auto& s:pieces) take_sides(g,shape(s,"sweep"));
         if (!ring) { take_cap(g,shape(pieces.front(),"sweep"),false); take_cap(g,shape(pieces.back(),"sweep"),true); }
-        if (ring && profile.size()>1) g=pack(g,"sweep"); // all the way around a hole is a cavity
+        if (ring && profile.size()>1) g=pack(std::move(g),"sweep"); // all the way around a hole is a cavity
         g.check();
         require(directed_volume(g)>0,"sweep: solid oriented inward");
         return free_solid(std::move(g));

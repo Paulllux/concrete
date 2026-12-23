@@ -1,0 +1,52 @@
+[
+ {
+  "name": "BB:edit/hole-widened",
+  "group": "brepbench edit",
+  "ops": [
+   [
+    "base",
+    [
+     "box",
+     [
+      0,
+      0,
+      0
+     ],
+     [
+      40,
+      30,
+      8
+     ]
+    ]
+   ],
+   [
+    "subtract",
+    [
+     "cyl",
+     [
+      20,
+      15,
+      -1
+     ],
+     5,
+     12,
+     "z"
+    ]
+   ],
+   [
+    "offset_faces",
+    {
+     "kind": "faces",
+     "points": [
+      [
+       25,
+       15,
+       4
+      ]
+     ]
+    },
+    -2
+   ]
+  ]
+ }
+]

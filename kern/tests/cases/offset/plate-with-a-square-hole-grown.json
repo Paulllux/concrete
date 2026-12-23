@@ -1,0 +1,44 @@
+[
+ {
+  "name": "BB:offset/plate-with-a-square-hole-grown",
+  "group": "brepbench offset",
+  "ops": [
+   [
+    "base",
+    [
+     "box",
+     [
+      0,
+      0,
+      0
+     ],
+     [
+      10,
+      10,
+      2
+     ]
+    ]
+   ],
+   [
+    "subtract",
+    [
+     "box",
+     [
+      3,
+      3,
+      -1
+     ],
+     [
+      4,
+      4,
+      4
+     ]
+    ]
+   ],
+   [
+    "offset",
+    1
+   ]
+  ]
+ }
+]

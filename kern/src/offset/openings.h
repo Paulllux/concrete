@@ -7,13 +7,13 @@
 // loop crosses the seams between those free faces. That part is bounded, or the opening does not close.
 //
 // Sources: literatuur/face_editing.md.
+#include "blend/carriers.h"
 #include "blend/rolling_ball.h"
 #include "offset/offset.h"
 #include <vector>
 
 namespace wkern::noffset {
-// Are a and b the same unbounded surface (within tol)? Never for free-form faces.
-bool same_carrier(const rolling_ball::Surface& a,const rolling_ball::Surface& b,double tol);
+using rolling_ball::same_carrier;
 // A lower bound of the distance from q to an unbounded surface, exact but for a cone beyond its apex and zero for a free form.
 double distance_from(free11::P q,const rolling_ball::Surface& d);
 // The hull with neighbouring faces on one surface joined into one face, and for every old face the number of its new one. Faces

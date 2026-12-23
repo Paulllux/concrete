@@ -1,0 +1,75 @@
+[
+ {
+  "name": "BB:swept/ball-end-mill-screwed-across-ring-sector",
+  "group": "brepbench swept",
+  "ops": [
+   [
+    "swept",
+    {
+     "tool": [
+      "union",
+      [
+       "sphere",
+       [
+        10,
+        0,
+        0
+       ],
+       1
+      ],
+      [
+       "cylinder",
+       [
+        10,
+        0,
+        0
+       ],
+       [
+        10,
+        0,
+        3
+       ],
+       1
+      ]
+     ],
+     "motion": [
+      "screw",
+      {
+       "axis": [
+        [
+         0,
+         0,
+         0
+        ],
+        [
+         0,
+         0,
+         1
+        ]
+       ],
+       "from": -60,
+       "to": 60,
+       "pitch": 3
+      }
+     ],
+     "workpiece": [
+      "ring_sector",
+      [
+       8,
+       12
+      ],
+      [
+       -2,
+       2
+      ],
+      [
+       -30,
+       30
+      ]
+     ],
+     "operation": "difference"
+    }
+   ]
+  ]
+ }
+]

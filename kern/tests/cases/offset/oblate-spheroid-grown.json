@@ -1,0 +1,31 @@
+[
+ {
+  "name": "BB:offset/oblate-spheroid-grown",
+  "group": "brepbench offset",
+  "ops": [
+   [
+    "nurbs"
+   ],
+   [
+    "base",
+    [
+     "ellipsoid",
+     [
+      0,
+      0,
+      0
+     ],
+     [
+      6,
+      6,
+      3
+     ]
+    ]
+   ],
+   [
+    "offset",
+    1
+   ]
+  ]
+ }
+]

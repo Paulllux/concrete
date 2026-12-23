@@ -1,0 +1,422 @@
+[
+ {
+  "name": "BB:nurbs/oblique-hollow-pipe-cross",
+  "group": "brepbench nurbs",
+  "parameters": {
+   "angle": 37,
+   "seam": 0
+  },
+  "kinds": {
+   "angle": "angle",
+   "seam": "angle"
+  },
+  "ops": [
+   [
+    "round",
+    {
+     "patches": {
+      "patches": [
+       {
+        "degree": [
+         2,
+         1
+        ],
+        "knots": [
+         [
+          0,
+          0,
+          0,
+          1,
+          1,
+          1
+         ],
+         [
+          0,
+          0,
+          1,
+          1
+         ]
+        ],
+        "poles": [
+         [
+          [
+           "=6*cosd(seam + 0)",
+           "=6*sind(seam + 0)",
+           -30
+          ],
+          [
+           "=6*cosd(seam + 0)",
+           "=6*sind(seam + 0)",
+           30
+          ]
+         ],
+         [
+          [
+           "=6*sqrt(2)*cosd(seam + 45)",
+           "=6*sqrt(2)*sind(seam + 45)",
+           -30
+          ],
+          [
+           "=6*sqrt(2)*cosd(seam + 45)",
+           "=6*sqrt(2)*sind(seam + 45)",
+           30
+          ]
+         ],
+         [
+          [
+           "=6*cosd(seam + 90)",
+           "=6*sind(seam + 90)",
+           -30
+          ],
+          [
+           "=6*cosd(seam + 90)",
+           "=6*sind(seam + 90)",
+           30
+          ]
+         ]
+        ],
+        "weights": [
+         [
+          1,
+          1
+         ],
+         [
+          "=1/sqrt(2)",
+          "=1/sqrt(2)"
+         ],
+         [
+          1,
+          1
+         ]
+        ]
+       },
+       {
+        "degree": [
+         2,
+         1
+        ],
+        "knots": [
+         [
+          0,
+          0,
+          0,
+          1,
+          1,
+          1
+         ],
+         [
+          0,
+          0,
+          1,
+          1
+         ]
+        ],
+        "poles": [
+         [
+          [
+           "=6*cosd(seam + 90)",
+           "=6*sind(seam + 90)",
+           -30
+          ],
+          [
+           "=6*cosd(seam + 90)",
+           "=6*sind(seam + 90)",
+           30
+          ]
+         ],
+         [
+          [
+           "=6*sqrt(2)*cosd(seam + 135)",
+           "=6*sqrt(2)*sind(seam + 135)",
+           -30
+          ],
+          [
+           "=6*sqrt(2)*cosd(seam + 135)",
+           "=6*sqrt(2)*sind(seam + 135)",
+           30
+          ]
+         ],
+         [
+          [
+           "=6*cosd(seam + 180)",
+           "=6*sind(seam + 180)",
+           -30
+          ],
+          [
+           "=6*cosd(seam + 180)",
+           "=6*sind(seam + 180)",
+           30
+          ]
+         ]
+        ],
+        "weights": [
+         [
+          1,
+          1
+         ],
+         [
+          "=1/sqrt(2)",
+          "=1/sqrt(2)"
+         ],
+         [
+          1,
+          1
+         ]
+        ]
+       },
+       {
+        "degree": [
+         2,
+         1
+        ],
+        "knots": [
+         [
+          0,
+          0,
+          0,
+          1,
+          1,
+          1
+         ],
+         [
+          0,
+          0,
+          1,
+          1
+         ]
+        ],
+        "poles": [
+         [
+          [
+           "=6*cosd(seam + 180)",
+           "=6*sind(seam + 180)",
+           -30
+          ],
+          [
+           "=6*cosd(seam + 180)",
+           "=6*sind(seam + 180)",
+           30
+          ]
+         ],
+         [
+          [
+           "=6*sqrt(2)*cosd(seam + 225)",
+           "=6*sqrt(2)*sind(seam + 225)",
+           -30
+          ],
+          [
+           "=6*sqrt(2)*cosd(seam + 225)",
+           "=6*sqrt(2)*sind(seam + 225)",
+           30
+          ]
+         ],
+         [
+          [
+           "=6*cosd(seam + 270)",
+           "=6*sind(seam + 270)",
+           -30
+          ],
+          [
+           "=6*cosd(seam + 270)",
+           "=6*sind(seam + 270)",
+           30
+          ]
+         ]
+        ],
+        "weights": [
+         [
+          1,
+          1
+         ],
+         [
+          "=1/sqrt(2)",
+          "=1/sqrt(2)"
+         ],
+         [
+          1,
+          1
+         ]
+        ]
+       },
+       {
+        "degree": [
+         2,
+         1
+        ],
+        "knots": [
+         [
+          0,
+          0,
+          0,
+          1,
+          1,
+          1
+         ],
+         [
+          0,
+          0,
+          1,
+          1
+         ]
+        ],
+        "poles": [
+         [
+          [
+           "=6*cosd(seam + 270)",
+           "=6*sind(seam + 270)",
+           -30
+          ],
+          [
+           "=6*cosd(seam + 270)",
+           "=6*sind(seam + 270)",
+           30
+          ]
+         ],
+         [
+          [
+           "=6*sqrt(2)*cosd(seam + 315)",
+           "=6*sqrt(2)*sind(seam + 315)",
+           -30
+          ],
+          [
+           "=6*sqrt(2)*cosd(seam + 315)",
+           "=6*sqrt(2)*sind(seam + 315)",
+           30
+          ]
+         ],
+         [
+          [
+           "=6*cosd(seam + 0)",
+           "=6*sind(seam + 0)",
+           -30
+          ],
+          [
+           "=6*cosd(seam + 0)",
+           "=6*sind(seam + 0)",
+           30
+          ]
+         ]
+        ],
+        "weights": [
+         [
+          1,
+          1
+         ],
+         [
+          "=1/sqrt(2)",
+          "=1/sqrt(2)"
+         ],
+         [
+          1,
+          1
+         ]
+        ]
+       }
+      ]
+     }
+    }
+   ],
+   [
+    "add",
+    {
+     "solid": [
+      [
+       "base",
+       [
+        "rotate",
+        [
+         "cyl",
+         [
+          0,
+          0,
+          -30
+         ],
+         6,
+         60,
+         "z"
+        ],
+        [
+         0,
+         1,
+         0
+        ],
+        "=angle",
+        [
+         0,
+         0,
+         0
+        ],
+        [
+         0,
+         0,
+         0
+        ]
+       ]
+      ]
+     ]
+    }
+   ],
+   [
+    "subtract",
+    {
+     "solid": [
+      [
+       "base",
+       [
+        "cyl",
+        [
+         0,
+         0,
+         -31
+        ],
+        4,
+        62,
+        "z"
+       ]
+      ]
+     ]
+    }
+   ],
+   [
+    "subtract",
+    {
+     "solid": [
+      [
+       "base",
+       [
+        "rotate",
+        [
+         "cyl",
+         [
+          0,
+          0,
+          -31
+         ],
+         4,
+         62,
+         "z"
+        ],
+        [
+         0,
+         1,
+         0
+        ],
+        "=angle",
+        [
+         0,
+         0,
+         0
+        ],
+        [
+         0,
+         0,
+         0
+        ]
+       ]
+      ]
+     ]
+    }
+   ]
+  ]
+ }
+]

@@ -1,0 +1,69 @@
+[
+ {
+  "name": "BB:swept/two-beads-slid-through-rod",
+  "group": "brepbench swept",
+  "ops": [
+   [
+    "swept",
+    {
+     "tool": [
+      "union",
+      [
+       "torus",
+       [
+        11.5,
+        0,
+        -9
+       ],
+       [
+        0,
+        1,
+        0
+       ],
+       6,
+       2
+      ],
+      [
+       "torus",
+       [
+        11.5,
+        1.5,
+        -9
+       ],
+       [
+        0,
+        1,
+        0
+       ],
+       6,
+       1.5
+      ]
+     ],
+     "motion": [
+      "translate",
+      [
+       0,
+       0,
+       40
+      ]
+     ],
+     "workpiece": [
+      "cylinder",
+      [
+       0,
+       0,
+       0
+      ],
+      [
+       0,
+       0,
+       20
+      ],
+      5
+     ],
+     "operation": "difference"
+    }
+   ]
+  ]
+ }
+]

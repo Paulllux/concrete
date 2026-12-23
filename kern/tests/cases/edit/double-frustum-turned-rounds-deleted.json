@@ -1,0 +1,72 @@
+[
+ {
+  "name": "BB:edit/double-frustum-turned-rounds-deleted",
+  "group": "brepbench edit",
+  "ops": [
+   [
+    "base",
+    [
+     "cone",
+     [
+      0,
+      0,
+      0
+     ],
+     3,
+     5,
+     4,
+     "z"
+    ]
+   ],
+   [
+    "add",
+    [
+     "cone",
+     [
+      0,
+      0,
+      4
+     ],
+     5,
+     2,
+     4,
+     "z"
+    ]
+   ],
+   [
+    "fillet",
+    {
+     "kind": "edges",
+     "list": [
+      [
+       [
+        -5,
+        -5,
+        4
+       ],
+       [
+        5,
+        5,
+        4
+       ]
+      ]
+     ]
+    },
+    1
+   ],
+   [
+    "delete_faces",
+    {
+     "kind": "faces",
+     "points": [
+      [
+       4.825138920703175,
+       0,
+       3.984232786315833
+      ]
+     ]
+    }
+   ]
+  ]
+ }
+]

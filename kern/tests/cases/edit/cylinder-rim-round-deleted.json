@@ -1,0 +1,56 @@
+[
+ {
+  "name": "BB:edit/cylinder-rim-round-deleted",
+  "group": "brepbench edit",
+  "ops": [
+   [
+    "base",
+    [
+     "cyl",
+     [
+      0,
+      0,
+      0
+     ],
+     6,
+     10,
+     "z"
+    ]
+   ],
+   [
+    "fillet",
+    {
+     "kind": "edges",
+     "list": [
+      [
+       [
+        -6,
+        -6,
+        10
+       ],
+       [
+        6,
+        6,
+        10
+       ]
+      ]
+     ]
+    },
+    2
+   ],
+   [
+    "delete_faces",
+    {
+     "kind": "faces",
+     "points": [
+      [
+       5.414213562373095,
+       0,
+       9.414213562373096
+      ]
+     ]
+    }
+   ]
+  ]
+ }
+]

@@ -1,0 +1,46 @@
+[
+ {
+  "name": "BB:scale/drilled-plate-grown-by-its-hole-ten-times-larger",
+  "group": "brepbench scale",
+  "ops": [
+   [
+    "nurbs"
+   ],
+   [
+    "base",
+    [
+     "box",
+     [
+      -10,
+      -10,
+      0
+     ],
+     [
+      20,
+      20,
+      4
+     ]
+    ]
+   ],
+   [
+    "subtract",
+    [
+     "cylinder",
+     0,
+     0,
+     3,
+     0,
+     4
+    ]
+   ],
+   [
+    "offset",
+    3
+   ],
+   [
+    "scale",
+    10
+   ]
+  ]
+ }
+]

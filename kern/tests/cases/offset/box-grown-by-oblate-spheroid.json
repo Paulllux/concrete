@@ -1,0 +1,39 @@
+[
+ {
+  "name": "BB:offset/box-grown-by-oblate-spheroid",
+  "group": "brepbench offset",
+  "ops": [
+   [
+    "round",
+    {
+     "solid": [
+      [
+       "base",
+       [
+        "box",
+        [
+         -6,
+         -4,
+         -2.5
+        ],
+        [
+         12,
+         8,
+         5
+        ]
+       ]
+      ]
+     ]
+    }
+   ],
+   [
+    "offset",
+    [
+     3,
+     3,
+     2
+    ]
+   ]
+  ]
+ }
+]

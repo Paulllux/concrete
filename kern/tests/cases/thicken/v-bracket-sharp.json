@@ -1,0 +1,53 @@
+[
+ {
+  "name": "BB:thicken/v-bracket-sharp",
+  "group": "brepbench thicken",
+  "ops": [
+   [
+    "base",
+    [
+     "prism_y",
+     [
+      [
+       0,
+       0
+      ],
+      [
+       10,
+       0
+      ],
+      [
+       5,
+       8.660254037844386
+      ]
+     ],
+     0,
+     8
+    ]
+   ],
+   [
+    "thicken",
+    {
+     "kind": "faces",
+     "points": [
+      [
+       5.0,
+       4.0,
+       0.0
+      ],
+      [
+       2.5,
+       4.0,
+       4.330127018922193
+      ]
+     ]
+    },
+    1,
+    {
+     "side": "outside",
+     "join": "intersection"
+    }
+   ]
+  ]
+ }
+]

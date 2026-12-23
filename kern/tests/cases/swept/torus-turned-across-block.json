@@ -1,0 +1,63 @@
+[
+ {
+  "name": "BB:swept/torus-turned-across-block",
+  "group": "brepbench swept",
+  "ops": [
+   [
+    "swept",
+    {
+     "tool": [
+      "torus",
+      [
+       5,
+       0,
+       0
+      ],
+      [
+       0,
+       0.42261826174069944,
+       0.9063077870366499
+      ],
+      2.5,
+      2
+     ],
+     "motion": [
+      "rotate",
+      {
+       "axis": [
+        [
+         0,
+         0,
+         0
+        ],
+        [
+         0,
+         0,
+         1
+        ]
+       ],
+       "from": -140,
+       "to": 140
+      }
+     ],
+     "workpiece": [
+      "ring_sector",
+      [
+       8,
+       12
+      ],
+      [
+       -1,
+       1
+      ],
+      [
+       0,
+       60
+      ]
+     ],
+     "operation": "difference"
+    }
+   ]
+  ]
+ }
+]

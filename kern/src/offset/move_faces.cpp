@@ -57,10 +57,8 @@ std::vector<std::pair<bool,nurbs::Solid>> features(const Hull& r,const std::vect
     // As a hole the chosen faces look the other way: out of the hole.
     std::vector<Face> faces=closing;
     for (std::size_t f=0;f<r.faces.size();++f) if (chosen[f]) {
-        Face v=r.faces[f];
-        v.sense=!v.sense;
-        for (auto& l:v.loops) l=back(l);
-        faces.push_back(std::move(v));
+        faces.push_back(r.faces[f]);
+        rolling_ball::turn(faces.back());
     }
     for (Face& v:faces) if (!slides(v.d,t)) v.d.o=v.d.o+t;
     Hull moved=hull_of(r,std::move(faces),"move faces: the chosen faces and those that close them do not bound a body");
@@ -70,7 +68,7 @@ std::vector<std::pair<bool,nurbs::Solid>> features(const Hull& r,const std::vect
     for (Hull& part:rolling_ball::parts(moved)) {
         const double v=rolling_ball::solid(part).measure_and_triangulate(false,true).m.v;
         const bool hole=v>0;
-        if (!hole) for (Face& f:part.faces) { f.sense=!f.sense; for (auto& l:f.loops) l=back(l); }
+        if (!hole) for (Face& f:part.faces) rolling_ball::turn(f);
         out.push_back({hole,rolling_ball::solid(part)});
     }
     return out;

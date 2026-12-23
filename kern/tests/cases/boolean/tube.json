@@ -1,0 +1,36 @@
+[
+ {
+  "name": "BB:boolean/tube",
+  "group": "brepbench boolean",
+  "ops": [
+   [
+    "base",
+    [
+     "cyl",
+     [
+      0,
+      0,
+      0
+     ],
+     5,
+     10,
+     "z"
+    ]
+   ],
+   [
+    "subtract",
+    [
+     "cyl",
+     [
+      0,
+      0,
+      -1
+     ],
+     3,
+     12,
+     "z"
+    ]
+   ]
+  ]
+ }
+]

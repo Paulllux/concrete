@@ -1,0 +1,36 @@
+[
+ {
+  "name": "BB:tangent/villarceau-half-torus",
+  "group": "brepbench tangent",
+  "ops": [
+   [
+    "nurbs"
+   ],
+   [
+    "base",
+    [
+     "torus",
+     [
+      0,
+      0,
+      0
+     ],
+     5,
+     3
+    ]
+   ],
+   [
+    "intersect",
+    [
+     "half_space",
+     [
+      -3,
+      0,
+      4
+     ],
+     0
+    ]
+   ]
+  ]
+ }
+]

@@ -1,0 +1,61 @@
+[
+ {
+  "name": "BB:offset/slant-cut-cylinder-grown-past-its-ellipse-curvature",
+  "group": "brepbench offset",
+  "ops": [
+   [
+    "base",
+    [
+     "cyl",
+     [
+      0,
+      0,
+      -10
+     ],
+     3,
+     14,
+     "z"
+    ]
+   ],
+   [
+    "intersect",
+    [
+     "rotate",
+     [
+      "box",
+      [
+       -40,
+       -40,
+       -80
+      ],
+      [
+       80,
+       80,
+       80
+      ]
+     ],
+     [
+      -0.0,
+      -0.7071067811865475,
+      0.0
+     ],
+     45.0,
+     [
+      0,
+      0,
+      0
+     ],
+     [
+      -0.0,
+      0.0,
+      0.0
+     ]
+    ]
+   ],
+   [
+    "offset",
+    2.5
+   ]
+  ]
+ }
+]

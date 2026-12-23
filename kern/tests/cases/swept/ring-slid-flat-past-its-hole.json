@@ -1,0 +1,36 @@
+[
+ {
+  "name": "BB:swept/ring-slid-flat-past-its-hole",
+  "group": "brepbench swept",
+  "ops": [
+   [
+    "swept",
+    {
+     "tool": [
+      "torus",
+      [
+       0,
+       0,
+       0
+      ],
+      [
+       0,
+       0,
+       1
+      ],
+      6,
+      2
+     ],
+     "motion": [
+      "translate",
+      [
+       15,
+       0,
+       0
+      ]
+     ]
+    }
+   ]
+  ]
+ }
+]

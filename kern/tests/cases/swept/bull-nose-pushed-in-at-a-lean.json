@@ -1,0 +1,77 @@
+[
+ {
+  "name": "BB:swept/bull-nose-pushed-in-at-a-lean",
+  "group": "brepbench swept",
+  "ops": [
+   [
+    "swept",
+    {
+     "tool": [
+      "revolved_profile",
+      [
+       0,
+       0,
+       4
+      ],
+      [
+       0.49999999999999994,
+       0,
+       0.8660254037844387
+      ],
+      [
+       [
+        "arc",
+        [
+         0,
+         1.5
+        ],
+        [
+         0.5,
+         2
+        ],
+        [
+         0.5,
+         1.5
+        ],
+        0.5
+       ],
+       [
+        "line",
+        [
+         0.5,
+         2
+        ],
+        [
+         3,
+         2
+        ]
+       ]
+      ]
+     ],
+     "motion": [
+      "translate",
+      [
+       0,
+       0,
+       -8
+      ]
+     ],
+     "workpiece": [
+      "cuboid",
+      [
+       -8,
+       -8,
+       -8
+      ],
+      [
+       8,
+       8,
+       0
+      ]
+     ],
+     "operation": "difference"
+    }
+   ]
+  ]
+ }
+]

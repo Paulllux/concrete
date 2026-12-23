@@ -1,4 +1,5 @@
 #include "blend/rolling_ball.h"
+#include "blend/carriers.h"
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -8,9 +9,11 @@
 #include <limits>
 #include <map>
 #include <memory>
+#include <optional>
 #include <set>
 #include "filter.h"
 #include "core/libm.h"
+#include "nurbs/box_tree.h"
 
 // Filleting with a rolling ball (see blend/rolling_ball.h).
 namespace wkern::rolling_ball {
@@ -20,9 +23,14 @@ constexpr double none=std::numeric_limits<double>::quiet_NaN();
 P one(P a) { double l=norm(a); require(l>0,"fillet: zero direction"); return a/l; }
 std::string number(double x) { char b[32]; std::snprintf(b,sizeof b,"%.6g",x); return b; }
 
-struct Box { P lo{1e300,1e300,1e300},hi{-1e300,-1e300,-1e300}; };
-// Bounding box of a curve, extremes per axis refined between the samples.
+using box_tree::Box;
+// Bounding box of a curve: of a line from its ends, otherwise the extremes per axis refined between samples.
 Box box(const Curve& k) {
+    if (k.g==1 && k.p.size()==2) {
+        Box d;
+        d.take(k(0)); d.take(k(1));
+        return d;
+    }
     const int n=128;
     std::vector<P> m(n+1);
     for (int i=0;i<=n;++i) m[i]=k(double(i)/n);
@@ -42,6 +50,32 @@ Box box(const Curve& k) {
     }
     return d;
 }
+
+// The boxes of the edges, made once and only for an edge that can have the box asked for.
+class EdgeBoxes {
+public:
+    explicit EdgeBoxes(const Hull& r):r_(r),made_(r.edges.size()) {}
+    const Box& of(int i) {
+        auto& d=made_[std::size_t(i)];
+        if (!d) d=box(r_.edges[std::size_t(i)].k);
+        return *d;
+    }
+    // Does edge i lie in [low, high], enlarged by t? Its ends lie in its box: with one of them outside, the box is not needed.
+    bool within(int i,P low,P high,double t) {
+        const Curve& k=r_.edges[std::size_t(i)].k;
+        const Box room{low,high};
+        if (!box_tree::at(room,k(0),t) || !box_tree::at(room,k(1),t)) return false;
+        const Box& d=of(i);
+        return box_tree::at(room,d.lo,t) && box_tree::at(room,d.hi,t);
+    }
+    // Is [low, high] the box of edge i, within t?
+    bool same(int i,P low,P high,double t) {
+        return within(i,low,high,t) && norm(of(i).lo-low)<=t && norm(of(i).hi-high)<=t;
+    }
+private:
+    const Hull& r_;
+    std::vector<std::optional<Box>> made_;
+};
 
 struct Normal { P q,n; }; // foot point and outward normal
 Normal exterior(const Face& f,P c,P hint) {
@@ -966,19 +1000,17 @@ struct Plan {
 // Choice by bounding box where no single edge has that box: the edge lies in the hull in pieces (a circle split on
 // writing or by a boolean). Then the chains of edges inside the box that join tangentially at their shared vertices
 // and together fill exactly that box. Returns the number of chosen edges.
-int split_parts(const Hull& r,const std::vector<std::vector<int>>& at,const Choice& k,double t,
+int split_parts(const Hull& r,EdgeBoxes& boxes,const std::vector<std::vector<int>>& at,const Choice& k,double t,
               std::vector<bool>& chosen,std::vector<double>& radius_of,double radius) {
     const int nr=int(r.edges.size());
     std::vector<char> inner(nr,0);
-    std::vector<Box> boxes(nr);
     for (int i=0;i<nr;++i) {
         if (r.edges[i].a==r.edges[i].b) continue; // closed edge: its box is the whole curve
-        boxes[i]=box(r.edges[i].k);
-        const Box& d=boxes[i];
-        inner[i]=d.lo.x>=k.low.x-t && d.lo.y>=k.low.y-t && d.lo.z>=k.low.z-t &&
-                  d.hi.x<=k.high.x+t && d.hi.y<=k.high.y+t && d.hi.z<=k.high.z+t;
-        if (environment_set("WKERN_ROUND_TRACE") && !(d.lo.x>k.high.x+t || d.hi.x<k.low.x-t || d.lo.y>k.high.y+t || d.hi.y<k.low.y-t || d.lo.z>k.high.z+t || d.hi.z<k.low.z-t))
-            std::fprintf(stderr,"choice: edge %d %d-%d inside %d box (%g,%g,%g)-(%g,%g,%g)\n",i,r.edges[i].a,r.edges[i].b,int(inner[i]),d.lo.x,d.lo.y,d.lo.z,d.hi.x,d.hi.y,d.hi.z);
+        inner[i]=boxes.within(i,k.low,k.high,t);
+        if (inner[i] && environment_set("WKERN_ROUND_TRACE")) {
+            const Box& d=boxes.of(i);
+            std::fprintf(stderr,"choice: edge %d %d-%d inside, box (%g,%g,%g)-(%g,%g,%g)\n",i,r.edges[i].a,r.edges[i].b,d.lo.x,d.lo.y,d.lo.z,d.hi.x,d.hi.y,d.hi.z);
+        }
     }
     auto direction=[&](int i,int v) { // unit direction away from vertex v
         const auto& e=r.edges[i];
@@ -996,11 +1028,7 @@ int split_parts(const Hull& r,const std::vector<std::vector<int>>& at,const Choi
         }
         if (row.size()<2) continue;
         Box d;
-        for (int j:row) {
-            const Box& e=boxes[j];
-            d.lo={std::min(d.lo.x,e.lo.x),std::min(d.lo.y,e.lo.y),std::min(d.lo.z,e.lo.z)};
-            d.hi={std::max(d.hi.x,e.hi.x),std::max(d.hi.y,e.hi.y),std::max(d.hi.z,e.hi.z)};
-        }
+        for (int j:row) d.take(boxes.of(j));
         if (norm(d.lo-k.low)<=t && norm(d.hi-k.high)<=t)
             for (int j:row) { chosen[j]=true; radius_of[j]=radius; ++n; }
     }
@@ -1074,6 +1102,7 @@ Hull edit(const Hull& r0,const std::vector<Choice>& choices,double size_in,bool 
     auto same_sides=[](const Sides& a,const Sides& b) {
         return a.degrees==b.degrees && (a.degrees>0?a.ref==b.ref && a.d[a.ref]==b.d[b.ref]:a.d[0]==b.d[0] && a.d[1]==b.d[1]);
     };
+    EdgeBoxes boxes(r);
     for (auto& k:choices) {
         require(!(chamfer && k.radius>0),"chamfer: one distance for all edges");
         require(!direct || (k.point && k.setback),"chamfer: every edge needs its own distances");
@@ -1103,11 +1132,8 @@ Hull edit(const Hull& r0,const std::vector<Choice>& choices,double size_in,bool 
             radius_of[best]=k.radius>0?k.radius:size_in;
             continue;
         }
-        for (int i=0;i<nr;++i) {
-            auto d=box(r.edges[i].k);
-            if (norm(d.lo-k.low)<=t && norm(d.hi-k.high)<=t) { chosen[i]=true; radius_of[i]=k.radius>0?k.radius:size_in; ++n; }
-        }
-        if (n==0) n=split_parts(r,at,k,t,chosen,radius_of,k.radius>0?k.radius:size_in);
+        for (int i=0;i<nr;++i) if (boxes.same(i,k.low,k.high,t)) { chosen[i]=true; radius_of[i]=k.radius>0?k.radius:size_in; ++n; }
+        if (n==0) n=split_parts(r,boxes,at,k,t,chosen,radius_of,k.radius>0?k.radius:size_in);
         require(n>0,"fillet: no edge in the choice");
     }
     auto touch=[&](int i,int v,int z) { // tangent vector away from vertex v, end z
@@ -1792,19 +1818,10 @@ Hull edit(const Hull& r0,const std::vector<Choice>& choices,double size_in,bool 
         Hull r2;
         bool flatter=false;
         for (auto& [v,h]:angles) if (h.kind==5 && h.G>=0) {
-            const Surface& d=(flatter?r2:r).faces[h.G].d;
-            if (d.kind!=Surface::spline) continue;
-            auto j=d.patch(.5,.5);
-            P n=cross(j.du,j.dv);
-            if (!(norm(n)>0)) continue;
-            n=one(n);
-            bool flat=true;
-            for (auto& row:d.patch.p) for (P p:row) flat=flat && std::abs(dot(p-j.p,n))<=1e-12*std::max(1.,size);
-            if (!flat) continue;
+            const auto e=plane_of((flatter?r2:r).faces[h.G].d,1e-12*std::max(1.,size));
+            if (!e) continue;
             if (!flatter) { r2=r; flatter=true; }
-            Surface e;
-            e.kind=Surface::plane; e.o=j.p; e.z=n; e.x=one(j.du);
-            r2.faces[h.G].d=e;
+            r2.faces[h.G].d=*e;
             if (trace) std::fprintf(stderr,"end face %d: planar patch as plane\n",h.G);
         }
         if (flatter) return edit(r2,choices,size_in,chamfer,first,plan,course);

@@ -8,6 +8,7 @@
 //   ["offset", d]                                               grow (d > 0) or shrink (d < 0)
 //   ["offset", [a, b, c]]                                       grow by an ellipsoid with these half axes
 //   ["shell", {"kind": "faces", "points": [p, ...]}, t]      hollow out, wall thickness t, open faces
+//   ["shell", open faces, t, {"faces": [[p, s], ...]}]       the same, with thickness s behind the face through p
 //   ["draft", {"kind": "faces", "points": [p, ...]}, pull direction, neutral point, degrees]
 //
 // A 2.5D solid has an axis a: every face is a plane perpendicular to a (a "cap") or a wall parallel to a (plane
@@ -45,7 +46,9 @@ rolling_ball::Hull general_offset(const rolling_ball::Hull&,double distance);
 // Shell of a solid that is not 2.5D: the solid minus its cavity, the cavity being the solid extended over the
 // open planar faces (the prism over each open face, 2t outward) and then shrunk by t (general_offset).
 rolling_ball::Hull general_shell(const rolling_ball::Hull&,const std::vector<free11::P>& open,double thickness);
-rolling_ball::Hull shell(const rolling_ball::Hull&,const std::vector<free11::P>& open,double thickness);
+// own: a face, by a point on it, and its own thickness.
+rolling_ball::Hull shell(const rolling_ball::Hull&,const std::vector<free11::P>& open,double thickness,
+                         const std::vector<std::pair<free11::P,double>>& own={});
 rolling_ball::Hull draft(const rolling_ball::Hull&,const std::vector<free11::P>& faces,free11::P pull,
                      free11::P neutral,double degrees);
 // Draft of chosen faces of any body (offset/draft_faces.cpp): planes, and cylinders and cones along the pull direction. Every

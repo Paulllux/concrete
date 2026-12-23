@@ -1,0 +1,47 @@
+[
+ {
+  "name": "BB:swept/coin-turned-about-a-line-through-its-rim",
+  "parameters": {},
+  "requirements": [],
+  "ops": [
+   [
+    "swept",
+    {
+     "tool": [
+      "cylinder",
+      [
+       2,
+       0,
+       0
+      ],
+      [
+       2,
+       0.5,
+       0
+      ],
+      2
+     ],
+     "motion": [
+      "rotate",
+      {
+       "axis": [
+        [
+         0,
+         0,
+         0
+        ],
+        [
+         0,
+         0,
+         1
+        ]
+       ],
+       "from": 0,
+       "to": 90
+      }
+     ]
+    }
+   ]
+  ]
+ }
+]

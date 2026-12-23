@@ -6,6 +6,7 @@
 #include "../src/boolean/patches.h"
 #include "../src/blend/rolling_ball.h"
 #include <functional>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -32,11 +33,18 @@ template<class F> auto capture(const std::string& what,F f) -> decltype(f()) {
 }
 
 nurbs::Curve kernel(const Curve&);
+wkern::rolling_ball::Surface kernel(const SurfaceShape&,const std::string& what);
 std::vector<nurbs::Curve> kernel(const Path&);
 Curve api(const nurbs::Curve&);
 bool closed(const Path&);
 // The curve cut at rising parameters in (0, 1); neighbouring pieces share their end pole.
 std::vector<nurbs::Curve> cut(const nurbs::Curve&,const std::vector<double>& at);
+// A free curve as one piece per span: across a knot it is only finitely smooth, and a fit converges slowly there.
+std::vector<nurbs::Curve> spans(const nurbs::Curve&);
+// A piece of a path without creases, with the center and radius when it is a circular arc; what is straight is a line.
+struct Arc { nurbs::Curve c; std::optional<NP> m; double r=0; };
+// The curve cut at its creases, and halfway when it is closed. size: of what it is part of.
+std::vector<Arc> smooth_pieces(const nurbs::Curve&,double size);
 // Closed paths in one plane: the first loop counterclockwise about its normal n, the others (holes) clockwise. c: a point of the
 // plane, size: the largest distance from c.
 struct PlanarLoops { std::vector<nurbs::Loop> loops; NP n,c; double size=0; };
@@ -63,13 +71,13 @@ const nurbs::Solid& shape(const Solid&,const char* what);
 // The hull of a B-rep (STEP round trip in memory), for the rolling-ball and offset routes.
 wkern::rolling_ball::Hull hull(const nurbs::Solid&);
 // Connected parts, each with the cavities inside it (inward-oriented shells).
-std::vector<nurbs::Solid> split(const nurbs::Solid&);
+std::vector<nurbs::Solid> split(nurbs::Solid);
 // Result of a boolean with separate shells: one part with cavities, or separate parts without.
-nurbs::Solid pack(const nurbs::Solid&,const char* what);
+nurbs::Solid pack(nurbs::Solid,const char* what);
 // Signed volume from a mesh (sign: oriented outward or inward).
 double directed_volume(const nurbs::Solid&);
 // Area and centroid of an open sheet solid: planar faces (Green along the boundary) and full patches exactly
-// with Gauss-Legendre; trimmed curved faces from a fine mesh.
+// with Gauss-Legendre; of trimmed curved faces the area by quadrature along their edges and the centroid from a fine mesh.
 void open_size(const nurbs::Solid&,Mass&);
 // A box as B-rep with planar faces: corner o, edges along the (orthonormal) axes ex, ey, ez.
 nurbs::Solid box(P o,P ex,P ey,P ez,double a,double b,double c);

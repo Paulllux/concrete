@@ -1,0 +1,74 @@
+[
+ {
+  "name": "BB:swept/rack-cut-tooth-space",
+  "parameters": {},
+  "requirements": [],
+  "ops": [
+   [
+    "swept",
+    {
+     "tool": [
+      "extruded_y",
+      -2,
+      8,
+      [
+       [
+        18,
+        -0.842856
+       ],
+       [
+        24,
+        -3.026666
+       ],
+       [
+        24,
+        3.026666
+       ],
+       [
+        18,
+        0.842856
+       ]
+      ]
+     ],
+     "motion": [
+      "planar_path",
+      [
+       -60,
+       60,
+       [
+        "translate_per_radian",
+        [
+         0,
+         -20
+        ]
+       ],
+       [
+        "rotate",
+        [
+         0,
+         0
+        ],
+        1
+       ]
+      ]
+     ],
+     "workpiece": [
+      "cylinder",
+      [
+       0,
+       0,
+       0
+      ],
+      [
+       0,
+       6,
+       0
+      ],
+      22
+     ],
+     "operation": "difference"
+    }
+   ]
+  ]
+ }
+]

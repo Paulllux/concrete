@@ -1,0 +1,78 @@
+[
+ {
+  "name": "BB:chamfer/hole-through-post-at-plate-edge",
+  "group": "brepbench chamfer",
+  "ops": [
+   [
+    "round",
+    {
+     "solid": [
+      [
+       "base",
+       [
+        "box",
+        [
+         -50,
+         -50,
+         0
+        ],
+        [
+         100,
+         100,
+         20
+        ]
+       ]
+      ],
+      [
+       "add",
+       [
+        "cyl",
+        [
+         45,
+         0,
+         0
+        ],
+        15,
+        40,
+        "z"
+       ]
+      ],
+      [
+       "subtract",
+       [
+        "cyl",
+        [
+         45,
+         0,
+         -1
+        ],
+        6,
+        42,
+        "z"
+       ]
+      ]
+     ]
+    }
+   ],
+   [
+    "chamfer",
+    {
+     "kind": "points",
+     "list": [
+      [
+       39.0,
+       0.0,
+       0.0
+      ],
+      [
+       39.0,
+       0.0,
+       40.0
+      ]
+     ]
+    },
+    1.5
+   ]
+  ]
+ }
+]

@@ -1,0 +1,23 @@
+[
+ {
+  "name": "BB:primitives/cone-frustum",
+  "group": "brepbench primitives",
+  "ops": [
+   [
+    "base",
+    [
+     "cone",
+     [
+      0,
+      0,
+      0
+     ],
+     5,
+     2,
+     6,
+     "z"
+    ]
+   ]
+  ]
+ }
+]

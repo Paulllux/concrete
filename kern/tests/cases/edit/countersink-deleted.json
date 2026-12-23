@@ -1,0 +1,72 @@
+[
+ {
+  "name": "BB:edit/countersink-deleted",
+  "group": "brepbench edit",
+  "ops": [
+   [
+    "base",
+    [
+     "box",
+     [
+      0,
+      0,
+      0
+     ],
+     [
+      20,
+      10,
+      10
+     ]
+    ]
+   ],
+   [
+    "subtract",
+    [
+     "cyl",
+     [
+      10,
+      5,
+      -1
+     ],
+     2,
+     12,
+     "z"
+    ]
+   ],
+   [
+    "chamfer",
+    {
+     "kind": "edges",
+     "list": [
+      [
+       [
+        8,
+        3,
+        10
+       ],
+       [
+        12,
+        7,
+        10
+       ]
+      ]
+     ]
+    },
+    2
+   ],
+   [
+    "delete_faces",
+    {
+     "kind": "faces",
+     "points": [
+      [
+       13,
+       5,
+       9
+      ]
+     ]
+    }
+   ]
+  ]
+ }
+]

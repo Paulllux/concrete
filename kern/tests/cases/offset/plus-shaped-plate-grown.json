@@ -1,0 +1,44 @@
+[
+ {
+  "name": "BB:offset/plus-shaped-plate-grown",
+  "group": "brepbench offset",
+  "ops": [
+   [
+    "base",
+    [
+     "box",
+     [
+      3,
+      0,
+      0
+     ],
+     [
+      3,
+      9,
+      2
+     ]
+    ]
+   ],
+   [
+    "add",
+    [
+     "box",
+     [
+      0,
+      3,
+      0
+     ],
+     [
+      9,
+      3,
+      2
+     ]
+    ]
+   ],
+   [
+    "offset",
+    1
+   ]
+  ]
+ }
+]

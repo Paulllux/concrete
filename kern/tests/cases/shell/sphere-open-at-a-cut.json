@@ -1,0 +1,55 @@
+[
+ {
+  "name": "BB:shell/sphere-open-at-a-cut",
+  "group": "brepbench shell",
+  "parameters": {
+   "radius": 5,
+   "height": 8,
+   "thickness": 1
+  },
+  "ops": [
+   [
+    "base",
+    [
+     "sphere",
+     [
+      0,
+      0,
+      0
+     ],
+     "=radius"
+    ]
+   ],
+   [
+    "intersect",
+    [
+     "box",
+     [
+      "=-radius - 1",
+      "=-radius - 1",
+      "=-radius - 1"
+     ],
+     [
+      "=2*radius + 2",
+      "=2*radius + 2",
+      "=height + 1"
+     ]
+    ]
+   ],
+   [
+    "shell",
+    {
+     "kind": "faces",
+     "points": [
+      [
+       "=0.25*sqrt(height*(2*radius - height))*cosd(30)",
+       "=0.25*sqrt(height*(2*radius - height))*sind(30)",
+       "=height - radius"
+      ]
+     ]
+    },
+    "=thickness"
+   ]
+  ]
+ }
+]

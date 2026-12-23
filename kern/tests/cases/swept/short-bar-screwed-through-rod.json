@@ -1,0 +1,61 @@
+[
+ {
+  "name": "BB:swept/short-bar-screwed-through-rod",
+  "group": "brepbench swept",
+  "ops": [
+   [
+    "swept",
+    {
+     "tool": [
+      "cuboid",
+      [
+       4,
+       -1.5,
+       -1
+      ],
+      [
+       12,
+       1.5,
+       1
+      ]
+     ],
+     "motion": [
+      "screw",
+      {
+       "axis": [
+        [
+         0,
+         0,
+         0
+        ],
+        [
+         0,
+         0,
+         1
+        ]
+       ],
+       "from": -90,
+       "to": 1350,
+       "pitch": 6
+      }
+     ],
+     "workpiece": [
+      "cylinder",
+      [
+       0,
+       0,
+       0
+      ],
+      [
+       0,
+       0,
+       20
+      ],
+      5
+     ],
+     "operation": "difference"
+    }
+   ]
+  ]
+ }
+]

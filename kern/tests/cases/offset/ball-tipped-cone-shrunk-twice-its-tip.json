@@ -1,0 +1,39 @@
+[
+ {
+  "name": "BB:offset/ball-tipped-cone-shrunk-twice-its-tip",
+  "group": "brepbench offset",
+  "ops": [
+   [
+    "base",
+    [
+     "cone",
+     [
+      0,
+      0,
+      0
+     ],
+     6,
+     0.8944271909999159,
+     10.211145618000169,
+     "z"
+    ]
+   ],
+   [
+    "add",
+    [
+     "sphere",
+     [
+      0,
+      0,
+      9.76393202250021
+     ],
+     1
+    ]
+   ],
+   [
+    "offset",
+    -2
+   ]
+  ]
+ }
+]

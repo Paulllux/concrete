@@ -1,0 +1,62 @@
+[
+ {
+  "name": "BB:shell/l-block-open-top-sharp",
+  "group": "brepbench shell",
+  "ops": [
+   [
+    "base",
+    [
+     "box",
+     [
+      0,
+      0,
+      0
+     ],
+     [
+      20,
+      5,
+      8
+     ]
+    ]
+   ],
+   [
+    "add",
+    [
+     "box",
+     [
+      0,
+      0,
+      0
+     ],
+     [
+      5,
+      15,
+      8
+     ]
+    ]
+   ],
+   [
+    "shell",
+    {
+     "kind": "faces",
+     "points": [
+      [
+       10.0,
+       2.5,
+       8.0
+      ],
+      [
+       2.5,
+       10.0,
+       8.0
+      ]
+     ]
+    },
+    1,
+    {
+     "join": "intersection"
+    }
+   ]
+  ]
+ }
+]

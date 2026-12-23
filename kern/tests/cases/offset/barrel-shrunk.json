@@ -1,0 +1,40 @@
+[
+ {
+  "name": "BB:offset/barrel-shrunk",
+  "group": "brepbench offset",
+  "ops": [
+   [
+    "base",
+    [
+     "sphere",
+     [
+      0,
+      0,
+      0
+     ],
+     5
+    ]
+   ],
+   [
+    "intersect",
+    [
+     "box",
+     [
+      -6,
+      -6,
+      -3
+     ],
+     [
+      12,
+      12,
+      6
+     ]
+    ]
+   ],
+   [
+    "offset",
+    -1
+   ]
+  ]
+ }
+]

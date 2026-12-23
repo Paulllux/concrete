@@ -1,0 +1,50 @@
+[
+ {
+  "name": "BB:swept/v-bit-engraving-stopped",
+  "group": "brepbench swept",
+  "ops": [
+   [
+    "swept",
+    {
+     "tool": [
+      "cone",
+      [
+       5,
+       0,
+       -2
+      ],
+      [
+       5,
+       0,
+       3
+      ],
+      0,
+      5
+     ],
+     "motion": [
+      "translate",
+      [
+       15,
+       0,
+       0
+      ]
+     ],
+     "workpiece": [
+      "cuboid",
+      [
+       0,
+       -10,
+       -10
+      ],
+      [
+       30,
+       10,
+       0
+      ]
+     ],
+     "operation": "difference"
+    }
+   ]
+  ]
+ }
+]

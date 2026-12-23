@@ -1,0 +1,71 @@
+[
+ {
+  "name": "BB:edit/turned-post-round-deleted",
+  "group": "brepbench edit",
+  "ops": [
+   [
+    "base",
+    [
+     "cyl",
+     [
+      0,
+      0,
+      0
+     ],
+     5,
+     6,
+     "z"
+    ]
+   ],
+   [
+    "add",
+    [
+     "cone",
+     [
+      0,
+      0,
+      6
+     ],
+     5,
+     2,
+     4,
+     "z"
+    ]
+   ],
+   [
+    "fillet",
+    {
+     "kind": "edges",
+     "list": [
+      [
+       [
+        -5,
+        -5,
+        6
+       ],
+       [
+        5,
+        5,
+        6
+       ]
+      ]
+     ]
+    },
+    1
+   ],
+   [
+    "delete_faces",
+    {
+     "kind": "faces",
+     "points": [
+      [
+       4.948683298050514,
+       0,
+       5.982894432683505
+      ]
+     ]
+    }
+   ]
+  ]
+ }
+]

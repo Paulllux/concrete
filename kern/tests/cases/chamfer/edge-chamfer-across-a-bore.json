@@ -1,0 +1,59 @@
+[
+ {
+  "name": "BB:chamfer/edge-chamfer-across-a-bore",
+  "group": "brepbench chamfer",
+  "ops": [
+   [
+    "base",
+    [
+     "box",
+     [
+      0,
+      0,
+      0
+     ],
+     [
+      40,
+      30,
+      20
+     ]
+    ]
+   ],
+   [
+    "subtract",
+    [
+     "cyl",
+     [
+      20,
+      6,
+      -1
+     ],
+     4,
+     22,
+     "z"
+    ]
+   ],
+   [
+    "chamfer",
+    {
+     "kind": "edges",
+     "list": [
+      [
+       [
+        0.0,
+        0.0,
+        20.0
+       ],
+       [
+        40.0,
+        0.0,
+        20.0
+       ]
+      ]
+     ]
+    },
+    5
+   ]
+  ]
+ }
+]

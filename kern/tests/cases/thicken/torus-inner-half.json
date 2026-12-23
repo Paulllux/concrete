@@ -1,0 +1,54 @@
+[
+ {
+  "name": "BB:thicken/torus-inner-half",
+  "group": "brepbench thicken",
+  "ops": [
+   [
+    "base",
+    [
+     "torus",
+     [
+      0,
+      0,
+      0
+     ],
+     6,
+     2,
+     0,
+     360
+    ]
+   ],
+   [
+    "intersect",
+    [
+     "cyl",
+     [
+      0,
+      0,
+      -3
+     ],
+     6,
+     6,
+     "z"
+    ]
+   ],
+   [
+    "thicken",
+    {
+     "kind": "faces",
+     "points": [
+      [
+       3.464101615137755,
+       1.9999999999999998,
+       0.0
+      ]
+     ]
+    },
+    1,
+    {
+     "side": "outside"
+    }
+   ]
+  ]
+ }
+]

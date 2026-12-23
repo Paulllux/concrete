@@ -1,0 +1,62 @@
+[
+ {
+  "name": "BB:swept/square-bar-screwed-partway-up-rod",
+  "parameters": {},
+  "requirements": [],
+  "ops": [
+   [
+    "swept",
+    {
+     "tool": [
+      "cuboid",
+      [
+       4,
+       -8,
+       -1
+      ],
+      [
+       12,
+       8,
+       1
+      ]
+     ],
+     "motion": [
+      "screw",
+      {
+       "axis": [
+        [
+         0,
+         0,
+         0
+        ],
+        [
+         0,
+         0,
+         1
+        ]
+       ],
+       "from": -120,
+       "to": 600,
+       "pitch": 6
+      }
+     ],
+     "workpiece": [
+      "cylinder",
+      [
+       0,
+       0,
+       0
+      ],
+      [
+       0,
+       0,
+       20
+      ],
+      5
+     ],
+     "operation": "difference"
+    }
+   ]
+  ]
+ }
+]

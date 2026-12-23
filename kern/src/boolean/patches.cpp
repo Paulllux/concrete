@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <deque>
 #include <functional>
 #include <chrono>
 #include <cstdint>
@@ -11,10 +12,12 @@
 #include <optional>
 #include <set>
 #include <tuple>
+#include <utility>
 #include "nurbs/box_tree.h"
 #include "exact/orientation.h"
 #include "blend/rolling_ball.h"
 #include "core/libm.h"
+#include "core/threads.h"
 
 namespace wkern::patches {
 using namespace nurbs;
@@ -384,7 +387,13 @@ bool in_polygon(const std::vector<std::vector<Q2>>& poly,Q2 q,double tol) {
 // Per loop of a polygon: the bounding box and the edges per strip in v (cells over the height), so that
 // in_polygon checks only the edges that can contribute (same result).
 struct PolygonIndex {
-    struct Loop { double x0,x1,y0,y1,h=1; std::vector<std::vector<std::uint32_t>> cell; };
+    // The sides of strip k: side[from[k]] up to side[from[k+1]], rising.
+    struct Loop { double x0,x1,y0,y1,h=1; std::vector<std::uint32_t> from,side; };
+    struct Sides {
+        const std::uint32_t *first=nullptr,*last=nullptr;
+        const std::uint32_t* begin() const { return first; }
+        const std::uint32_t* end() const { return last; }
+    };
     std::vector<Loop> loops;
     explicit PolygonIndex(const std::vector<std::vector<Q2>>& poly) {
         for (auto& l:poly) {
@@ -392,19 +401,40 @@ struct PolygonIndex {
             for (auto& q:l) { u.x0=std::min(u.x0,q[0]); u.x1=std::max(u.x1,q[0]); u.y0=std::min(u.y0,q[1]); u.y1=std::max(u.y1,q[1]); }
             const std::size_t n=l.size(),m=std::max<std::size_t>(1,std::min<std::size_t>(4096,n/4));
             u.h=(u.y1-u.y0)/double(m);
-            u.cell.assign(m,{});
-            for (std::size_t i=0;i<n;++i) {
-                const Q2 a=l[i],b=l[(i+1)%n];
-                for (std::size_t k=strip(u,std::min(a[1],b[1]));k<=strip(u,std::max(a[1],b[1]));++k)
-                    u.cell[k].push_back(std::uint32_t(i));
-            }
+            u.from.assign(m+1,0);
+            auto in_strips=[&](const auto& take) {
+                for (std::size_t i=0;i<n;++i) {
+                    const Q2 a=l[i],b=l[(i+1)%n];
+                    const std::size_t last=strip(u,std::max(a[1],b[1]));
+                    for (std::size_t k=strip(u,std::min(a[1],b[1]));k<=last;++k) take(k,std::uint32_t(i));
+                }
+            };
+            in_strips([&](std::size_t k,std::uint32_t) { ++u.from[k+1]; });
+            for (std::size_t k=0;k<m;++k) u.from[k+1]+=u.from[k];
+            u.side.resize(u.from[m]);
+            std::vector<std::uint32_t> next(u.from.begin(),u.from.end()-1);
+            in_strips([&](std::size_t k,std::uint32_t i) { u.side[next[k]++]=i; });
             loops.push_back(std::move(u));
         }
     }
     static std::size_t strip(const Loop& u,double y) {
         if (!(u.h>0)) return 0;
         const double k=std::floor((y-u.y0)/u.h);
-        return std::size_t(std::clamp(k,0.,double(u.cell.size()-1)));
+        return std::size_t(std::clamp(k,0.,double(u.from.size()-2)));
+    }
+    // The sides of loop li, in order, that can lie within band of q or cross the ray from q; none when q lies outside its box. Those of
+    // one strip as they are, those of several put together in merged.
+    Sides near(std::size_t li,Q2 q,double band,std::vector<std::uint32_t>& merged) const {
+        const Loop& u=loops[li];
+        const double margin=band+1e-12*(1+std::abs(u.x0)+std::abs(u.x1)+std::abs(u.y0)+std::abs(u.y1));
+        if (q[0]<u.x0-margin || q[0]>u.x1+margin || q[1]<u.y0-margin || q[1]>u.y1+margin) return {};
+        const std::size_t k0=strip(u,q[1]-margin),k1=strip(u,q[1]+margin);
+        const std::uint32_t *first=u.side.data()+u.from[k0],*last=u.side.data()+u.from[k1+1];
+        if (k0==k1) return {first,last};
+        merged.assign(first,last);
+        std::sort(merged.begin(),merged.end()); // plain numbers: equal ones cannot be told apart
+        merged.erase(std::unique(merged.begin(),merged.end()),merged.end());
+        return {merged.data(),merged.data()+merged.size()};
     }
 };
 
@@ -433,6 +463,8 @@ struct Vl {
     // face far from the other solid never gets them).
     const std::vector<std::vector<Q2>>& poly() const;
     const box_tree::Tree& tree() const;
+    bool known_tree() const;                                                 // there already, or in the memory of this thread
+    void remember_tree(std::shared_ptr<const box_tree::Tree>) const;
     box_tree::Box box() const { return {lo,hi}; }
 private:
     // Per corner of the polygon: the edge, the sense, the parameter on the edge and the index of the loop
@@ -457,6 +489,7 @@ private:
 
 std::vector<Q2> follow(const Vl& f,const Curve& k,int n,bool back) {
     std::vector<Q2> out;
+    out.reserve(std::size_t(n)+1);
     double u=.5,v=.5;
     const double bound=1e-9*std::max(1e-9,norm(f.hi-f.lo));
     for (int j=0;j<=n;++j) {
@@ -483,10 +516,13 @@ const std::vector<std::vector<Q2>>& Vl::poly() const {
     for (auto& l:loops) {
         auto& p=poly_.emplace_back();
         auto& h=angle_.emplace_back();
-        std::size_t piece=0;
+        std::size_t piece=0,total=0;
+        auto samples=[](const Curve& k) { return std::max(32,16*cells(k)); };
+        for (int id:l) total+=std::size_t(samples(g->edges[std::abs(id)-1].curve));
+        p.reserve(total); h.reserve(total);
         for (int id:l) {
             auto& k=g->edges[std::abs(id)-1].curve;
-            const int n=std::max(32,16*cells(k));
+            const int n=samples(k);
             auto row=follow(*this,k,n,id<0);
             p.insert(p.end(),row.begin(),row.end()-1);
             for (int j=0;j<n;++j) h.push_back({std::size_t(std::abs(id)-1),id<0,id<0?1-double(j)/n:double(j)/n,piece});
@@ -586,21 +622,12 @@ bool Vl::inner_q(Q2 q,double tol) const {
     tol=std::max(tol,0.);
     bool inner=false;
     int budget=256; // refinements per query (an ordinary refinement toward a point on the edge costs a few dozen)
+    std::vector<std::uint32_t> merged;
     for (std::size_t li=0;li<p.size();++li) {
         auto& l=p[li];
-        auto& u=index_->loops[li];
         const double band=tol+longest_[li];
-        const double margin=band+1e-12*(1+std::abs(u.x0)+std::abs(u.x1)+std::abs(u.y0)+std::abs(u.y1));
-        if (q[0]<u.x0-margin || q[0]>u.x1+margin || q[1]<u.y0-margin || q[1]>u.y1+margin) continue;
-        const std::size_t k0=PolygonIndex::strip(u,q[1]-margin),k1=PolygonIndex::strip(u,q[1]+margin);
         const std::size_t n=l.size();
-        std::vector<std::uint32_t> candidates;
-        for (std::size_t k=k0;k<=k1;++k) candidates.insert(candidates.end(),u.cell[k].begin(),u.cell[k].end());
-        if (k1>k0) {
-            std::stable_sort(candidates.begin(),candidates.end());
-            candidates.erase(std::unique(candidates.begin(),candidates.end()),candidates.end());
-        }
-        for (std::uint32_t i:candidates) {
+        for (std::uint32_t i:index_->near(li,q,band,merged)) {
             const Q2 a=l[i],b=l[(i+1)%n];
             const double d=distance_side(q,a,b);
             if (d<=band) {
@@ -625,10 +652,11 @@ bool Vl::on_edge_q(Q2 q,double tol) const {
     if (!index_) index_=std::make_shared<const PolygonIndex>(p);
     const double small=1e-13*(o.face?size:1.);
     int budget=256;
+    std::vector<std::uint32_t> merged;
     for (std::size_t li=0;li<p.size();++li) {
         auto& l=p[li];
         const std::size_t n=l.size();
-        for (std::size_t i=0;i<n;++i) {
+        for (std::uint32_t i:index_->near(li,q,tol+longest_[li],merged)) {
             const Q2 a=l[i],b=l[(i+1)%n];
             const double d=distance_side(q,a,b);
             if (d<=tol) return true;
@@ -645,30 +673,37 @@ bool Vl::on_edge_q(Q2 q,double tol) const {
     return false;
 }
 
-// A B-spline patch with the knots tu and tv added (in homogeneous coordinates, the shape stays).
-Patch insert_knots(const Patch& l,const Row& tu,const Row& tv) {
-    Patch r=l;
-    if (!tu.empty()) {
-        r.p.clear(); r.w.clear();
-        for (std::size_t j=0;j<l.p[0].size();++j) {
-            Curve k{l.gu,l.ku,{},{}};
-            for (std::size_t i=0;i<l.p.size();++i) { k.p.push_back(l.p[i][j]); k.w.push_back(l.w[i][j]); }
-            for (double t:tu) k=add_node(k,t);
-            if (r.p.empty()) { r.p.resize(k.p.size()); r.w.resize(k.p.size()); r.ku=k.k; }
-            for (std::size_t i=0;i<k.p.size();++i) { r.p[i].push_back(k.p[i]); r.w[i].push_back(k.w[i]); }
+// A refined knot vector: per new pole the first of the old poles it is made of and their gu + 1 shares (Oslo algorithm: Cohen, Lyche
+// and Riesenfeld 1980), in one piece of memory.
+struct Refined {
+    int g;
+    Row k;
+    std::vector<int> first;
+    Row share;
+    Refined(const Row& old,int degree,int cells):g(degree),k(old) {
+        for (int i=1;i<cells;++i) k.push_back(double(i)/cells);
+        std::sort(k.begin(),k.end());
+        for (int i=1;i<cells;++i) { // a knot that was there already stays as it was
+            const double x=double(i)/cells;
+            if (std::binary_search(old.begin(),old.end(),x)) k.erase(std::lower_bound(k.begin(),k.end(),x));
+        }
+        const int n=int(k.size())-g-1,last=int(old.size())-g-2;
+        const std::size_t width=std::size_t(g)+1;
+        first.resize(std::size_t(n)); share.resize(std::size_t(n)*width);
+        Row d(width*width);
+        for (int i=0,m=g;i<n;++i) {
+            while (m<last && old[std::size_t(m)+1]<=k[std::size_t(i)]) ++m;
+            std::fill(d.begin(),d.end(),0.);
+            for (std::size_t r=0;r<width;++r) d[r*width+r]=1;
+            for (int s=1;s<=g;++s) for (int r=g;r>=s;--r) {
+                const double lo=old[std::size_t(m-g+r)],hi=old[std::size_t(m+r-s+1)],a=(k[std::size_t(i+s)]-lo)/(hi-lo);
+                for (std::size_t c=0;c<width;++c) d[std::size_t(r)*width+c]=(1-a)*d[std::size_t(r-1)*width+c]+a*d[std::size_t(r)*width+c];
+            }
+            first[std::size_t(i)]=m-g;
+            std::copy(d.end()-std::ptrdiff_t(width),d.end(),share.begin()+std::ptrdiff_t(std::size_t(i)*width));
         }
     }
-    if (!tv.empty()) {
-        for (std::size_t i=0;i<r.p.size();++i) {
-            Curve k{r.gv,l.kv,r.p[i],r.w[i]};
-            for (double t:tv) k=add_node(k,t);
-            r.p[i]=k.p; r.w[i]=k.w;
-            if (i+1==r.p.size()) r.kv=k.k;
-        }
-    }
-    return r;
-}
-
+};
 }
 // The boxes of the pieces of a patch: knots inserted up to at least sixteen cells per direction; the piece over
 // a cell lies in the convex hull of its (gu+1) x (gv+1) poles (with positive weights). Otherwise one box around
@@ -680,21 +715,28 @@ std::vector<box_tree::Box> patch_boxes(const Patch& l) {
     for (auto& row:l.p) for (P p:row) everything.take(p);
     if (!positive) return {everything};
     constexpr int N=16;
-    auto created=[&](const Row& k) {
-        Row t;
-        for (int i=1;i<N;++i) {
-            const double x=double(i)/N;
-            if (std::find(k.begin(),k.end(),x)==k.end()) t.push_back(x);
-        }
-        return t;
-    };
-    const Patch f=insert_knots(l,created(l.ku),created(l.kv));
+    const Refined u(l.ku,l.gu,N),v(l.kv,l.gv,N);
+    const std::size_t nu=u.first.size(),nv=v.first.size(),old=l.p[0].size();
+    struct H { double x=0,y=0,z=0,w=0; void add(const H& b,double s) { x+=b.x*s; y+=b.y*s; z+=b.z*s; w+=b.w*s; } };
+    std::vector<H> half(nu*old);
+    for (std::size_t i=0;i<nu;++i) for (std::size_t j=0;j<old;++j) for (std::size_t r=0;r<=std::size_t(l.gu);++r) {
+        const std::size_t c=std::size_t(u.first[i])+r;
+        const P p=l.p[c][j];
+        const double w=l.w[c][j];
+        half[i*old+j].add({p.x*w,p.y*w,p.z*w,w},u.share[i*(std::size_t(l.gu)+1)+r]);
+    }
+    std::vector<P> poles(nu*nv);
+    for (std::size_t i=0;i<nu;++i) for (std::size_t j=0;j<nv;++j) {
+        H h;
+        for (std::size_t r=0;r<=std::size_t(l.gv);++r) h.add(half[i*old+std::size_t(v.first[j])+r],v.share[j*(std::size_t(l.gv)+1)+r]);
+        poles[i*nv+j]={h.x/h.w,h.y/h.w,h.z/h.w};
+    }
     std::vector<box_tree::Box> out;
-    const int t_now=int(f.p.size()),nv=int(f.p[0].size());
-    for (int a=f.gu;a<t_now;++a) if (f.ku[a]<f.ku[a+1])
-        for (int b=f.gv;b<nv;++b) if (f.kv[b]<f.kv[b+1]) {
+    out.reserve(std::size_t(N)*N);
+    for (std::size_t a=std::size_t(l.gu);a<nu;++a) if (u.k[a]<u.k[a+1])
+        for (std::size_t b=std::size_t(l.gv);b<nv;++b) if (v.k[b]<v.k[b+1]) {
             box_tree::Box d;
-            for (int i=a-f.gu;i<=a;++i) for (int j=b-f.gv;j<=b;++j) d.take(f.p[i][j]);
+            for (std::size_t i=a-std::size_t(l.gu);i<=a;++i) for (std::size_t j=b-std::size_t(l.gv);j<=b;++j) d.take(poles[i*nv+j]);
             out.push_back(d);
         }
     if (out.empty()) out.push_back(everything);
@@ -702,38 +744,59 @@ std::vector<box_tree::Box> patch_boxes(const Patch& l) {
 }
 namespace {
 
-// The tree of a patch depends only on the patch. A patch often returns unchanged in successive operations (the
-// route around it reads the solid from its own STEP after every operation: bit for bit equal), so the trees are
-// remembered per patch (found by a hash, compared on the full content).
-std::shared_ptr<const box_tree::Tree> patch_tree(const Patch& l) {
-    struct Item { Patch patch; std::shared_ptr<const box_tree::Tree> tree; };
-    thread_local std::map<std::uint64_t,std::vector<Item>> memory;
-    thread_local std::size_t count=0;
-    std::uint64_t h=1469598103934665603ULL;
-    auto take=[&](const void* d,std::size_t n) {
-        const auto* b=static_cast<const unsigned char*>(d);
-        for (std::size_t i=0;i<n;++i) { h^=b[i]; h*=1099511628211ULL; }
-    };
-    take(&l.gu,sizeof l.gu); take(&l.gv,sizeof l.gv);
-    take(l.ku.data(),l.ku.size()*sizeof(double)); take(l.kv.data(),l.kv.size()*sizeof(double));
-    for (auto& row:l.p) take(row.data(),row.size()*sizeof(P));
-    for (auto& row:l.w) take(row.data(),row.size()*sizeof(double));
-    auto bits_equal=[](const auto& a,const auto& b) {
-        return a.size()==b.size() && (a.empty() || std::memcmp(a.data(),b.data(),a.size()*sizeof a[0])==0);
-    };
-    auto equal=[&](const Patch& a) {
-        if (a.gu!=l.gu || a.gv!=l.gv || !bits_equal(a.ku,l.ku) || !bits_equal(a.kv,l.kv) ||
-            a.p.size()!=l.p.size() || a.w.size()!=l.w.size()) return false;
+// The tree of a patch depends only on the patch. A patch often returns unchanged in successive operations (the route around it
+// reads the solid from its own STEP after every operation: bit for bit equal), so the trees are remembered per patch (found by a
+// hash, compared on the full content), until a few operations go by without them. Per thread: only the thread that runs the
+// operations of a solid asks here.
+class TreeMemory {
+    struct Item { Patch patch; std::shared_ptr<const box_tree::Tree> tree; int used; };
+    std::map<std::uint64_t,std::vector<Item>> memory;
+    int operation=0;
+    static std::uint64_t hash(const Patch& l) {
+        std::uint64_t h=1469598103934665603ULL;
+        auto take=[&](const void* d,std::size_t n) {
+            const auto* b=static_cast<const unsigned char*>(d);
+            for (std::size_t i=0;i<n;++i) { h^=b[i]; h*=1099511628211ULL; }
+        };
+        take(&l.gu,sizeof l.gu); take(&l.gv,sizeof l.gv);
+        take(l.ku.data(),l.ku.size()*sizeof(double)); take(l.kv.data(),l.kv.size()*sizeof(double));
+        for (auto& row:l.p) take(row.data(),row.size()*sizeof(P));
+        for (auto& row:l.w) take(row.data(),row.size()*sizeof(double));
+        return h;
+    }
+    static bool equal(const Patch& a,const Patch& l) {
+        auto bits_equal=[](const auto& x,const auto& y) {
+            return x.size()==y.size() && (x.empty() || std::memcmp(x.data(),y.data(),x.size()*sizeof x[0])==0);
+        };
+        if (a.gu!=l.gu || a.gv!=l.gv || !bits_equal(a.ku,l.ku) || !bits_equal(a.kv,l.kv) || a.p.size()!=l.p.size() || a.w.size()!=l.w.size())
+            return false;
         for (std::size_t i=0;i<a.p.size();++i) if (!bits_equal(a.p[i],l.p[i])) return false;
         for (std::size_t i=0;i<a.w.size();++i) if (!bits_equal(a.w[i],l.w[i])) return false;
         return true;
-    };
-    auto& list=memory[h];
-    for (auto& x:list) if (equal(x.patch)) return x.tree;
-    auto tree=std::make_shared<const box_tree::Tree>(patch_boxes(l));
-    if (count>=4096) { memory.clear(); count=0; }
-    memory[h].push_back({l,tree});
-    ++count;
+    }
+public:
+    std::shared_ptr<const box_tree::Tree> find(const Patch& l) {
+        const auto it=memory.find(hash(l));
+        if (it!=memory.end()) for (auto& x:it->second) if (equal(x.patch,l)) { x.used=operation; return x.tree; }
+        return nullptr;
+    }
+    void keep(const Patch& l,std::shared_ptr<const box_tree::Tree> tree) { memory[hash(l)].push_back({l,std::move(tree),operation}); }
+    void next_operation() {
+        ++operation;
+        for (auto it=memory.begin();it!=memory.end();) {
+            auto& list=it->second;
+            list.erase(std::remove_if(list.begin(),list.end(),[&](const Item& x) { return operation-x.used>2; }),list.end());
+            it=list.empty()?memory.erase(it):std::next(it);
+        }
+    }
+    void clear() { memory.clear(); }
+};
+TreeMemory& tree_memory() { thread_local TreeMemory m; return m; }
+std::shared_ptr<const box_tree::Tree> make_tree(const Patch& l) { return std::make_shared<const box_tree::Tree>(patch_boxes(l)); }
+std::shared_ptr<const box_tree::Tree> patch_tree(const Patch& l) {
+    if (auto known=tree_memory().find(l)) return known;
+    auto tree=make_tree(l);
+    tree_memory().keep(l,tree);
     return tree;
 }
 
@@ -741,6 +804,8 @@ const box_tree::Tree& Vl::tree() const {
     if (!tree_) tree_=o.face?std::make_shared<const box_tree::Tree>(std::vector<box_tree::Box>{box()}):patch_tree(o.l);
     return *tree_;
 }
+bool Vl::known_tree() const { return tree_ || (tree_=tree_memory().find(o.l)); }
+void Vl::remember_tree(std::shared_ptr<const box_tree::Tree> t) const { tree_memory().keep(o.l,t); tree_=std::move(t); }
 
 std::vector<Vl> read_faces(const Solid& g,int s) {
     std::vector<Vl> out;
@@ -916,7 +981,18 @@ std::vector<std::pair<double,double>> crossings(const Curve& k1,const Curve& k2,
 // Crossings of two curves on the same surface (the surface of f): sampled in the chart of f, then Newton in
 // space on both parameters (least squares; the curves lie on one surface and cross transversally), and the end
 // points of one on the other (first: those are exact). No points inside a coincident piece.
+// Certainly more than tol apart: with positive weights a curve stays in the box around its poles.
+bool far_apart(const Curve& a,const Curve& b,double tol) {
+    auto around=[](const Curve& k)->std::optional<box_tree::Box> {
+        box_tree::Box d;
+        for (P p:k.p) d.take(p);
+        return std::all_of(k.w.begin(),k.w.end(),[](double w) { return w>0; })?std::optional(d):std::nullopt;
+    };
+    const auto x=around(a),y=around(b);
+    return x && y && !box_tree::touches(*x,*y,2*tol);
+}
 std::vector<std::pair<double,double>> crossings_on(const Vl& f,const Curve& k1,const Curve& k2,double tol,bool coincident) {
+    if (far_apart(k1,k2,tol)) return {};
     const int n1=std::max(64,32*cells(k1)),n2=std::max(64,32*cells(k2));
     const auto m1=follow(f,k1,n1,false),m2=follow(f,k2,n2,false);
     std::vector<std::pair<double,double>> out;
@@ -1213,7 +1289,7 @@ double winding(const Mesh& mesh,P q) {
 
 struct Half {
     Id from,to;
-    Curve k;
+    const Curve* k;     // of a part edge, an intersection line or one of them turned round
     std::vector<Q2> q;
     bool chord=false;
     int s=-1,r=-1,j=-1; // part edge (shell, edge, part) of a boundary half-edge
@@ -1287,6 +1363,20 @@ Solid sew_patches(const std::vector<Patch>& laps) {
         g=shell(laps,o);
     }
     return g;
+}
+
+Solid loft(const std::vector<std::vector<Curve>>& sections) {
+    require(sections.size()>=2,"loft: at least two sections");
+    std::vector<Patch> laps;
+    for (std::size_t i=0;i+1<sections.size();++i) {
+        const auto &a=sections[i],&b=sections[i+1];
+        require(a.size()==b.size(),"loft: sections with a different number of pieces");
+        for (std::size_t j=0;j<a.size();++j) {
+            require(a[j].g==b[j].g && a[j].k==b[j].k,"loft: different curves at the same place in two sections");
+            laps.push_back(nurbs::ruled(a[j],b[j]));
+        }
+    }
+    return sew_patches(laps);
 }
 
 Solid boolean(const Solid& A,const Solid& B,char kind) { return boolean(A,B,kind,Options{}); }
@@ -1384,8 +1474,11 @@ std::optional<Solid> planar_patches(const Solid& g,const Solid& other,double sca
     return out;
 }
 
+void forget_trees() { tree_memory().clear(); }
+
 Solid boolean(const Solid& A0,const Solid& B0,char kind,const Options& options) {
     require(kind=='+' || kind=='-' || kind=='*',"unknown boolean operation");
+    tree_memory().next_operation();
     const bool trace=environment_set("WKERN_ROUND_TRACE"),time=environment_set("WKERN_CLOCK");
     const auto t0=std::chrono::steady_clock::now();
     auto clock=[&](const char* what) {
@@ -1772,6 +1865,43 @@ Solid boolean(const Solid& A0,const Solid& B0,char kind,const Options& options) 
         project(f.o,T,u,v);
         tr.assign(1,Hit{t,u,v,T});
     };
+    // An edge that touches neither the bounding box of a face nor a box of a piece of its patch does not meet it.
+    auto may_meet=[&](const Curve& k,const Vl& f) {
+        box_tree::Box d;
+        for (P q:k.p) d.take(q);
+        const double m=1e-9*scale;
+        if (d.lo.x>f.hi.x+m || d.hi.x<f.lo.x-m || d.lo.y>f.hi.y+m || d.hi.y<f.lo.y-m || d.lo.z>f.hi.z+m || d.hi.z<f.lo.z-m) return false;
+        return f.o.face || f.tree().touches(d,ample);
+    };
+    auto roots=[&](const Curve& k,const Vl& f) {
+        auto r=curve_on_face(k,f,scale);
+        touch_point_line(k,f,r);
+        return r;
+    };
+    // The roots of all edges on all faces that they may meet, side by side per face: the tables that a face fills on first use are
+    // then filled by one thread. An edge that fails is left out; its pair then meets the same reason in its own turn.
+    auto roots_side_by_side=[&]() {
+        std::vector<std::vector<std::size_t>> against(vl.size());
+        std::size_t pairs=0;
+        for (std::size_t i=0;i<nA;++i) for (std::size_t j:candidates[i])
+            if (!away[i] && !away[j] && overlap(vl[i],vl[j],1e-9*scale)) { against[i].push_back(j); against[j].push_back(i); ++pairs; }
+        if (pairs<256) return;   // too little to wake other threads for
+        std::vector<std::size_t> without;
+        for (std::size_t f=0;f<vl.size();++f) if (!against[f].empty() && !vl[f].o.face && !vl[f].known_tree()) without.push_back(f);
+        std::vector<std::shared_ptr<const box_tree::Tree>> trees(without.size());
+        threads::for_all(without.size(),[&](std::size_t k) { trees[k]=make_tree(vl[without[k]].o.l); });
+        for (std::size_t k=0;k<without.size();++k) vl[without[k]].remember_tree(std::move(trees[k]));
+        std::vector<std::map<std::tuple<int,int,std::size_t>,std::vector<Hit>>> found(vl.size());
+        threads::for_all(vl.size(),[&](std::size_t f) {
+            for (std::size_t o:against[f]) for (auto& l:vl[o].loops) for (int id:l) {
+                const int r=std::abs(id)-1;
+                const Curve& k=source[vl[o].s]->edges[std::size_t(r)].curve;
+                if (found[f].count({vl[o].s,r,f}) || !may_meet(k,vl[f])) continue;
+                try { found[f][{vl[o].s,r,f}]=roots(k,vl[f]); } catch (const std::exception&) {}
+            }
+        });
+        for (auto& m:found) hits.merge(m);
+    };
     auto edge_points=[&](std::size_t fi,std::size_t fj,std::vector<Point4>& out) {
         const Vl& rib_face=vl[fi];
         const Vl& other=vl[fj];
@@ -1794,25 +1924,9 @@ Solid boolean(const Solid& A0,const Solid& B0,char kind,const Options& options) 
                 }
                 continue;
             }
-            // An edge that does not touch the bounding box of the other face does not intersect it.
-            {
-                const auto& k=g.edges[r].curve;
-                P lo{1e300,1e300,1e300},hi=lo*-1.;
-                for (P q:k.p) {
-                    lo={std::min(lo.x,q.x),std::min(lo.y,q.y),std::min(lo.z,q.z)};
-                    hi={std::max(hi.x,q.x),std::max(hi.y,q.y),std::max(hi.z,q.z)};
-                }
-                const double m=1e-9*scale;
-                if (lo.x>other.hi.x+m || hi.x<other.lo.x-m || lo.y>other.hi.y+m || hi.y<other.lo.y-m ||
-                    lo.z>other.hi.z+m || hi.z<other.lo.z-m) continue;
-                // Nor if it touches no box of a piece of the patch.
-                if (!other.o.face && !other.tree().touches(box_tree::Box{lo,hi},ample)) continue;
-            }
+            if (!may_meet(g.edges[r].curve,other)) continue;
             auto [it,created]=hits.try_emplace({rib_face.s,r,fj});
-            if (created) {
-                it->second=curve_on_face(g.edges[r].curve,other,scale);
-                touch_point_line(g.edges[r].curve,other,it->second);
-            }
+            if (created) it->second=roots(g.edges[r].curve,other);
             for (auto& t:it->second) {
                 Point4 x{t.p,0,0,0,0,{}};
                 double u=.5,v=.5;
@@ -2504,6 +2618,9 @@ Solid boolean(const Solid& A0,const Solid& B0,char kind,const Options& options) 
     double t_edge=0,t_clip=0,t_mar=0;
     auto t_now=[]{ return std::chrono::steady_clock::now(); };
     auto since=[&](auto a){ return std::chrono::duration<double>(t_now()-a).count(); };
+    const auto t_roots=t_now();
+    if (threads::count()>1) roots_side_by_side();
+    t_edge+=since(t_roots);
     for (std::size_t i=0;i<nA;++i) for (std::size_t j:candidates[i]) {
         if (away[i] || away[j] || !overlap(vl[i],vl[j],1e-9*scale)) continue;
         if (side_by_side.count({i,j})) continue;
@@ -2604,7 +2721,7 @@ Solid boolean(const Solid& A0,const Solid& B0,char kind,const Options& options) 
         // Closed intersection loops without an edge point (boolean/patches_loops.cpp): the surface of one face
         // implicit, the patch of the other subdivided until no loop fits inside one piece; the crossings with
         // the bounds of the pieces are start points. A planar face is implicitly its plane; otherwise a patch
-        // with label cylinder, cone or sphere. Two patches without a label: not covered.
+        // with label cylinder, cone or sphere. Two patches without a label: on their normals (loop_lines).
         std::vector<Point4> loopp;
         // A planar face against a sphere: decided exactly (integers) whether the plane touches or misses the
         // sphere; then no intersection line (a touch point is no curve).
@@ -2652,19 +2769,22 @@ Solid boolean(const Solid& A0,const Solid& B0,char kind,const Options& options) 
                     if (!f && v.analytic) if ((f=implicit(*v.analytic))) { gi=z; fi=z==i?j:i; }
                 }
             }
+            // The part of the patch that the face covers. A curved edge bulges past the polygon by far less than a hundredth of the face.
+            auto region=[](const Vl& F) {
+                Region r;
+                if (F.complete) return r;
+                r={1e300,-1e300,1e300,-1e300};
+                for (auto& l:F.poly()) for (Q2 q:l) {
+                    const Q2 w=F.uv(q);
+                    r.u0=std::min(r.u0,w[0]); r.u1=std::max(r.u1,w[0]); r.v0=std::min(r.v0,w[1]); r.v1=std::max(r.v1,w[1]);
+                }
+                const double mu=1e-9+.01*(r.u1-r.u0),mv=1e-9+.01*(r.v1-r.v0);
+                return Region{std::max(0.,r.u0-mu),std::min(1.,r.u1+mu),std::max(0.,r.v0-mv),std::min(1.,r.v1+mv)};
+            };
             if (f) {
                 const Vl& F=vl[fi];
-                double u0=0,u1=1,v0=0,v1=1;
-                if (!F.complete) {
-                    u0=v0=1e300; u1=v1=-1e300;
-                    for (auto& l:F.poly()) for (Q2 q:l) {
-                        const Q2 w=F.uv(q);
-                        u0=std::min(u0,w[0]); u1=std::max(u1,w[0]); v0=std::min(v0,w[1]); v1=std::max(v1,w[1]);
-                    }
-                    const double m=1e-9;
-                    u0=std::max(0.,u0-m); u1=std::min(1.,u1+m); v0=std::max(0.,v0-m); v1=std::min(1.,v1+m);
-                }
-                const auto lu=loop_points(F.o.l,*f,u0,u1,v0,v1);
+                const Region r=region(F);
+                const auto lu=loop_points(F.o.l,*f,r.u0,r.u1,r.v0,r.v1);
                 if (!lu.decided) throw Unsupported(lu.reason);
                 for (auto uv:lu.points) {
                     const P q=F.o(uv[0],uv[1]).p;
@@ -2676,8 +2796,17 @@ Solid boolean(const Solid& A0,const Solid& B0,char kind,const Options& options) 
                     if (fi==i) { x.u=uv[0]; x.v=uv[1]; x.s=a; x.r=b; } else { x.u=a; x.v=b; x.s=uv[0]; x.r=uv[1]; }
                     loopp.push_back(x);
                 }
-                if (trace && !loopp.empty()) std::fprintf(stderr,"boolean: pair %zu %zu: %zu points on possible closed loops\n",i,j-nA,loopp.size());
+            } else if (!own && !vl[i].o.face && !vl[j].o.face) {
+                const auto found=loop_lines(vl[i].o.l,region(vl[i]),vl[j].o.l,region(vl[j]));
+                if (!found.decided) throw Unsupported(found.reason);
+                for (auto& x:found.lines) for (const Hit& h:curve_on_face(x.k,vl[j],scale)) {
+                    if (std::none_of(found.pieces.begin(),found.pieces.end(),[&](const box_tree::Box& t) { return box_tree::at(t,h.p,1e-11*scale); })) continue;
+                    const double t=x.t0+(x.t1-x.t0)*h.t,u=x.axis==0?x.fixed:t,v=x.axis==0?t:x.fixed;
+                    if (vl[i].inner(u,v,0) && vl[j].inner(h.u,h.v,0)) loopp.push_back({h.p,u,v,h.u,h.v,{}});
+                }
+                if (trace) std::fprintf(stderr,"boolean: pair %zu %zu: %zu lines that a closed loop has to cross\n",i,j-nA,found.lines.size());
             }
+            if (trace && !loopp.empty()) std::fprintf(stderr,"boolean: pair %zu %zu: %zu points on possible closed loops\n",i,j-nA,loopp.size());
         }
         if (distinct.empty() && loopp.empty() && !cone_own) continue;
         // An edge point on an edge of one of the two faces clips that edge (also where two edges cross).
@@ -2900,29 +3029,6 @@ Solid boolean(const Solid& A0,const Solid& B0,char kind,const Options& options) 
             }
             if (!conics.empty()) { t_mar+=since(ta); continue; }
         }
-        // Two planar faces with such an edge: the section is a straight line, cut in all edge points; each piece inside both
-        // faces is a chord (marching from an edge point could run along the edge and leave the rest of the line out).
-        if (vl[i].o.face && vl[j].o.face && !in_plane.empty()) {
-            const P along=cross(cross(vl[i].o.x,vl[i].o.y),cross(vl[j].o.x,vl[j].o.y));
-            std::stable_sort(distinct.begin(),distinct.end(),[&](auto& a,auto& b){ return dot(a.p,along)<dot(b.p,along); });
-            for (std::size_t m=1;m<distinct.size();++m) {
-                const Point4 &a=distinct[m-1],&b=distinct[m];
-                const P mid=(a.p+b.p)*.5;
-                double u=0,v=0,su=0,sv=0;
-                project(vl[i].o,mid,u,v);
-                project(vl[j].o,mid,su,sv);
-                if (along_edge_in_plane(mid) || !vl[i].inner(u,v,1e-9) || !vl[j].inner(su,sv,1e-9)) continue;
-                Line ln;
-                ln.fa=i; ln.fb=j; ln.k=nurbs::line(a.p,b.p);
-                const P t=(b.p-a.p)/norm(b.p-a.p);
-                ln.p={{a.p,a.u,a.v,a.s,a.r,t},{mid,u,v,su,sv,t},{b.p,b.u,b.v,b.s,b.r,t}};
-                ln.va=knots.id(a.p);
-                ln.vb=knots.id(b.p);
-                lines.push_back(std::move(ln));
-            }
-            t_mar+=since(ta);
-            continue;
-        }
         const Pair pr{vl[i],vl[j],scale};
         const double step=.004*std::min(norm(vl[i].hi-vl[i].lo),norm(vl[j].hi-vl[j].lo));
         std::vector<bool> occupied(distinct.size());
@@ -2954,6 +3060,66 @@ Solid boolean(const Solid& A0,const Solid& B0,char kind,const Options& options) 
             }
             return "";
         };
+        // Two planar faces: the section is a straight line, cut at all edge points, and a piece between two that follow each other
+        // lies as a whole inside or outside both faces. Its middle decides, when that is beyond doubt: middle and points beside the
+        // ends all clearly in or all clearly out, and nothing goes on past the last edge point. Otherwise (the line runs along an
+        // edge within rounding, or an edge point is missing) the marching below decides. With an edge in the plane of the other face
+        // the middle always decides: marching could run along that edge and leave the rest of the line out.
+        if (vl[i].o.face && vl[j].o.face) {
+            const P along=cross(cross(vl[i].o.x,vl[i].o.y),cross(vl[j].o.x,vl[j].o.y));
+            const bool plain=in_plane.empty();
+            auto point_at=[&](P p,P t) {
+                Point4 x{p,0,0,0,0,t};
+                project(vl[i].o,p,x.u,x.v);
+                project(vl[j].o,p,x.s,x.r);
+                return x;
+            };
+            // 1 inside both faces, -1 outside one of them, 0 too close to an edge to say.
+            auto side=[&](const Point4& x) {
+                auto one=[](const Vl& f,double u,double v) { return f.on_edge_q(f.q(u,v),1e-9*f.size)?0:f.inner(u,v,0)?1:-1; };
+                const int a=one(vl[i],x.u,x.v);
+                return a<0?a:std::min(a,one(vl[j],x.s,x.r));
+            };
+            std::vector<std::size_t> row(distinct.size()),place(distinct.size());
+            for (std::size_t k=0;k<row.size();++k) row[k]=k;
+            std::stable_sort(row.begin(),row.end(),[&](auto x,auto y) { return dot(distinct[x].p,along)<dot(distinct[y].p,along); });
+            for (std::size_t k=0;k<row.size();++k) place[row[k]]=k;
+            std::vector<char> done(row.size());   // the piece after place m
+            std::vector<Line> pieces;
+            bool clear=true;
+            for (std::size_t n=0;clear && n<distinct.size();++n) for (int sense:{1,-1}) {
+                const std::size_t k=plain?n:row[n],m=place[k];
+                const Point4& a=distinct[k];
+                if (sense>0?m+1==row.size():m==0) {
+                    if (plain) clear=clear && side(point_at(a.p+along*(sense*.05*step/norm(along)),along))<0;
+                    continue;
+                }
+                if (std::exchange(done[sense>0?m:m-1],1)) continue;
+                const Point4& b=distinct[row[sense>0?m+1:m-1]];
+                const double length=norm(b.p-a.p);
+                const P t=(b.p-a.p)/length;
+                const Point4 mid=point_at((a.p+b.p)*.5,t);
+                if (plain) {
+                    const int in=side(mid);
+                    const double beside=std::min(.05*step,length/4);
+                    clear=clear && in && side(point_at(a.p+t*beside,t))==in && side(point_at(b.p-t*beside,t))==in;
+                    if (!clear || in<0) continue;
+                } else if (along_edge_in_plane(mid.p) || !vl[i].inner(mid.u,mid.v,1e-9) || !vl[j].inner(mid.s,mid.r,1e-9)) continue;
+                Line ln;
+                ln.fa=i; ln.fb=j; ln.k=nurbs::line(a.p,b.p);
+                ln.p={{a.p,a.u,a.v,a.s,a.r,t},mid,{b.p,b.u,b.v,b.s,b.r,t}};
+                pieces.push_back(std::move(ln));
+            }
+            if (clear) {
+                for (auto& ln:pieces) {
+                    ln.va=knots.id(ln.p.front().p);
+                    ln.vb=knots.id(ln.p.back().p);
+                    lines.push_back(std::move(ln));
+                }
+                t_mar+=since(ta);
+                continue;
+            }
+        }
         try {
         for (std::size_t k=0;k<distinct.size();++k) if (!occupied[k]) {
             occupied[k]=true;
@@ -2970,8 +3136,6 @@ Solid boolean(const Solid& A0,const Solid& B0,char kind,const Options& options) 
                 const Point4 &a=l->p.front(),&b=l->p.back();
                 l->k=iso_piece((patch_a?vl[i]:vl[j]).o.l,*iso,patch_a?a.u:a.s,patch_a?b.u:b.s,a.p,b.p);
             } else if (vl[i].o.face && vl[j].o.face) {
-                // Two planar faces intersect along a straight line: the piece between the two edge points is a
-                // segment (closed form), not a fitted cubic curve.
                 l->k=nurbs::line(l->p.front().p,l->p.back().p);
             } else { l->k=fit(pr,l->p); approximation=std::max(approximation,1e-10*scale); }
             l->va=knots.id(l->p.front().p);
@@ -3039,7 +3203,8 @@ Solid boolean(const Solid& A0,const Solid& B0,char kind,const Options& options) 
         auto it=parts.find({s,r});
         if (it!=parts.end()) return it->second;
         auto& e=source[s]->edges[r];
-        auto t=clip_on[{s,r}];
+        std::vector<double> t;
+        if (const auto on=clip_on.find({s,r});on!=clip_on.end()) t=on->second;
         std::stable_sort(t.begin(),t.end());
         std::vector<double> u;
         for (double x:t) if (u.empty() || x-u.back()>1e-9) u.push_back(x);
@@ -3066,32 +3231,60 @@ Solid boolean(const Solid& A0,const Solid& B0,char kind,const Options& options) 
             }
             return parts[{s,r}]=std::move(row);
         }
+        row.reserve(u.size()+1);
         for (double x:u) {
             auto [a,b]=clip(rest,(x-prior)/(1-prior));
             const Id m=knots.id(a.p.back());
-            row.push_back({a,begin,m});
-            begin=m; rest=b; prior=x;
+            row.push_back({std::move(a),begin,m});
+            begin=m; rest=std::move(b); prior=x;
         }
-        row.push_back({rest,begin,knots.id(source[s]->points[e.b])});
+        row.push_back({std::move(rest),begin,knots.id(source[s]->points[e.b])});
         return parts[{s,r}]=std::move(row);
     };
 
+    // Does p lie outside shell t? By a ray along an axis that meets planar faces only, each well inside or well outside its edges:
+    // the parity of the crossings (Jordan). Nothing when every axis has a curved face, an edge or a grazing face on its way.
+    auto outside_by_ray=[&](int t,P p)->std::optional<bool> {
+        const double margin=1e-7*scale;
+        for (double P::*axis:{&P::x,&P::y,&P::z}) for (double sense:{1.,-1.}) {
+            box_tree::Box ray{p,p};
+            (sense>0?ray.hi:ray.lo).*axis=sense*1e300;
+            // Where the ray crosses f: 1 or 0 times, or nothing when that is not certain.
+            auto crossings=[&](const Vl& f)->std::optional<int> {
+                if (!box_tree::touches(f.box(),ray,margin)) return 0;
+                if (!f.o.face) return f.tree().touches(ray,margin)?std::nullopt:std::optional(0);
+                const P n=cross(f.o.x,f.o.y);
+                const double along=sense*n.*axis;
+                if (std::abs(along)<.1) return std::nullopt;
+                const double way=dot(n,f.o.c-p)/along;
+                if (std::abs(way)<=margin) return std::nullopt;
+                if (way<0) return 0;
+                P q=p;
+                q.*axis+=sense*way;
+                const bool in=in_face(f,q,true);
+                return in==in_face(f,q,false)?std::optional(int(in)):std::nullopt;
+            };
+            int total=0;
+            const bool certain=std::all_of(vl.begin(),vl.end(),[&](const Vl& f) {
+                if (f.s!=t) return true;
+                const auto n=crossings(f);
+                total+=n.value_or(0);
+                return n.has_value();
+            });
+            if (certain) return total%2==0;
+        }
+        return std::nullopt;
+    };
     // The other shell as a mesh, only if a region cannot be classified otherwise.
     Mesh mesh[2];
     bool meshes[2]={false,false};
     auto outer=[&](int s,P p){
         if (options.open_b && s==0)
             throw Unsupported("a part of the solid is not touched by the open faces");
+        if (const auto outside=outside_by_ray(1-s,p)) return *outside;
         if (!meshes[1-s]) { mesh[1-s]=triangulate(*source[1-s]); meshes[1-s]=true; clock("mesh"); }
         return std::abs(winding(mesh[1-s],p))<.5;
     };
-    // Which parts stay: union the outer ones of both, intersection the inner ones, difference the outer ones of
-    // A and the inner ones of B (reversed).
-    auto hold=[&](int s,bool b){
-        if (options.imprint) return s==0;
-        return kind=='+'?b:kind=='*'?!b:(s==0?b:!b);
-    };
-
     // First all regions with their position: next to an intersection line from the normal of the other face
     // there, otherwise from a neighboring region across a shared part edge, last by the winding number.
     struct Region {
@@ -3111,12 +3304,14 @@ Solid boolean(const Solid& A0,const Solid& B0,char kind,const Options& options) 
         return norm(x(0)-y(1))<=tol && norm(x(1)-y(0))<=tol && (norm(x(.5)-y(.5))<=tol || nurbs::same_shape(x,y));
     };
     std::vector<Region> regions_all;
+    std::deque<Curve> turned; // the curves of half-edges that run against theirs
     for (std::size_t fi=0;fi<vl.size();++fi) {
         if (away[fi]) continue;
         if (options.imprint && vl[fi].s==1) continue; // nothing of b remains
         const Vl& f=vl[fi];
         // Boundary half-edges in the sense of the loop.
         auto h=std::make_shared<std::vector<Half>>();
+        auto back_of=[&](const Curve& k) { return &turned.emplace_back(times(k)); };
         std::vector<std::vector<std::size_t>> loop_parts;
         bool modified=false;
         auto loop=[&](int s,const std::vector<int>& l) {
@@ -3127,7 +3322,7 @@ Solid boolean(const Solid& A0,const Solid& B0,char kind,const Options& options) 
                 for (std::size_t j=0;j<d.size();++j) {
                     const std::size_t jj=id>0?j:d.size()-1-j;
                     auto& x=d[jj];
-                    Half e{id>0?x.a:x.b,id>0?x.b:x.a,id>0?x.k:times(x.k),{},false,s,std::abs(id)-1,int(jj)};
+                    Half e{id>0?x.a:x.b,id>0?x.b:x.a,id>0?&x.k:back_of(x.k),{},false,s,std::abs(id)-1,int(jj)};
                     row.push_back(h->size());
                     h->push_back(std::move(e));
                 }
@@ -3136,7 +3331,7 @@ Solid boolean(const Solid& A0,const Solid& B0,char kind,const Options& options) 
         for (auto& l:f.loops) loop(f.s,l);
         for (auto& [s,l]:extra[fi]) loop(s,l);
         auto parameters=[h,&f]{
-            for (auto& e:*h) if (e.q.empty()) e.q=follow(f,e.k,std::max(24,8*cells(e.k)),false);
+            for (auto& e:*h) if (e.q.empty()) e.q=follow(f,*e.k,std::max(24,8*cells(*e.k)),false);
         };
         bool chords=false;
         for (std::size_t li=0;li<lines.size();++li) {
@@ -3149,8 +3344,8 @@ Solid boolean(const Solid& A0,const Solid& B0,char kind,const Options& options) 
             auto back=q;
             std::reverse(back.begin(),back.end());
             chords=true;
-            h->push_back({l.va,l.vb,l.k,q,true,-1,-1,-1,int(li)});
-            h->push_back({l.vb,l.va,times(l.k),back,true,-1,-1,-1,int(li)});
+            h->push_back({l.va,l.vb,&l.k,std::move(q),true,-1,-1,-1,int(li)});
+            h->push_back({l.vb,l.va,back_of(l.k),std::move(back),true,-1,-1,-1,int(li)});
         }
         // Face of B with coincident faces of A: the pieces of their edge inside this face (in the general case
         // also the reverse: the edge of B in the face of A), every part edge once (two partners side by side
@@ -3165,8 +3360,8 @@ Solid boolean(const Solid& A0,const Solid& B0,char kind,const Options& options) 
                 auto back=q;
                 std::reverse(back.begin(),back.end());
                 chords=true;
-                h->push_back({d.a,d.b,d.k,q,true,-1,-1,-1,-2});
-                h->push_back({d.b,d.a,times(d.k),back,true,-1,-1,-1,-2});
+                h->push_back({d.a,d.b,&d.k,std::move(q),true,-1,-1,-1,-2});
+                h->push_back({d.b,d.a,back_of(d.k),std::move(back),true,-1,-1,-1,-2});
             }
         }
         // Coincident patches: the pieces of the edge of every partner inside this face, every part edge once
@@ -3181,8 +3376,8 @@ Solid boolean(const Solid& A0,const Solid& B0,char kind,const Options& options) 
                 auto back=q;
                 std::reverse(back.begin(),back.end());
                 chords=true;
-                h->push_back({d.a,d.b,d.k,q,true,-1,-1,-1,-2});
-                h->push_back({d.b,d.a,times(d.k),back,true,-1,-1,-1,-2});
+                h->push_back({d.a,d.b,&d.k,std::move(q),true,-1,-1,-1,-2});
+                h->push_back({d.b,d.a,back_of(d.k),std::move(back),true,-1,-1,-1,-2});
             }
         }
         // Sample left of a half-edge, inside the region (shape: outer edge and holes).
@@ -3237,14 +3432,15 @@ Solid boolean(const Solid& A0,const Solid& B0,char kind,const Options& options) 
             std::vector<Loop> loops;
             for (auto& row:loop_parts) {
                 auto& l=loops.emplace_back();
+                l.reserve(row.size());
                 for (auto j:row) {
-                    l.push_back((*h)[j].k);
+                    l.push_back(*(*h)[j].k);
                     // A hole from the other shell (coincident face) lies on that shell: no neighbor.
                     if ((*h)[j].s==f.s) gb.keys.push_back({(*h)[j].s,(*h)[j].r,(*h)[j].j});
                 }
             }
-            gb.outer=loops.front();
-            gb.holes.assign(loops.begin()+1,loops.end());
+            gb.outer=std::move(loops.front());
+            gb.holes.assign(std::make_move_iterator(loops.begin()+1),std::make_move_iterator(loops.end()));
             gb.sample_point=[h,parameters,sample_point]()->std::optional<P> {
                 parameters();
                 std::optional<P> p;
@@ -3264,7 +3460,7 @@ Solid boolean(const Solid& A0,const Solid& B0,char kind,const Options& options) 
         if (!extra[fi].empty())
             for (std::size_t x=0;x<h->size();++x) for (std::size_t y=x+1;y<h->size() && !used[x] && !(*h)[x].chord;++y) {
                 const Half &a=(*h)[x],&b=(*h)[y];
-                if (!used[y] && !b.chord && a.s!=b.s && a.from==b.to && a.to==b.from && same_reversed(a.k,b.k)) used[x]=used[y]=true;
+                if (!used[y] && !b.chord && a.s!=b.s && a.from==b.to && a.to==b.from && same_reversed(*a.k,*b.k)) used[x]=used[y]=true;
             }
         std::multimap<Id,std::size_t> out;
         for (std::size_t j=0;j<h->size();++j) if (!used[j]) out.emplace((*h)[j].from,j);
@@ -3305,8 +3501,8 @@ Solid boolean(const Solid& A0,const Solid& B0,char kind,const Options& options) 
                     double short_len=-1;
                     for (auto& e:*h) if (e.from==e.to) {
                         double l=0;
-                        for (int i=1;i<=8;++i) l=std::max(l,norm(e.k(i/8.)-e.k(0)));
-                        if (l<=1e-7*(1+norm(e.k(0))) && (short_len<0 || l<short_len)) short_len=l;
+                        for (int i=1;i<=8;++i) l=std::max(l,norm((*e.k)(i/8.)-(*e.k)(0)));
+                        if (l<=1e-7*(1+norm((*e.k)(0))) && (short_len<0 || l<short_len)) short_len=l;
                     }
                     if (short_len>=0) {
                         char t[300];
@@ -3320,6 +3516,9 @@ Solid boolean(const Solid& A0,const Solid& B0,char kind,const Options& options) 
                 c.h.push_back(k);
                 k=next(k);
             } while (k!=j);
+            std::size_t total=0;
+            for (auto x:c.h) total+=(*h)[x].q.size()-1;
+            c.poly.reserve(total);
             for (auto x:c.h) c.poly.insert(c.poly.end(),(*h)[x].q.begin(),(*h)[x].q.end()-1);
             c.area=total_area(c.poly);
             (c.area>0?regions:holes).push_back(std::move(c));
@@ -3356,10 +3555,12 @@ Solid boolean(const Solid& A0,const Solid& B0,char kind,const Options& options) 
                 }
                 else if ((*h)[x].s==f.s) gb.keys.push_back({(*h)[x].s,(*h)[x].r,(*h)[x].j});
             }
-            for (auto x:c.h) gb.outer.push_back((*h)[x].k);
+            gb.outer.reserve(c.h.size());
+            for (auto x:c.h) gb.outer.push_back(*(*h)[x].k);
             for (auto j:from[i]) {
                 auto& hole=gb.holes.emplace_back();
-                for (auto x:holes[j].h) hole.push_back((*h)[x].k);
+                hole.reserve(holes[j].h.size());
+                for (auto x:holes[j].h) hole.push_back(*(*h)[x].k);
             }
             gb.sample_point=[h,shape,all,sample_point]()->std::optional<P> {
                 std::optional<P> p;
@@ -3394,7 +3595,7 @@ Solid boolean(const Solid& A0,const Solid& B0,char kind,const Options& options) 
             if (in_one(*p,true)) {
                 gb.together=true;
                 const bool stay=f.s==0 && (same_sense[gb.fi]?kind!='-':kind=='-');
-                // position 0 = outside; hold(s, b) with b = outside.
+                // position 0 = outside, see hold below
                 bool b=stay;
                 if (kind=='*' || (kind=='-' && f.s==1)) b=!stay;
                 gb.location=b?0:1;
@@ -3440,7 +3641,7 @@ Solid boolean(const Solid& A0,const Solid& B0,char kind,const Options& options) 
     // Undecided regions: a neighbor across a shared part edge (that does not lie on the other shell) lies on
     // the same side.
     if (!options.imprint) {
-        std::map<std::array<int,3>,std::vector<std::size_t>> at;
+        std::vector<std::pair<std::array<int,3>,std::size_t>> at; // the regions along a part edge, by edge
         // A part edge that lies in a planar face of the other shell (edge_in_face) lies on that shell.
         std::set<std::array<int,3>> on_other;
         for (auto [s,r,gi]:edge_in) {
@@ -3448,7 +3649,8 @@ Solid boolean(const Solid& A0,const Solid& B0,char kind,const Options& options) 
             for (std::size_t j=0;j<row.size();++j) if (in_face(vl[gi],row[j].k(.5),false)) on_other.insert({s,r,int(j)});
         }
         for (std::size_t i=0;i<regions_all.size();++i)
-            for (auto& k:regions_all[i].keys) if (!on_other.count(k)) at[k].push_back(i);
+            for (auto& k:regions_all[i].keys) if (!on_other.count(k)) at.push_back({k,i});
+        std::sort(at.begin(),at.end()); // every pair once or alike
         std::vector<std::size_t> row;
         for (std::size_t i=0;i<regions_all.size();++i) if (regions_all[i].location>=0) row.push_back(i);
         for (std::size_t q=0;;++q) {
@@ -3464,10 +3666,12 @@ Solid boolean(const Solid& A0,const Solid& B0,char kind,const Options& options) 
                 row.push_back(i);
             }
             const auto& gb=regions_all[row[q]];
-            for (auto& k:gb.keys) for (auto j:at[k]) if (regions_all[j].location<0) {
-                regions_all[j].location=gb.location;
-                row.push_back(j);
-            }
+            for (auto& k:gb.keys)
+                for (auto x=std::lower_bound(at.begin(),at.end(),std::pair{k,std::size_t(0)});x!=at.end() && x->first==k;++x)
+                    if (const auto j=x->second;regions_all[j].location<0) {
+                        regions_all[j].location=gb.location;
+                        row.push_back(j);
+                    }
         }
     }
     clock("regions classified");
@@ -3483,7 +3687,6 @@ Solid boolean(const Solid& A0,const Solid& B0,char kind,const Options& options) 
                      gb.fi,vl[gb.fi].s,gb.outer.size(),gb.holes.size(),gb.location,m.x,m.y,m.z);
     }
 
-    Solid g;
     // Kept regions of coincident faces: per group of coincident faces (connected over the partners) together in
     // one face (below), under the smallest face of the group.
     std::vector<std::size_t> group(vl.size());
@@ -3493,117 +3696,134 @@ Solid boolean(const Solid& A0,const Solid& B0,char kind,const Options& options) 
         const std::size_t a=root(i),b=root(j);
         if (a!=b) group[std::max(a,b)]=std::min(a,b);
     }
-    std::map<std::size_t,std::vector<const Region*>> together_face;
-    // The kept regions of a planar face as one or more faces: all their edges without the ones that two of them share,
-    // linked into loops again. A loop counter-clockwise (seen from outside) is an outer edge, another one a hole in the outer
-    // edge that contains it. invert: the face is turned round (a piece of B in a difference).
-    auto assemble=[&](const Vl& f,const std::vector<const Region*>& row,bool invert) {
-        const double tol=1e-9*scale;
-        std::vector<Curve> edges;
-        for (const Region* gb:row) {
-            for (auto& k:gb->outer) edges.push_back(k);
-            for (auto& l:gb->holes) for (auto& k:l) edges.push_back(k);
-        }
-        if (invert) for (auto& k:edges) k=times(k);
-        std::vector<char> away(edges.size(),0);
-        for (std::size_t x=0;x<edges.size();++x) for (std::size_t y=x+1;y<edges.size() && !away[x];++y)
-            if (!away[y] && same_reversed(edges[x],edges[y])) away[x]=away[y]=1;
-        const P right=invert?f.o.x*-1.:f.o.x;
-        auto two=[&](P q) { return Q2{dot(q-f.o.c,right),dot(q-f.o.c,f.o.y)}; };
-        std::vector<char> done(edges.size(),0);
-        struct Ring { Loop loop; std::vector<Q2> poly; double area; };
-        std::vector<Ring> rings;
-        for (std::size_t s0=0;s0<edges.size();++s0) if (!away[s0] && !done[s0]) {
-            Ring r;
-            std::size_t k=s0;
-            while (true) {
-                done[k]=1;
-                r.loop.push_back(edges[k]);
-                for (int t=0;t<16;++t) r.poly.push_back(two(edges[k](t/16.)));
-                if (norm(edges[k](1)-edges[s0](0))<=tol) break;
-                std::size_t next=edges.size();
-                for (std::size_t j=0;j<edges.size();++j)
-                    if (!away[j] && !done[j] && norm(edges[j](0)-edges[k](1))<=tol) { next=j; break; }
-                require(next<edges.size(),"coincident faces: open edge after merging");
-                k=next;
+    // The solid of the regions that stay for operation op: union the outer ones of both, intersection the inner ones, difference the
+    // outer ones of A and the inner ones of B (reversed).
+    auto result=[&](char op) {
+        Solid g;
+        auto hold=[&](int s,bool outside) { return options.imprint?s==0:(op=='+' || (op=='-' && s==0))==outside; };
+        std::map<std::size_t,std::vector<const Region*>> together_face;
+        // The kept regions of a planar face as one or more faces: all their edges without the ones that two of them share,
+        // linked into loops again. A loop counter-clockwise (seen from outside) is an outer edge, another one a hole in the outer
+        // edge that contains it. invert: the face is turned round (a piece of B in a difference).
+        auto assemble=[&](const Vl& f,const std::vector<const Region*>& row,bool invert) {
+            const double tol=1e-9*scale;
+            std::vector<Curve> edges;
+            for (const Region* gb:row) {
+                for (auto& k:gb->outer) edges.push_back(k);
+                for (auto& l:gb->holes) for (auto& k:l) edges.push_back(k);
             }
-            r.area=total_area(r.poly);
-            rings.push_back(std::move(r));
-        }
-        for (auto& r:rings) if (r.area>0) {
-            std::vector<Loop> holes;
-            for (auto& h:rings) if (h.area<0 && in_polygon({r.poly},h.poly.front(),0)) {
-                // The smallest enclosing outer edge gets the hole.
-                bool smallest=true;
-                for (auto& r2:rings) if (&r2!=&r && r2.area>0 && r2.area<r.area && in_polygon({r2.poly},h.poly.front(),0)) smallest=false;
-                if (smallest) holes.push_back(h.loop);
+            if (invert) for (auto& k:edges) k=times(k);
+            std::vector<char> away(edges.size(),0);
+            for (std::size_t x=0;x<edges.size();++x) for (std::size_t y=x+1;y<edges.size() && !away[x];++y)
+                if (!away[y] && same_reversed(edges[x],edges[y])) away[x]=away[y]=1;
+            const P right=invert?f.o.x*-1.:f.o.x;
+            auto two=[&](P q) { return Q2{dot(q-f.o.c,right),dot(q-f.o.c,f.o.y)}; };
+            std::vector<char> done(edges.size(),0);
+            struct Ring { Loop loop; std::vector<Q2> poly; double area; };
+            std::vector<Ring> rings;
+            for (std::size_t s0=0;s0<edges.size();++s0) if (!away[s0] && !done[s0]) {
+                Ring r;
+                std::size_t k=s0;
+                while (true) {
+                    done[k]=1;
+                    r.loop.push_back(edges[k]);
+                    for (int t=0;t<16;++t) r.poly.push_back(two(edges[k](t/16.)));
+                    if (norm(edges[k](1)-edges[s0](0))<=tol) break;
+                    std::size_t next=edges.size();
+                    for (std::size_t j=0;j<edges.size();++j)
+                        if (!away[j] && !done[j] && norm(edges[j](0)-edges[k](1))<=tol) { next=j; break; }
+                    require(next<edges.size(),"coincident faces: open edge after merging");
+                    k=next;
+                }
+                r.area=total_area(r.poly);
+                rings.push_back(std::move(r));
             }
-            g.face(r.loop,holes);
-            const Field& v=source[f.s]->fields[f.i];
-            if (!v.analytic) continue;
-            auto a=std::make_shared<Analytic>(*v.analytic);
-            if (invert) a->sense=!a->sense;
-            g.fields.back().analytic=invert?a:v.analytic;
-        }
-    };
-    // A coincident face of the other solid became a hole here (extra); does one of its edges lie on the outer edge?
-    auto hole_on_edge=[&](const Region& gb) {
-        for (auto& l:gb.holes) for (auto& k:l) for (auto& e:gb.outer) if (same_reversed(k,e)) return true;
-        return false;
-    };
-    for (auto& gb:regions_all) {
-        const Vl& f=vl[gb.fi];
-        if (!hold(f.s,gb.location==0)) continue;
-        // Merge into one face only for the same normal: in the general case with opposite sense every face keeps its own kept
-        // pieces. In a difference a kept piece of B is turned round, so it never joins the face of A in the same plane.
-        if (!partners[gb.fi].empty() && (!general[gb.fi] || (same_sense[gb.fi] && kind!='-') || f.s==0)) {
-            together_face[root(gb.fi)].push_back(&gb); continue;
-        }
-        const Field& v=source[f.s]->fields[f.i];
-        const bool invert=kind=='-' && f.s==1;
-        if (!extra[gb.fi].empty() && f.o.face && hole_on_edge(gb)) { assemble(f,{&gb},invert); continue; }
-        if (gb.complete) g.append(v.patch,v.around!=invert);
-        else {
-            Loop outer_loop=gb.outer;
-            std::vector<Loop> holes=gb.holes;
-            if (invert) { outer_loop=times(outer_loop); for (auto& l:holes) l=times(l); }
-            if (f.o.face) g.face(outer_loop,holes);
-            else g.trim(f.o.l,outer_loop,holes,f.around!=invert);
-        }
-        if (v.analytic) {
-            if (!invert) g.fields.back().analytic=v.analytic;
-            else {
+            for (auto& r:rings) if (r.area>0) {
+                std::vector<Loop> holes;
+                for (auto& h:rings) if (h.area<0 && in_polygon({r.poly},h.poly.front(),0)) {
+                    // The smallest enclosing outer edge gets the hole.
+                    bool smallest=true;
+                    for (auto& r2:rings) if (&r2!=&r && r2.area>0 && r2.area<r.area && in_polygon({r2.poly},h.poly.front(),0)) smallest=false;
+                    if (smallest) holes.push_back(h.loop);
+                }
+                g.face(r.loop,holes);
+                const Field& v=source[f.s]->fields[f.i];
+                if (!v.analytic) continue;
                 auto a=std::make_shared<Analytic>(*v.analytic);
-                a->sense=!a->sense;
-                g.fields.back().analytic=a;
+                if (invert) a->sense=!a->sense;
+                g.fields.back().analytic=invert?a:v.analytic;
+            }
+        };
+        // A coincident face of the other solid became a hole here (extra); does one of its edges lie on the outer edge?
+        auto hole_on_edge=[&](const Region& gb) {
+            for (auto& l:gb.holes) for (auto& k:l) for (auto& e:gb.outer) if (same_reversed(k,e)) return true;
+            return false;
+        };
+        for (auto& gb:regions_all) {
+            const Vl& f=vl[gb.fi];
+            if (!hold(f.s,gb.location==0)) continue;
+            // Merge into one face only for the same normal: in the general case with opposite sense every face keeps its own kept
+            // pieces. In a difference a kept piece of B is turned round, so it never joins the face of A in the same plane.
+            if (!partners[gb.fi].empty() && (!general[gb.fi] || (same_sense[gb.fi] && op!='-') || f.s==0)) {
+                together_face[root(gb.fi)].push_back(&gb); continue;
+            }
+            const Field& v=source[f.s]->fields[f.i];
+            const bool invert=op=='-' && f.s==1;
+            if (!extra[gb.fi].empty() && f.o.face && hole_on_edge(gb)) { assemble(f,{&gb},invert); continue; }
+            if (gb.complete) g.append(v.patch,v.around!=invert);
+            else {
+                auto add=[&](const Loop& outer,const std::vector<Loop>& holes) {
+                    if (f.o.face) g.face(outer,holes);
+                    else g.trim(f.o.l,outer,holes,f.around!=invert);
+                };
+                if (invert) {
+                    std::vector<Loop> holes;
+                    for (auto& l:gb.holes) holes.push_back(times(l));
+                    add(times(gb.outer),holes);
+                }
+                else add(gb.outer,gb.holes);
+            }
+            if (v.analytic) {
+                if (!invert) g.fields.back().analytic=v.analytic;
+                else {
+                    auto a=std::make_shared<Analytic>(*v.analytic);
+                    a->sense=!a->sense;
+                    g.fields.back().analytic=a;
+                }
             }
         }
-    }
-    for (auto& [fa,row]:together_face) assemble(vl[fa],row,false);
-    clock("faces built");
-    if (environment_set("WKERN_ROUND_TRACE")) {
-        // Edges used in only one sense (trace for an open result).
-        std::vector<int> forward(g.edges.size()),back(g.edges.size());
-        for (auto& v:g.fields) for (auto& l:v.loops) for (int id:l) ++(id>0?forward:back)[std::abs(id)-1];
-        bool open=false;
-        for (std::size_t i=0;i<g.edges.size();++i) if (forward[i]!=1 || back[i]!=1) {
-            open=true;
-            const P a=g.edges[i].curve(0),b=g.edges[i].curve(1),m=g.edges[i].curve(.5);
-            std::fprintf(stderr,"boolean: edge %zu forward %d back %d (%.6g,%.6g,%.6g) (%.6g,%.6g,%.6g) (%.6g,%.6g,%.6g)\n",
-                         i,forward[i],back[i],a.x,a.y,a.z,m.x,m.y,m.z,b.x,b.y,b.z);
+        for (auto& [fa,row]:together_face) assemble(vl[fa],row,false);
+        clock("faces built");
+        if (environment_set("WKERN_ROUND_TRACE")) {
+            // Edges used in only one sense (trace for an open result).
+            std::vector<int> forward(g.edges.size()),back(g.edges.size());
+            for (auto& v:g.fields) for (auto& l:v.loops) for (int id:l) ++(id>0?forward:back)[std::abs(id)-1];
+            bool open=false;
+            for (std::size_t i=0;i<g.edges.size();++i) if (forward[i]!=1 || back[i]!=1) {
+                open=true;
+                const P a=g.edges[i].curve(0),b=g.edges[i].curve(1),m=g.edges[i].curve(.5);
+                std::fprintf(stderr,"boolean: edge %zu forward %d back %d (%.6g,%.6g,%.6g) (%.6g,%.6g,%.6g) (%.6g,%.6g,%.6g)\n",
+                             i,forward[i],back[i],a.x,a.y,a.z,m.x,m.y,m.z,b.x,b.y,b.z);
+            }
+            for (std::size_t j=0;open && j<g.fields.size();++j) {
+                auto& v=g.fields[j];
+                std::fprintf(stderr,"boolean: face %zu %s loops %zu:",j,v.patch.gu?"patch":"plane",v.loops.size());
+                for (auto& l:v.loops) { for (int id:l) std::fprintf(stderr," %d",id); std::fprintf(stderr," |"); }
+                std::fprintf(stderr,"\n");
+            }
         }
-        for (std::size_t j=0;open && j<g.fields.size();++j) {
-            auto& v=g.fields[j];
-            std::fprintf(stderr,"boolean: face %zu %s loops %zu:",j,v.patch.gu?"patch":"plane",v.loops.size());
-            for (auto& l:v.loops) { for (int id:l) std::fprintf(stderr," %d",id); std::fprintf(stderr," |"); }
-            std::fprintf(stderr,"\n");
-        }
-    }
-    g.parts=options.parts;
-    g.deviation=std::max({g.deviation,A.deviation,B.deviation,approximation});
-    if (options.parts && g.fields.empty()) return g; // nothing left: empty (the API checks that)
-    g.check();
-    return g;
+        g.parts=options.parts;
+        g.deviation=std::max({g.deviation,A.deviation,B.deviation,approximation});
+        if (options.parts && g.fields.empty()) return g; // nothing left: empty (the API checks that)
+        g.check();
+        return g;
+    };
+    // Without coincident faces nothing above depends on the choice between intersection and difference.
+    auto none=[](const auto& lists) { return std::all_of(lists.begin(),lists.end(),[](const auto& l) { return l.empty(); }); };
+    if (options.difference && kind=='*' && none(partners) && none(lateral) && none(extra) && std::count(away.begin(),away.end(),0)==std::ptrdiff_t(away.size()))
+        try { *options.difference=result('-'); }
+        catch (const std::exception&) {} // the difference by itself tells why
+    return result(kind);
 }
 
 Solid unite(const Solid& A,const Solid& B) { return boolean(A,B,'+'); }

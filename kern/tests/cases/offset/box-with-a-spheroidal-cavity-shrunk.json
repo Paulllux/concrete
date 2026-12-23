@@ -1,0 +1,47 @@
+[
+ {
+  "name": "BB:offset/box-with-a-spheroidal-cavity-shrunk",
+  "group": "brepbench offset",
+  "ops": [
+   [
+    "nurbs"
+   ],
+   [
+    "base",
+    [
+     "box",
+     [
+      -10,
+      -10,
+      -10
+     ],
+     [
+      20,
+      20,
+      20
+     ]
+    ]
+   ],
+   [
+    "subtract",
+    [
+     "ellipsoid",
+     [
+      0,
+      0,
+      0
+     ],
+     [
+      6,
+      6,
+      3
+     ]
+    ]
+   ],
+   [
+    "offset",
+    -1
+   ]
+  ]
+ }
+]

@@ -1,0 +1,63 @@
+[
+ {
+  "name": "BB:swept/spheroid-wheel-screwed-through-rod",
+  "group": "brepbench swept",
+  "ops": [
+   [
+    "swept",
+    {
+     "tool": [
+      "spheroid",
+      [
+       10.5,
+       0,
+       0
+      ],
+      [
+       0,
+       0.708934288559773,
+       -0.7052745383921416
+      ],
+      6,
+      1.5
+     ],
+     "motion": [
+      "screw",
+      {
+       "axis": [
+        [
+         0,
+         0,
+         0
+        ],
+        [
+         0,
+         0,
+         1
+        ]
+       ],
+       "from": -90,
+       "to": 330,
+       "pitch": 30
+      }
+     ],
+     "workpiece": [
+      "cylinder",
+      [
+       0,
+       0,
+       0
+      ],
+      [
+       0,
+       0,
+       20
+      ],
+      5
+     ],
+     "operation": "difference"
+    }
+   ]
+  ]
+ }
+]

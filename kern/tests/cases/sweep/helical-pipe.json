@@ -1,0 +1,43 @@
+[
+ {
+  "name": "BB:sweep/helical-pipe",
+  "group": "brepbench sweep",
+  "ops": [
+   [
+    "base",
+    [
+     "sweep",
+     {
+      "profile": [
+       [
+        "circle",
+        [
+         10,
+         0,
+         0
+        ],
+        1
+       ]
+      ],
+      "path": [
+       "helix",
+       [
+        0,
+        0,
+        0
+       ],
+       [
+        0,
+        0,
+        1
+       ],
+       5,
+       3
+      ],
+      "ending": "flat"
+     }
+    ]
+   ]
+  ]
+ }
+]

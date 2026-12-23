@@ -48,6 +48,10 @@ void vector3(char* s, Vec p) {
     for (int i = 0; i < 3; ++i) word(s+4*i,bits(float(p[i])));
 }
 
+// The mesh is sound, but parts of it are thinner than rounding to binary32 keeps apart. Flipped: a triangle turned over by it.
+struct Precision : Unsupported { using Unsupported::Unsupported; };
+struct Flipped : Precision { using Precision::Precision; };
+
 // If the source is otherwise closed, remove only triangles of which a complete side has length zero after
 // rounding. A node may merge only with a directly connected, exactly equal neighbor.
 std::vector<Id> zero_sides(Mesh& stl) {
@@ -155,7 +159,7 @@ void check_contacts(const Mesh& stl) {
             flanks.push_back((std::uint64_t(name[t[j]]) << 32) | name[t[(j+1)%3]]);
     std::stable_sort(flanks.begin(),flanks.end());
     if (std::adjacent_find(flanks.begin(),flanks.end()) != flanks.end())
-        throw Unsupported("coincident sides at STL precision");
+        throw Precision("coincident sides at STL precision");
 }
 
 
@@ -163,7 +167,6 @@ void check_contacts(const Mesh& stl) {
 // a spike, two edge samples close together). Then collapse a side in the source mesh (its two nodes to their
 // middle), provided the mesh stays a closed manifold (the two nodes have exactly the two opposite nodes as
 // common neighbors).
-struct Flipped : Unsupported { using Unsupported::Unsupported; };
 struct Contraction {
     Mesh& mesh;
     std::vector<std::vector<Id>> at;  // the live triangles per node
@@ -302,6 +305,39 @@ bool together_flipped(const Mesh& source, Mesh& out) {
     s.close();
     return true;
 }
+
+// The last remedy: every node a place of its own, its rounded one or, if another node has that, the nearest free one a float step further. Nothing
+// merges, so the mesh stays closed as it is, and no side can fall on another.
+void own_places(std::vector<Vec>& p) {
+    auto taken = p;
+    std::stable_sort(taken.begin(),taken.end());
+    std::set<Vec> met, given;
+    for (auto& q : p) {
+        const auto [low,high] = std::equal_range(taken.begin(),taken.end(),q);
+        if (high-low == 1 || met.insert(q).second) continue;
+        double largest = 0;
+        for (double x : q) largest = std::max(largest,std::abs(x));
+        const double step = std::ldexp(1.0,std::ilogb(largest)-23);
+        for (int far = 1;; ++far) {
+            Vec best{};
+            double least = std::numeric_limits<double>::max();
+            for (int i = -far; i <= far; ++i) for (int j = -far; j <= far; ++j) for (int k = -far; k <= far; ++k) {
+                const Vec r{double(float(q[0]+i*step)),double(float(q[1]+j*step)),double(float(q[2]+k*step))};
+                const double l = length(r,q);
+                if (l < least && !std::binary_search(taken.begin(),taken.end(),r) && !given.count(r)) { best = r; least = l; }
+            }
+            if (least == std::numeric_limits<double>::max()) continue;
+            given.insert(best);
+            q = best;
+            break;
+        }
+    }
+}
+// Can moving its corners by at most `moved` turn a triangle over? Only if that takes a corner past the side opposite it.
+bool thin(Vec a, Vec b, Vec c, double moved) {
+    const auto n = normal(a,b,c);
+    return std::sqrt(dot(n,n)) <= 2*moved*std::max({length(a,b),length(b,c),length(c,a)});
+}
 } // namespace
 
 Mesh triangulate_stl(const BRep& bound) {
@@ -360,7 +396,10 @@ public:
     }
 };
 
-static void write_stl_mesh(const Mesh& mesh, const std::string& path, std::optional<double> volume, bool text = false) {
+enum class Form { binary, text, places };             // places: binary, with own_places
+
+static void write_stl_mesh(const Mesh& mesh, const std::string& path, std::optional<double> volume, Form form = Form::binary) {
+    const bool text = form == Form::text;
     const auto triangles = mesh.triangles.size();
     // closed() uses one Id per directed side.
     if (!triangles || triangles > none/3 || mesh.empty_solid)
@@ -390,24 +429,33 @@ static void write_stl_mesh(const Mesh& mesh, const std::string& path, std::optio
         p.push_back(q);
     }
     std::vector<Id> source;
-    if (!closed(stl)) {
+    if (form == Form::places) {
+        if (!closed(mesh)) throw Unsupported("invalid source mesh for STL");
+        own_places(p);
+    } else if (!closed(stl)) {
         if (!closed(mesh)) throw Unsupported("invalid source mesh for STL");
         source = zero_sides(stl);
         if (!closed(stl)) flip_needles(stl, source, [&](Id j) {
             const auto [a,b,c] = mesh.triangles[j];
             return normal(point(a),point(b),point(c));
         });
-        if (!closed(stl)) throw Unsupported("open, degenerate or inconsistently oriented STL mesh");
+        if (!closed(stl)) throw Precision("open, degenerate or inconsistently oriented STL mesh");
     }
     check_contacts(stl);
 
+    // Is triangle abc so thin that its own shift to pqr turns it over? Rounding can do nothing else.
+    auto rounding = [&](Vec p, Vec q, Vec r, Id a, Id b, Id c) {
+        auto exact = [&](Id i) { auto x = point(i); for (auto& y : x) y /= 1000; return x; };
+        const Vec x = exact(a), y = exact(b), z = exact(c);
+        return thin(x,y,z,std::max({length(p,x),length(q,y),length(r,z)}));
+    };
     const auto count = stl.triangles.size();
     double sum = 0, rest = 0;
     for (Id nr = 0; nr < count; ++nr) {
         auto [i,j,k] = stl.triangles[nr];
         auto [a,b,c] = mesh.triangles[source.empty() ? nr : source[nr]];
         const auto v = normal(p[i],p[j],p[k]);
-        if (!(dot(v,normal(point(a),point(b),point(c))) > 0))
+        if (!(dot(v,normal(point(a),point(b),point(c))) > 0) && !(form == Form::places && rounding(p[i],p[j],p[k],a,b,c)))
             throw Flipped("reversed STL triangle after rounding");
         const double term = dot(difference(p[i],p.front()),v) - rest;
         const double created = sum + term;
@@ -422,7 +470,7 @@ static void write_stl_mesh(const Mesh& mesh, const std::string& path, std::optio
     StlFile file(path, text, Id(count));
     for (const auto& [i,j,k] : stl.triangles) {
         const auto v = normal(p[i],p[j],p[k]);
-        const double l = dmath::hypot(v[0],v[1],v[2]);
+        const double h = dmath::hypot(v[0],v[1],v[2]), l = h > 0 ? h : 1;     // no direction left: 0 0 0
         file.triangle({{{v[0]/l,v[1]/l,v[2]/l},p[i],p[j],p[k]}});
     }
     file.close();
@@ -444,10 +492,15 @@ void write_stl(const Mesh& mesh, const std::string& path, std::optional<double> 
     }
 }
 
+void write_thin_stl(const Mesh& mesh, const std::string& path, std::optional<double> volume) {
+    try { write_stl(mesh, path, volume); }
+    catch (const Precision&) { write_stl_mesh(mesh, path, volume, Form::places); }
+}
+
 void write_stl_or_text(const Mesh& mesh, const std::string& path, std::optional<double> volume) {
     try { write_stl(mesh, path, volume); }
     catch (const Unsupported&) {
-        try { write_stl_mesh(mesh, path, volume, true); return; }
+        try { write_stl_mesh(mesh, path, volume, Form::text); return; }
         catch (const Unsupported&) {}
         throw;
     }

@@ -1,0 +1,38 @@
+[
+ {
+  "name": "BB:feature/pad-down-to-cylinder",
+  "group": "brepbench feature",
+  "ops": [
+   [
+    "base",
+    [
+     "cyl",
+     [
+      -20,
+      0,
+      0
+     ],
+     10,
+     40,
+     "x"
+    ]
+   ],
+   [
+    "add",
+    [
+     "box",
+     [
+      -3,
+      -3,
+      0
+     ],
+     [
+      6,
+      6,
+      15
+     ]
+    ]
+   ]
+  ]
+ }
+]

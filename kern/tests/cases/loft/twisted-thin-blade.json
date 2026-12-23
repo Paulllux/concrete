@@ -1,0 +1,23 @@
+[
+ {
+  "name": "BB:loft/twisted-thin-blade",
+  "ops": [
+   [
+    "spline11",
+    "loft",
+    {
+     "rectangle_linear": [
+      40,
+      0.4,
+      40,
+      0.4
+     ],
+     "height_twist": [
+      60,
+      360
+     ]
+    }
+   ]
+  ]
+ }
+]

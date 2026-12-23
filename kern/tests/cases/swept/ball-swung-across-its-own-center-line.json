@@ -1,0 +1,42 @@
+[
+ {
+  "name": "BB:swept/ball-swung-across-its-own-center-line",
+  "parameters": {},
+  "requirements": [],
+  "ops": [
+   [
+    "swept",
+    {
+     "tool": [
+      "sphere",
+      [
+       1,
+       0,
+       0
+      ],
+      2
+     ],
+     "motion": [
+      "rotate",
+      {
+       "axis": [
+        [
+         0,
+         0,
+         0
+        ],
+        [
+         0,
+         0,
+         1
+        ]
+       ],
+       "from": 0,
+       "to": 120
+      }
+     ]
+    }
+   ]
+  ]
+ }
+]

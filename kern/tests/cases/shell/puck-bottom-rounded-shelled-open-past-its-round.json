@@ -1,0 +1,57 @@
+[
+ {
+  "name": "BB:shell/puck-bottom-rounded-shelled-open-past-its-round",
+  "group": "brepbench shell",
+  "ops": [
+   [
+    "base",
+    [
+     "cyl",
+     [
+      0,
+      0,
+      0
+     ],
+     6,
+     10,
+     "z"
+    ]
+   ],
+   [
+    "fillet",
+    {
+     "kind": "edges",
+     "list": [
+      [
+       [
+        -6.0,
+        -6.0,
+        0.0
+       ],
+       [
+        6.0,
+        6.0,
+        0.0
+       ]
+      ]
+     ]
+    },
+    2
+   ],
+   [
+    "shell",
+    {
+     "kind": "faces",
+     "points": [
+      [
+       0.8660254037844387,
+       0.49999999999999994,
+       10.0
+      ]
+     ]
+    },
+    3
+   ]
+  ]
+ }
+]

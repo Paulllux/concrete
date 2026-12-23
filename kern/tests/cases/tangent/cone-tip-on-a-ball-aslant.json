@@ -1,0 +1,39 @@
+[
+ {
+  "name": "BB:tangent/cone-tip-on-a-ball-aslant",
+  "group": "brepbench tangent",
+  "ops": [
+   [
+    "base",
+    [
+     "cone",
+     [
+      0,
+      0,
+      0
+     ],
+     0,
+     5,
+     8,
+     [
+      1,
+      -0.3,
+      6
+     ]
+    ]
+   ],
+   [
+    "add",
+    [
+     "sphere",
+     [
+      0,
+      0,
+      -2
+     ],
+     2
+    ]
+   ]
+  ]
+ }
+]

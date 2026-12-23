@@ -19,13 +19,13 @@
 // surfaces). An edge that shrinks to nothing or turns round on the way changes the topology: that is a refusal.
 #include "offset/offset.h"
 #include "offset/openings.h"
+#include "blend/carriers.h"
 #include "core/types.h"
 #include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstddef>
 #include <cstdio>
-#include <functional>
 #include <optional>
 #include <string>
 #include <utility>
@@ -36,6 +36,9 @@ namespace wkern::noffset {
 namespace {
 using rolling_ball::Hull;
 using rolling_ball::Surface;
+using rolling_ball::distance;
+using rolling_ball::meet;
+using rolling_ball::plane_through;
 using nurbs::Curve;
 using free11::P;
 using free11::dot;
@@ -55,15 +58,6 @@ P turned(P v,P axis,double angle) { // Rodrigues
     const double c=dmath::cos(angle),s=dmath::sin(angle);
     return v*c+cross(axis,v)*s+axis*(dot(axis,v)*(1-c));
 }
-Surface plane_through(P o,P z) {
-    Surface d;
-    d.o=o; d.z=unit_of(z);
-    d.x=unit_of(cross(d.z,std::abs(d.z.z)<.75?P{0,0,1}:P{1,0,0}));
-    return d;
-}
-// Signed distance to an unbounded surface, and its normal there.
-double distance(const Surface& d,P q,P& n) { const P f=d.foot(q,n,q); return dot(q-f,n); }
-
 // A face that turns: a plane about axis over angle, or a cone (cylinder) with radius r at o whose angle goes from one to the other.
 struct Turning {
     Surface old;
@@ -128,27 +122,6 @@ Turning turning(const rolling_ball::Face& v,const FaceDraft& w,P pull,P where,bo
     t.r=v.d.r+(t.from!=0?height*dmath::tan(t.from):0);
     if (!(t.r>0)) refuse("the neutral plane passes the apex of the cone",where);
     return t;
-}
-
-// The point nearest to x (by Newton steps) that lies on all the surfaces. False when they do not determine a point there.
-bool meet(const std::vector<Surface>& d,P& x,double size) {
-    for (int it=0;it<60;++it) {
-        double a[3][3]={},b[3]={};
-        for (auto& s:d) {
-            P n;
-            const double h=distance(s,x,n),v[3]={n.x,n.y,n.z};
-            for (int i=0;i<3;++i) { b[i]-=h*v[i]; for (int j=0;j<3;++j) a[i][j]+=v[i]*v[j]; }
-        }
-        const P r0{a[0][0],a[0][1],a[0][2]},r1{a[1][0],a[1][1],a[1][2]},r2{a[2][0],a[2][1],a[2][2]};
-        const double det=dot(r0,cross(r1,r2));
-        if (!(det>1e-16)) return false;
-        const P step=(cross(r1,r2)*b[0]+cross(r2,r0)*b[1]+cross(r0,r1)*b[2])/det;
-        x=x+step;
-        if (!std::isfinite(norm(x))) return false;
-        if (norm(step)<=1e-15*size) break;
-    }
-    for (auto& s:d) { P n; if (!(std::abs(distance(s,x,n))<=1e-9*size)) return false; }
-    return true;
 }
 
 class Drafting {
@@ -276,77 +249,6 @@ private:
     }
     P point(int v,int j) const { auto& row=path_[std::size_t(v)]; return row.empty()?r_.points[std::size_t(v)]:row[std::size_t(j)]; }
 
-    // A family of planes that cuts the edge once each at every step, for a parameter that depends on the shape and not on the old
-    // curve (whose speed may vanish): planes across the chord, or through the axis of one of the faces.
-    struct Fan {
-        P o,axis,x,y;            // through the axis; the angle from x to y
-        bool turns=false;        // otherwise across the chord
-        std::vector<P> a,b;      // the ends of the edge per step
-        std::vector<double> from,to; // their angles per step
-        std::vector<double> key; // rising from 0 to 1, per point of the old edge
-        std::vector<P> on;
-        double angle(P q) const { return dmath::atan2(dot(q-o,y),dot(q-o,x)); }
-        Surface plane(double u,int step) const {
-            const std::size_t j=std::size_t(step);
-            if (!turns) return plane_through(a[j]*(1-u)+b[j]*u,b[j]-a[j]);
-            const double v=from[j]+(to[j]-from[j])*u;
-            return plane_through(o,x*-dmath::sin(v)+y*dmath::cos(v));
-        }
-        P start(double u) const {
-            const std::size_t i=std::size_t(std::clamp<std::ptrdiff_t>(std::upper_bound(key.begin(),key.end(),u)-key.begin(),1,
-                                                                       std::ptrdiff_t(key.size())-1));
-            const double w=std::clamp((u-key[i-1])/(key[i]-key[i-1]),0.,1.);
-            return on[i-1]*(1-w)+on[i]*w;
-        }
-    };
-    std::optional<Fan> fan_of(int e) const {
-        const auto& old=r_.edges[std::size_t(e)];
-        Fan base;
-        for (int j=0;j<=steps;++j) { base.a.push_back(point(old.a,j)); base.b.push_back(point(old.b,j)); }
-        for (int i=0;i<=256;++i)
-            if (const P q=old.k(i/256.);base.on.empty() || norm(q-base.on.back())>1e-6*size_) base.on.push_back(q);
-        const auto& m=base.on;
-        if (m.size()<2) return std::nullopt;
-        // The keys must rise along the old edge by at least a fifth of the length travelled.
-        auto accept=[&](Fan& fan,const std::function<double(P,P)>& travel) {
-            fan.key={0};
-            for (std::size_t i=1;i<m.size();++i) {
-                const double step=travel(m[i-1],m[i]),arm=fan.turns?norm(cross(m[i]-fan.o,fan.axis)):1;
-                if (!(step*arm>.2*norm(m[i]-m[i-1]))) return false;
-                fan.key.push_back(fan.key.back()+step);
-            }
-            const double whole=fan.key.back();
-            for (double& k:fan.key) k/=whole;
-            if (!fan.turns) return true;
-            double from=fan.angle(m.front()),to=from+whole; // each step near the one before
-            auto near_to=[](double v,double k) { return v+2*pi*std::round((k-v)/(2*pi)); };
-            for (int j=0;j<=steps;++j) {
-                fan.from.push_back(from=near_to(fan.angle(fan.a[std::size_t(j)]),from));
-                fan.to.push_back(to=near_to(fan.angle(fan.b[std::size_t(j)]),to));
-                if (!(to>from)) return false;
-            }
-            return true;
-        };
-        if (old.a!=old.b) {
-            Fan fan=base;
-            const P x=unit_of(m.back()-m.front());
-            if (accept(fan,[&](P p,P q) { return dot(q-p,x); })) return fan;
-        }
-        for (int f:at_[std::size_t(e)]) {
-            const Surface s=carrier(f,steps);
-            if (s.kind==Surface::plane || s.kind==Surface::spline) continue;
-            for (double sense:{1.,-1.}) {
-                Fan fan=base;
-                fan.turns=true; fan.o=s.o; fan.axis=s.z*sense; fan.x=plane_through(s.o,s.z).x; fan.y=cross(fan.axis,fan.x);
-                if (accept(fan,[&](P p,P q) {
-                        const double t=fan.angle(q)-fan.angle(p);
-                        return t>pi?t-2*pi:t<-pi?t+2*pi:t;
-                    })) return fan;
-            }
-        }
-        return std::nullopt;
-    }
-
     Curve edge(int e,double& deviation) const {
         const auto& old=r_.edges[std::size_t(e)];
         for (int j=1;j<=steps && old.a!=old.b;++j) {
@@ -355,7 +257,11 @@ private:
         }
         std::array<std::vector<Surface>,steps+1> d;
         for (int j=1;j<=steps;++j) d[std::size_t(j)]=surfaces(e,j);
-        const auto fan=fan_of(e);
+        std::vector<P> a,b;
+        for (int j=0;j<=steps;++j) { a.push_back(point(old.a,j)); b.push_back(point(old.b,j)); }
+        const auto faces=at_[std::size_t(e)];
+        const Surface left=carrier(faces[0],steps),right=carrier(faces[1],steps);
+        const auto fan=rolling_ball::fan_of(old.k,old.a==old.b,a,b,{left,right},size_);
         // The point of the new edge at u in [0, 1], followed from the old edge: in the planes of the fan, or else along with the end
         // points in the plane across the old edge at its parameter u.
         auto f=[&](double u) {
@@ -369,11 +275,9 @@ private:
             }
             return x;
         };
-        const auto faces=at_[std::size_t(e)];
-        const Surface left=carrier(faces[0],steps),right=carrier(faces[1],steps);
         auto off=[&](P q) { P n; return std::max(std::abs(distance(left,q,n)),std::abs(distance(right,q,n))); };
         double error=0;
-        const Curve k=curve(f,fan?nullptr:&old.k,point(old.a,steps),point(old.b,steps),off,error);
+        const Curve k=rolling_ball::curve_through(f,fan?nullptr:&old.k,point(old.a,steps),point(old.b,steps),off,size_,error);
         for (int i=0;i<=16;++i) {
             const P q=k(i/16.);
             if (!(off(q)<=1e-8*size_)) refuse("two faces that were tangent no longer are",q);
@@ -383,26 +287,6 @@ private:
         deviation=std::max(deviation,error);
         return k;
     }
-    // f over [0, 1]: exact as one line, arc or conic, or as two conics (half an ellipse and more), otherwise fitted.
-    // old: the curve whose parameter f follows, f is smooth between its knots only.
-    Curve curve(const std::function<P(double)>& f,const Curve* old,P a,P b,const std::function<double(P)>& off,double& error) const {
-        const double tol=1e-10*size_,ok=1e-9*size_;
-        Curve k;
-        if (rolling_ball::planar_slice(f,a,b,off,tol,ok,k,error)) return k;
-        const P m=f(.5);
-        std::array<Curve,2> half;
-        double e0=0,e1=0;
-        if (rolling_ball::planar_slice([&](double u) { return f(u/2); },a,m,off,tol,ok,half[0],e0) &&
-            rolling_ball::planar_slice([&](double u) { return f(.5+u/2); },m,b,off,tol,ok,half[1],e1) &&
-            half[0].g==2 && half[1].g==2 && half[0].p.size()==3 && half[1].p.size()==3) {
-            error=std::max(e0,e1);
-            return nurbs::chain({half[0],half[1]});
-        }
-        std::vector<double> breaks;
-        if (old) for (double t:old->k) if (breaks.empty() || t>breaks.back()) breaks.push_back(t);
-        return rolling_ball::fit_curve(f,1e-11*size_,a,b,error,breaks);
-    }
-
     const Hull& r_;
     P pull_;
     double size_;

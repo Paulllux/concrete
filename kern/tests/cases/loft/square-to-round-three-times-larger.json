@@ -1,0 +1,20 @@
+[
+ {
+  "name": "BB:loft/square-to-round-three-times-larger",
+  "ops": [
+   [
+    "spline11",
+    "loft",
+    {
+     "hull_square": [
+      120
+     ],
+     "circle": [
+      45,
+      90
+     ]
+    }
+   ]
+  ]
+ }
+]

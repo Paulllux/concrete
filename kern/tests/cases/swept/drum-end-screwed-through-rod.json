@@ -1,0 +1,62 @@
+[
+ {
+  "name": "BB:swept/drum-end-screwed-through-rod",
+  "group": "brepbench swept",
+  "ops": [
+   [
+    "swept",
+    {
+     "tool": [
+      "cylinder",
+      [
+       4,
+       0,
+       0
+      ],
+      [
+       12,
+       0,
+       0
+      ],
+      1.2
+     ],
+     "motion": [
+      "screw",
+      {
+       "axis": [
+        [
+         0,
+         0,
+         0
+        ],
+        [
+         0,
+         0,
+         1
+        ]
+       ],
+       "from": -90,
+       "to": 1350,
+       "pitch": 6
+      }
+     ],
+     "workpiece": [
+      "cylinder",
+      [
+       0,
+       0,
+       0
+      ],
+      [
+       0,
+       0,
+       20
+      ],
+      5
+     ],
+     "operation": "difference"
+    }
+   ]
+  ]
+ }
+]

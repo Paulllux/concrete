@@ -115,6 +115,8 @@ template<int N> struct Gauss {
             // contributions cancel.
             s.dv+=t.dv+2e-14*instr::abs(t.v);
             s.da+=t.da+2e-14*instr::abs(t.a);
+            s.m=s.m+t.m;
+            s.dm+=t.dm+2e-14*M::sum(t.m);
         }
         require(std::isfinite(s.a) && std::isfinite(s.v),"invalid integrand");
         return s*h;
@@ -128,9 +130,11 @@ M split(double a,double b,const std::function<M(double)>& f,int depth,double abs
     const M l=low.sum(a,b,f);
     M h=high.sum(a,b,f);
     auto good=[&](double x,double y) { return instr::abs(x-y)<=abs_target+2e-13*instr::abs(y); };
-    if (good(l.a,h.a) && good(l.v,h.v)) {
+    const bool moments=!(moment_scale>0) || (good(l.m.x,h.m.x) && good(l.m.y,h.m.y) && good(l.m.z,h.m.z));
+    if (good(l.a,h.a) && good(l.v,h.v) && moments) {
         h.dv+=2*instr::abs(h.v-l.v);
         h.da+=2*instr::abs(h.a-l.a);
+        h.dm+=2*M::sum(h.m-l.m);
         return h;
     }
     require(depth<18,"Gauss-Legendre error target not reached");
@@ -156,8 +160,10 @@ void Patch::check() const {
     require(w.size()==p.size(),"no weights");
     for (std::size_t i=0;i<p.size();++i) {
         require(p[i].size()==p.front().size() && w[i].size()==p[i].size(),"irregular control net");
-        for (std::size_t j=0;j<p[i].size();++j)
-            require(w[i][j]>=1e-4 && w[i][j]<=1e4 && norm(p[i][j])<=1e4,"invalid control point or weight");
+        for (std::size_t j=0;j<p[i].size();++j) {
+            require(w[i][j]>=1e-4 && w[i][j]<=1e4,"weight of a patch outside 1e-4 to 1e4");
+            require(norm(p[i][j])<=1e4,"a patch reaches further than 10000 from the origin");
+        }
     }
 }
 

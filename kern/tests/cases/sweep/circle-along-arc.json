@@ -1,0 +1,41 @@
+[
+ {
+  "name": "BB:sweep/circle-along-arc",
+  "group": "brepbench sweep",
+  "ops": [
+   [
+    "base",
+    [
+     "sweep",
+     {
+      "profile": [
+       [
+        "circle",
+        [
+         10,
+         0,
+         0
+        ],
+        2
+       ]
+      ],
+      "path": [
+       "arc",
+       [
+        0,
+        0,
+        0
+       ],
+       [
+        0,
+        0,
+        1
+       ],
+       90
+      ]
+     }
+    ]
+   ]
+  ]
+ }
+]

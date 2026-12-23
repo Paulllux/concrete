@@ -1,0 +1,75 @@
+[
+ {
+  "name": "BB:edit/frustum-ring-groove-deleted",
+  "group": "brepbench edit",
+  "ops": [
+   [
+    "base",
+    [
+     "cone",
+     [
+      0,
+      0,
+      0
+     ],
+     6,
+     3,
+     20,
+     "z"
+    ]
+   ],
+   [
+    "subtract",
+    [
+     "revolved",
+     [
+      [
+       4,
+       8
+      ],
+      [
+       7,
+       8
+      ],
+      [
+       7,
+       12
+      ],
+      [
+       4,
+       12
+      ]
+     ],
+     [
+      0,
+      0,
+      0
+     ]
+    ]
+   ],
+   [
+    "delete_faces",
+    {
+     "kind": "faces",
+     "points": [
+      [
+       4,
+       0,
+       10
+      ],
+      [
+       4.4,
+       0,
+       8
+      ],
+      [
+       4.1,
+       0,
+       12
+      ]
+     ]
+    }
+   ]
+  ]
+ }
+]

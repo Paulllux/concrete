@@ -10,6 +10,7 @@
 //   ["extrusion", {"o": point, "u": direction, "v": direction, "sketch": [node, ...], "depth": d,
 //                 "draft": degrees}]
 //   ["extrusion", {"o", "u", "v", "ellipse": [cx, cy, a, b], "depth", "draft"}]
+//   ["extrusion", {"o", "u", "v", "sketch" | "ellipse", "by": vector}]     carried along the vector, to either side
 //
 // The sketch lies in the plane through o with axes u and v (perpendicular, unit); the extrusion goes over d along -(u
 // x v). Nodes as for the chamber: [x, y] line to the next, [x, y, r] arc to the next (r > 0 counter-clockwise), [x, y,
@@ -39,20 +40,30 @@ const parameters::W& field(const parameters::W& w,const char* name) {
 
 nurbs::Solid extrusion(const parameters::W& w,bool labels) {
     require(w.kind=='{',"extrude: fields expected");
-    const P o=point(field(w,"o"));
+    P o=point(field(w,"o"));
     P u=point(field(w,"u")),v=point(field(w,"v"));
     require(norm(u)>0 && norm(v)>0,"extrude: direction of length zero");
     u=u/norm(u); v=v/norm(v);
     require(instr::abs(dot(u,v))<1e-12,"extrude: u and v not perpendicular");
-    const P e=cross(u,v)*-1.;
-    const double d=number(field(w,"depth"));
+    P e=cross(u,v)*-1.;
+    const auto* by=w.field("by");
+    if (by) {
+        // Per unit of depth the whole vector. Seen from its other end the solid is carried the other way.
+        require(!w.field("depth") && !w.field("draft"),"extrude: a vector instead of depth and draft");
+        const P q=point(*by);
+        const double rise=dot(q,e);
+        require(instr::abs(rise)>1e-9*norm(q),"extrude: vector in the plane of the sketch");
+        if (rise<0) o=o+q;
+        e=rise<0?q*-1.:q;
+    }
+    const double d=by?1:number(field(w,"depth"));
     require(d>0,"extrude: depth must be positive");
     const double degrees=w.field("draft")?number(field(w,"draft")):0;
     require(instr::abs(degrees)<60,"extrude: draft out of range");
     const double t=dmath::tan(degrees*3.141592653589793/180);
     auto place=[&](double x,double y,double s) { return o+u*x+v*y+e*s; };
     std::vector<Patch> laps;
-    double size=d;
+    double size=by?norm(e):d;
 
     if (const auto* el=w.field("ellipse")) {
         require(el->kind=='[' && el->a.size()==4,"extrude: ellipse as [cx, cy, a, b]");
@@ -238,7 +249,7 @@ nurbs::Solid extrusion(const parameters::W& w,bool labels) {
         auto k0=fixed(t==0?sketch_arc(c0,axis,J0[i],J0[j]):arc(c0,axis,to(c0,J0[i],e.r),to(c0,J0[j],e.r)),J0[i],J0[j]);
         auto k1=fixed(t==0?sketch_arc(c1,axis,J1[i],J1[j]):arc(c1,axis,to(c1,J1[i],r1),to(c1,J1[j],r1)),J1[i],J1[j]);
         laps.push_back(nurbs::ruled(k0,k1));
-        if (t==0) label.push_back({1,c0,axis,e.r});
+        if (t==0 && !by) label.push_back({1,c0,axis,e.r});
         else label.emplace_back();
     }
     auto g=patches::sew_patches(laps);

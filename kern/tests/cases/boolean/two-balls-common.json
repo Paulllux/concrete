@@ -1,0 +1,39 @@
+[
+ {
+  "name": "BB:boolean/two-balls-common",
+  "group": "brepbench boolean",
+  "parameters": {
+   "radius": 5.511,
+   "other": 3.317,
+   "x": 4.231,
+   "y": 3.467,
+   "z": 2.653
+  },
+  "ops": [
+   [
+    "base",
+    [
+     "sphere",
+     [
+      0,
+      0,
+      0
+     ],
+     "=radius"
+    ]
+   ],
+   [
+    "intersect",
+    [
+     "sphere",
+     [
+      "=x",
+      "=y",
+      "=z"
+     ],
+     "=other"
+    ]
+   ]
+  ]
+ }
+]

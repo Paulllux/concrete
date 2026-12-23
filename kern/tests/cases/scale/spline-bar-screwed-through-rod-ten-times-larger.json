@@ -1,0 +1,95 @@
+[
+ {
+  "name": "BB:scale/spline-bar-screwed-through-rod-ten-times-larger",
+  "group": "brepbench scale",
+  "ops": [
+   [
+    "swept",
+    {
+     "tool": [
+      "spline_bar",
+      [
+       0,
+       0,
+       0
+      ],
+      [
+       0,
+       1,
+       0
+      ],
+      [
+       -80,
+       80
+      ],
+      [
+       [
+        35,
+        0
+       ],
+       [
+        45,
+        -15
+       ],
+       [
+        80,
+        -15
+       ],
+       [
+        120,
+        -10
+       ],
+       [
+        120,
+        10
+       ],
+       [
+        80,
+        15
+       ],
+       [
+        45,
+        15
+       ]
+      ]
+     ],
+     "motion": [
+      "screw",
+      {
+       "axis": [
+        [
+         0,
+         0,
+         0
+        ],
+        [
+         0,
+         0,
+         1
+        ]
+       ],
+       "from": -90,
+       "to": 1350,
+       "pitch": 60
+      }
+     ],
+     "workpiece": [
+      "cylinder",
+      [
+       0,
+       0,
+       0
+      ],
+      [
+       0,
+       0,
+       200
+      ],
+      50
+     ],
+     "operation": "difference"
+    }
+   ]
+  ]
+ }
+]

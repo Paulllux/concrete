@@ -1,0 +1,71 @@
+[
+ {
+  "name": "BB:edit/half-torus-outer-rim-round-deleted",
+  "group": "brepbench edit",
+  "ops": [
+   [
+    "base",
+    [
+     "torus",
+     [
+      0,
+      0,
+      0
+     ],
+     6,
+     2,
+     0,
+     360
+    ]
+   ],
+   [
+    "intersect",
+    [
+     "cyl",
+     [
+      0,
+      0,
+      0
+     ],
+     9,
+     3,
+     "z"
+    ]
+   ],
+   [
+    "fillet",
+    {
+     "kind": "edges",
+     "list": [
+      [
+       [
+        -8,
+        -8,
+        0
+       ],
+       [
+        8,
+        8,
+        0
+       ]
+      ]
+     ]
+    },
+    0.5
+   ],
+   [
+    "delete_faces",
+    {
+     "kind": "faces",
+     "points": [
+      [
+       7.794515558701765,
+       0,
+       0.1753919415842729
+      ]
+     ]
+    }
+   ]
+  ]
+ }
+]

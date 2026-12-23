@@ -1,0 +1,65 @@
+[
+ {
+  "name": "BB:shell/rounded-hemisphere-hollowed-past-its-round",
+  "group": "brepbench shell",
+  "ops": [
+   [
+    "base",
+    [
+     "sphere",
+     [
+      0,
+      0,
+      0
+     ],
+     5
+    ]
+   ],
+   [
+    "intersect",
+    [
+     "box",
+     [
+      -6,
+      -6,
+      0
+     ],
+     [
+      12,
+      12,
+      6
+     ]
+    ]
+   ],
+   [
+    "fillet",
+    {
+     "kind": "edges",
+     "list": [
+      [
+       [
+        -5.0,
+        -5.0,
+        0.0
+       ],
+       [
+        5.0,
+        5.0,
+        0.0
+       ]
+      ]
+     ]
+    },
+    1
+   ],
+   [
+    "shell",
+    {
+     "kind": "faces",
+     "points": []
+    },
+    2
+   ]
+  ]
+ }
+]

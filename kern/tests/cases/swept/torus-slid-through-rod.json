@@ -1,0 +1,51 @@
+[
+ {
+  "name": "BB:swept/torus-slid-through-rod",
+  "group": "brepbench swept",
+  "ops": [
+   [
+    "swept",
+    {
+     "tool": [
+      "torus",
+      [
+       11.5,
+       0,
+       -9
+      ],
+      [
+       0,
+       1,
+       0
+      ],
+      6,
+      2
+     ],
+     "motion": [
+      "translate",
+      [
+       0,
+       0,
+       38
+      ]
+     ],
+     "workpiece": [
+      "cylinder",
+      [
+       0,
+       0,
+       0
+      ],
+      [
+       0,
+       0,
+       20
+      ],
+      5
+     ],
+     "operation": "difference"
+    }
+   ]
+  ]
+ }
+]

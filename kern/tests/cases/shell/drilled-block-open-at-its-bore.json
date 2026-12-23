@@ -1,0 +1,52 @@
+[
+ {
+  "name": "BB:shell/drilled-block-open-at-its-bore",
+  "group": "brepbench shell",
+  "ops": [
+   [
+    "base",
+    [
+     "box",
+     [
+      0,
+      0,
+      0
+     ],
+     [
+      20,
+      20,
+      10
+     ]
+    ]
+   ],
+   [
+    "subtract",
+    [
+     "cyl",
+     [
+      10,
+      10,
+      -1
+     ],
+     3,
+     12,
+     "z"
+    ]
+   ],
+   [
+    "shell",
+    {
+     "kind": "faces",
+     "points": [
+      [
+       12.598076211353316,
+       11.5,
+       5.0
+      ]
+     ]
+    },
+    1
+   ]
+  ]
+ }
+]

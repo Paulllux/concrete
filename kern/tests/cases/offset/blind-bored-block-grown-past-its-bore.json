@@ -1,0 +1,42 @@
+[
+ {
+  "name": "BB:offset/blind-bored-block-grown-past-its-bore",
+  "group": "brepbench offset",
+  "ops": [
+   [
+    "base",
+    [
+     "box",
+     [
+      -10,
+      -10,
+      0
+     ],
+     [
+      20,
+      20,
+      10
+     ]
+    ]
+   ],
+   [
+    "subtract",
+    [
+     "cyl",
+     [
+      0,
+      0,
+      2
+     ],
+     3,
+     9,
+     "z"
+    ]
+   ],
+   [
+    "offset",
+    4
+   ]
+  ]
+ }
+]

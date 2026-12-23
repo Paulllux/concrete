@@ -1,0 +1,50 @@
+[
+ {
+  "name": "BB:swept/square-on-a-planet-carrier",
+  "parameters": {},
+  "requirements": [],
+  "ops": [
+   [
+    "swept",
+    {
+     "tool": [
+      "cuboid",
+      [
+       4,
+       -1,
+       0
+      ],
+      [
+       6,
+       1,
+       2
+      ]
+     ],
+     "motion": [
+      "planar_path",
+      [
+       0,
+       360,
+       [
+        "rotate",
+        [
+         5,
+         0
+        ],
+        -3
+       ],
+       [
+        "rotate",
+        [
+         0,
+         0
+        ],
+        1
+       ]
+      ]
+     ]
+    }
+   ]
+  ]
+ }
+]

@@ -138,6 +138,17 @@ Saved& saved() {static thread_local Saved b;return b;}
 }
 void uv_size_forget() {saved()=Saved{};}
 
+V3 area_vector(const Face& v,double u,double t,V3& point) {
+    V3 p,q;
+    if(v.jet) v.jet(u,t,point,p,q);
+    else {
+        p=derivative([&](double s){return v.f(s,t);},u);
+        q=derivative([&](double r){return v.f(u,r);},t);
+        point=v.f(u,t);
+    }
+    return cross(p,q);
+}
+
 Coord uv_size(const Face& v,int n,V3 origin,int panels) {
     const int K=4,N=std::max(8,n/4);
     auto& bw=saved();
@@ -150,10 +161,9 @@ Coord uv_size(const Face& v,int n,V3 origin,int panels) {
     const auto& x=w.volume.node;
     for(int j=0;j<M;++j) for(int i=0;i<M;++i) {
         double u=x[i],t=x[j];
-        auto p=derivative([&](double s){return v.f(s,t);},u);
-        auto q=derivative([&](double r){return v.f(u,r);},t);
-        V3 nrm=cross(p,q);
-        w.volume.g[j][i]=dot(v.f(u,t)-origin,nrm)/3;
+        V3 x3;
+        const V3 nrm=area_vector(v,u,t,x3);
+        w.volume.g[j][i]=dot(x3-origin,nrm)/3;
         if(v.normal) {
             // smooth across a fold outside the region
             V3 e=v.normal(u,t);

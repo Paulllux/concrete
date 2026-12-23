@@ -1,0 +1,43 @@
+[
+ {
+  "name": "BB:shell/ball-tipped-cone-hollowed-past-its-tip",
+  "group": "brepbench shell",
+  "ops": [
+   [
+    "base",
+    [
+     "cone",
+     [
+      0,
+      0,
+      0
+     ],
+     6,
+     0.8944271909999159,
+     10.211145618000169,
+     "z"
+    ]
+   ],
+   [
+    "add",
+    [
+     "sphere",
+     [
+      0,
+      0,
+      9.76393202250021
+     ],
+     1
+    ]
+   ],
+   [
+    "shell",
+    {
+     "kind": "faces",
+     "points": []
+    },
+    1.5
+   ]
+  ]
+ }
+]

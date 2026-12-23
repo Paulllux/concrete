@@ -1,0 +1,55 @@
+[
+ {
+  "name": "BB:thicken/half-pipe-outward",
+  "group": "brepbench thicken",
+  "ops": [
+   [
+    "base",
+    [
+     "cyl",
+     [
+      0,
+      0,
+      0
+     ],
+     5,
+     10,
+     "z"
+    ]
+   ],
+   [
+    "intersect",
+    [
+     "box",
+     [
+      -6,
+      0,
+      -1
+     ],
+     [
+      12,
+      6,
+      12
+     ]
+    ]
+   ],
+   [
+    "thicken",
+    {
+     "kind": "faces",
+     "points": [
+      [
+       0.0,
+       5.0,
+       5.0
+      ]
+     ]
+    },
+    1,
+    {
+     "side": "outside"
+    }
+   ]
+  ]
+ }
+]

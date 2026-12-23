@@ -1,0 +1,51 @@
+[
+ {
+  "name": "BB:edit/block-bevel-deleted",
+  "group": "brepbench edit",
+  "ops": [
+   [
+    "base",
+    [
+     "prism_y",
+     [
+      [
+       0,
+       0
+      ],
+      [
+       20,
+       0
+      ],
+      [
+       20,
+       7
+      ],
+      [
+       17,
+       10
+      ],
+      [
+       0,
+       10
+      ]
+     ],
+     0,
+     10
+    ]
+   ],
+   [
+    "delete_faces",
+    {
+     "kind": "faces",
+     "points": [
+      [
+       18.5,
+       5,
+       8.5
+      ]
+     ]
+    }
+   ]
+  ]
+ }
+]

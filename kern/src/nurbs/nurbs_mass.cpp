@@ -1,9 +1,11 @@
-#include "nurbs/nurbs.h"
+#include "nurbs/nurbs_mass.h"
 #include "core/shuffle.h"
 #include "core/libm.h"
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
+#include <utility>
+#include <vector>
 
 namespace wkern::free11 {
 M high_integral(const std::function<M(double)>& f);
@@ -11,6 +13,7 @@ M high_integral(const std::function<M(double)>& f);
 namespace wkern::nurbs {
 Jet outer_patch(const Patch&,double u,double v);
 namespace {
+bool tracing() { static const bool on=environment_set("WKERN_FAN_TRACE"); return on; }
 P unit(P p) {
     require(norm(p)>0,"zero direction of surface");
     return p/norm(p);
@@ -110,18 +113,24 @@ P Chart::uv(P p) const {
             if (norm(d)<1e-14) break;
         }
         if (norm(surface_area(r.x,r.y).p-p)<1e-7) return r;
-        // A patch with many cells (a curled contour): the 7 x 7 grid can start next to the right valley. Then
-        // start from the nearest point of a grid with four samples per cell.
+        // The 7 x 7 grid can start beside the right valley: a patch with many cells (a curled contour), or one whose two ends
+        // lie close together (6 radians round a tube). Then start in every valley of a grid with four samples per cell, the
+        // nearest first.
         auto cells=[](const Row& k){ int n=0; for (std::size_t i=1;i<k.size();++i) n+=k[i]>k[i-1]; return n; };
         const int t_now=4*cells(v.patch.ku),nv=4*cells(v.patch.kv);
-        if (t_now>6 || nv>6) {
-            double best_val=1e100;
-            P s;
-            for (int i=0;i<=t_now;++i) for (int j=0;j<=nv;++j) {
-                P t{double(i)/t_now,double(j)/nv,0};
-                double error=norm(v.patch(t.x,t.y).p-p);
-                if (error<best_val) { best_val=error; s=t; }
-            }
+        Row error;
+        for (int i=0;i<=t_now;++i) for (int j=0;j<=nv;++j) error.push_back(norm(v.patch(double(i)/t_now,double(j)/nv).p-p));
+        std::vector<std::pair<double,P>> valleys;
+        for (int i=0;i<=t_now;++i) for (int j=0;j<=nv;++j) {
+            const double e=error[std::size_t(i*(nv+1)+j)];
+            bool lowest=true;
+            for (int a=std::max(0,i-1);a<=std::min(t_now,i+1);++a) for (int b=std::max(0,j-1);b<=std::min(nv,j+1);++b)
+                lowest=lowest && e<=error[std::size_t(a*(nv+1)+b)];
+            if (lowest) valleys.push_back({e,P{double(i)/t_now,double(j)/nv,0}});
+        }
+        std::stable_sort(valleys.begin(),valleys.end(),[](auto& a,auto& b) { return a.first<b.first; });
+        for (auto& valley:valleys) {
+            P s=valley.second;
             for (int i=0;i<24;++i) {
                 auto j=surface_area(s.x,s.y);
                 P d=local(j,p-j.p);
@@ -140,20 +149,10 @@ P Chart::uv(P p) const {
 
 namespace {
 // Integrate on the oriented boundary of the solid. V = 1/3 ∫ p.n dA. The second component is positive by the
-// outward orientation. First moments (Solid::moment): -1 = volume; 0, 1, 2 = the integral of x, y or z over the
-// solid, as boundary integral of x_k^2 / 2 n_k (divergence of (x_k^2 / 2) e_k = x_k). Only moment() sets it.
-thread_local int moment_axis=-1;
-M flux(Jet j,bool around) {
-    auto n=cross(j.du,j.dv);
-    if (moment_axis>=0) {
-        // The second component is only the measure for the stop bound of the quadrature: x_k^2 / 2 |n| (+ |n|),
-        // so that rounding noise on a face where n_k is zero (a cylinder about the x_k axis) does not count as
-        // poor convergence.
-        const double x=moment_axis==0?j.p.x:moment_axis==1?j.p.y:j.p.z,nk=moment_axis==0?n.x:moment_axis==1?n.y:n.z;
-        const double a=(x*x/2+1)*norm(n);
-        return {x*x*nk/2,around?-a:a};
-    }
-    return {dot(j.p,n)/3,around?-norm(n):norm(n)};
+// outward orientation. First moments: the boundary integral of x_k^2 / 2 n_k (divergence of (x_k^2 / 2) e_k = x_k).
+M flux(const Jet& j,bool around) {
+    const P n=cross(j.du,j.dv);
+    return {dot(j.p,n)/3,around?-norm(n):norm(n),0,0,P{j.p.x*j.p.x*n.x,j.p.y*j.p.y*n.y,j.p.z*j.p.z*n.z}*.5};
 }
 template<class F> M cells(const Row& k,const F& f) {
     M m;
@@ -168,7 +167,7 @@ M complete(const Field& v) {
     double scale=0;
     for (auto& row:l.p) for (P p:row) scale=std::max(scale,norm(p));
     require(scale>0,"patch without dimensions");
-    const double a=scale*scale,b=a*scale;
+    const double a=scale*scale,b=a*scale,c=b*scale;
     auto sum=[](const Row& k,int g,const std::function<M(double)>& f) {
         if (g>=10 && k.size()==std::size_t(2*g+2)) return high_integral(f);
         return cells(k,f);
@@ -176,10 +175,10 @@ M complete(const Field& v) {
     M m=sum(l.ku,l.gu,[&](double u){
         return sum(l.kv,l.gv,[&](double t){
             M f=flux(l(u,t),v.around);
-            return M{f.v/b,f.a/a};
+            return M{f.v/b,f.a/a,0,0,f.m*(1/c)};
         });
     })*(v.around?-1:1);
-    return {m.v*b,m.a*a,m.dv*b,m.da*a};
+    return {m.v*b,m.a*a,m.dv*b,m.da*a,m.m*c,m.dm*c};
 }
 // Because of the projection of the edge, halving further makes no sense at rounding noise. Compare two
 // independent Gauss rules per subinterval. Work of the plain fan on a patch with inner knots: there it can
@@ -192,7 +191,7 @@ thread_local long long edge_work=0,edge_bound=-1;
 // fixed order, from left to right (C++ does not fix the order of the operands of +). The shuffle test
 // (core/shuffle.h) computes the points in another order and adds them in the fixed order: the result must stay
 // equal.
-M boundary_integral(double a,double b,const std::function<M(double)>& f,int depth,double noise,const M* known) {
+M halving(double a,double b,const std::function<M(double)>& f,int depth,double noise,const M* known) {
     if (edge_bound>=0 && ++edge_work>edge_bound) throw Unsupported("trim quadrature: too much work for the plain fan");
     constexpr double x[]={.1834346424956498,.525532409916329,.7966664774136267,.9602898564975363};
     constexpr double w[]={.362683783378362,.3137066458778873,.2223810344533745,.1012285362903763};
@@ -221,9 +220,10 @@ M boundary_integral(double a,double b,const std::function<M(double)>& f,int dept
         right=sum(t,b);
     }
     M fine=left+right;
-    double dv=std::abs(coarse.v-fine.v),da=std::abs(coarse.a-fine.a);
-    if (dv+da<=1e-10*(b-a+std::abs(fine.v)+std::abs(fine.a))+noise*(b-a)) {
-        fine.dv+=dv; fine.da+=da;
+    const double dv=std::abs(coarse.v-fine.v),da=std::abs(coarse.a-fine.a),dm=M::sum(coarse.m-fine.m);
+    const bool moments=!(moment_scale>0) || dm<=1e-10*(b-a+M::sum(fine.m)+moment_scale*std::abs(fine.a))+noise*(b-a);
+    if (dv+da<=1e-10*(b-a+std::abs(fine.v)+std::abs(fine.a))+noise*(b-a) && moments) {
+        fine.dv+=dv; fine.da+=da; fine.dm+=dm;
         return fine;
     }
     if (depth>=14 && environment_set("WKERN_QUADRATURE_TRACE"))
@@ -231,17 +231,19 @@ M boundary_integral(double a,double b,const std::function<M(double)>& f,int dept
     require(depth<14,"trim quadrature does not converge sufficiently");
     M l,r;
     if (shake::coin()) {
-        r=boundary_integral(t,b,f,depth+1,noise,&right);
-        l=boundary_integral(a,t,f,depth+1,noise,&left);
+        r=halving(t,b,f,depth+1,noise,&right);
+        l=halving(a,t,f,depth+1,noise,&left);
     } else {
-        l=boundary_integral(a,t,f,depth+1,noise,&left);
-        r=boundary_integral(t,b,f,depth+1,noise,&right);
+        l=halving(a,t,f,depth+1,noise,&left);
+        r=halving(t,b,f,depth+1,noise,&right);
     }
     return l+r;
 }
-M boundary_integral(double a,double b,const std::function<M(double)>& f,int depth=0,double noise=0) {
-    return boundary_integral(a,b,f,depth,noise,nullptr);
 }
+M boundary_integral(double a,double b,const std::function<M(double)>& f,int depth,double noise) {
+    return halving(a,b,f,depth,noise,nullptr);
+}
+namespace {
 // Inner knots of a knot vector (each once).
 Row inner_knots(const Row& k) {
     Row out;
@@ -295,6 +297,20 @@ struct EdgeChart {
             }
             if (ok) { table[std::size_t(i)]=r; good[std::size_t(i)]=1; prior=i; }
         }
+        if (n>0) { leave_pole(k,0,1); leave_pole(k,n,n-1); }
+    }
+    // In a pole the parameter along the collapsed side is undetermined, and any value of it passes: there the table gets the one at
+    // which the edge arrives, that of a point just before it. With another one the searches near the pole start on another line of
+    // the patch, and where p has no component along that side they stay there: the integrand then has a jump that is not in the edge.
+    void leave_pole(const Curve& k,int i,int next) {
+        const auto at=std::size_t(i),beside=std::size_t(next);
+        if (!good[at] || !good[beside]) return;
+        const Jet j=chart.surface_area(table[at].x,table[at].y);
+        const double du=norm(j.du),dv=norm(j.dv);
+        if (std::min(du,dv)>1e-12*std::max(du,dv)) return; // control points in one place, up to rounding
+        const P p=k(i?t1-1e-5*(t1-t0):t0+1e-5*(t1-t0)),q=newton(table[beside],p);
+        if (!op(q,p)) return;
+        if (du<dv) table[at].x=q.x; else table[at].y=q.y;
     }
     // Start on the line between the two surrounding table points (or at the nearest good one).
     P uv(double t,P p) const {
@@ -519,6 +535,53 @@ M bounded_strips(const Solid& g,const Field& v) {
     }
     return s;
 }
+}
+double extent(const Patch& l) {
+    double size=1;
+    for (auto& row:l.p) for (P q:row) size=std::max(size,norm(q));
+    return size;
+}
+std::vector<Side> degenerate_sides(const Patch& l,double size) {
+    const std::size_t nu=l.p.size(),nv=l.p.front().size();
+    std::vector<Side> out;
+    auto check=[&](int axis,std::size_t fixed,double w) {
+        auto at=[&](std::size_t i) { return axis==0?l.p[fixed][i]:l.p[i][fixed]; };
+        for (std::size_t i=1;i<(axis==0?nv:nu);++i) if (norm(at(i)-at(0))>1e-12*size) return;
+        out.push_back({axis,w,at(0)});
+    };
+    check(0,0,0); check(0,nu-1,1); check(1,0,0); check(1,nv-1,1);
+    return out;
+}
+namespace {
+// On the patch every edge starts where the one before it ends, except in a degenerate side. A jump elsewhere is a piece of the boundary
+// that no edge covers (the apex of a cone whose control points lie apart: the solid is open there), and the fan would leave out the
+// region behind it.
+void require_closed(const Solid& g,const Field& v) {
+    const double size=extent(v.patch);
+    const auto poles=degenerate_sides(v.patch,size);
+    auto curve=[&](int i)->const Curve& {return g.edges[std::abs(i)-1].curve;};
+    Chart chart(v,curve(v.loops.front().front())(.5));
+    for (auto& loop:v.loops) for (std::size_t i=0;i<loop.size();++i) {
+        const int a=loop[i],b=loop[(i+1)%loop.size()];
+        const Curve &ka=curve(a),&kb=curve(b);
+        const P p=a>0?ka.p.back():ka.p.front();
+        if (std::any_of(poles.begin(),poles.end(),[&](const Side& z){return norm(p-z.point)<=1e-9*size;})) continue;
+        auto beside=[&](const Curve& k,bool end) { const double t0=k.k.front(),t1=k.k.back(); return chart.uv(k(end?t1-1e-5*(t1-t0):t0+1e-5*(t1-t0))); };
+        const P q=beside(ka,a>0),r=beside(kb,b<0)-q;
+        if (norm(r)<=1e-2) continue;
+        // The area of the sector of the fan that is left out. Across a strip narrower than the resolution the parameter means nothing.
+        const P o{.5,.5,0};
+        double most=0;
+        for (double s:{0.,.5,1.}) for (double t:{.25,.5,.75}) {
+            const P x=o+(q+r*s-o)*t;
+            const Jet j=chart.surface_area(x.x,x.y);
+            most=std::max(most,norm(cross(j.du,j.dv)));
+        }
+        const double area=std::abs(cross(q-o,r).z)/2*most;
+        if (tracing()) std::fprintf(stderr,"fan: jump %g, area %g between edges %d and %d\n",norm(r),area,a,b);
+        require(area<=Solid::resolution*size,"boundary of a face does not close on its surface: a side of the patch without an edge");
+    }
+}
 // A loop through a degenerate side of the patch (the pole of a sphere or the apex of a cone, where a whole side
 // of the patch is one point): there the chart jumps from the parameter at which one edge arrives to the one at
 // which the next leaves. In the chart the boundary of the region then runs along that side; that piece counts
@@ -526,20 +589,8 @@ M bounded_strips(const Solid& g,const Field& v) {
 // (the split fan): every ray split where it crosses an inner knot of the patch, as there.
 M along_degenerate_sides(const Solid& g,const Field& v,const Chart& chart,P o,const Row* ku=nullptr,const Row* kv=nullptr) {
     const auto& l=v.patch;
-    const std::size_t t_now=l.p.size(),nv=l.p.front().size();
-    double size=1;
-    for (auto& row:l.p) for (P q:row) size=std::max(size,norm(q));
-    const double tol=1e-12*size;
-    // side: fixed parameter (0: u, 1: v) and its value; degenerate if all poles coincide
-    struct Side { int axis; double w; P point; };
-    std::vector<Side> degenerate;
-    auto check=[&](int axis,std::size_t fixed,double w) {
-        const P a=axis==0?l.p[fixed][0]:l.p[0][fixed];
-        const std::size_t n=axis==0?nv:t_now;
-        for (std::size_t i=1;i<n;++i) if (norm((axis==0?l.p[fixed][i]:l.p[i][fixed])-a)>tol) return;
-        degenerate.push_back({axis,w,a});
-    };
-    check(0,0,0); check(0,t_now-1,1); check(1,0,0); check(1,nv-1,1);
+    const double size=extent(l);
+    const auto degenerate=degenerate_sides(l,size);
     M s;
     if (degenerate.empty()) return s;
     auto curve=[&](int i)->const Curve& {return g.edges[std::abs(i)-1].curve;};
@@ -594,7 +645,7 @@ M along_degenerate_sides(const Solid& g,const Field& v,const Chart& chart,P o,co
             qa.z=qb.z=0;
             const P r=qb-qa;
             if (!(norm(r)>1e-9)) break;
-            if (environment_set("WKERN_FAN_TRACE"))
+            if (tracing())
                 std::fprintf(stderr,"fan: degenerate side %d=%g from (%.6f,%.6f) to (%.6f,%.6f)\n",z.axis,z.w,qa.x,qa.y,qb.x,qb.y);
             s+=boundary_integral(0,1,[&](double t) {
                 const P q=qa+r*t,u=q-o;
@@ -616,18 +667,17 @@ M along_degenerate_sides(const Solid& g,const Field& v,const Chart& chart,P o,co
     }
     return s;
 }
-// First moment over a planar face (moment_axis >= 0) without a fan: X = c + x a + y b is linear in the chart,
-// so the integrand X_k^2 / 2 n_k is a polynomial with an antiderivative in a, F(a, b) = n_k / 2 * a (B² + A a B
-// + A² a² / 3) with A = x_k, B = c_k + y_k b. Green: the integral over the face is the contour integral of F
-// db. No center of a fan: an edge through that center (a vertex of the face) gave only rounding noise there,
-// multiplied by x_k^2, and the quadrature did not converge. Second component: the measure (x_k^2 / 2 + 1) |n|.
-M face_moment(const Chart& chart,const Field& v,P q,P r) {
-    const P n=cross(chart.x,chart.y);
-    auto axis=[](P p) { return moment_axis==0?p.x:moment_axis==1?p.y:p.z; };
-    const double A=axis(chart.x),B=axis(v.c)+axis(chart.y)*q.y,a=q.x;
-    const double I=a*(B*B+A*a*B+A*A*a*a/3);
-    const double size=(I/2+a)*norm(n);
-    return M{I*axis(n)/2,v.around?-size:size}*r.y;
+// A planar face, per unit of the parameter of an edge at q with derivative r: volume and area by the fan. First moments without one:
+// X = c + x a + y b is linear in the chart, so the integrand X_k^2 / 2 n_k is a polynomial with an antiderivative in a, F(a, b) =
+// n_k / 2 * a (B² + A a B + A² a² / 3) with A = x_k, B = c_k + y_k b. Green: the integral over the face is the contour integral of F db.
+M planar(const Chart& chart,const Field& v,P q,P r,double sense) {
+    const Jet j=chart.surface_area(q.x,q.y);
+    M f=flux(j,v.around)*(cross(q,r).z*sense*.5);
+    const P n=cross(chart.x,chart.y),B=v.c+chart.y*q.y,&A=chart.x;
+    const double a=q.x;
+    auto F=[&](double A,double B,double n) { return a*(B*B+A*a*B+A*A*a*a/3)*n/2; };
+    f.m=P{F(A.x,B.x,n.x),F(A.y,B.y,n.y),F(A.z,B.z,n.z)}*(r.y*sense);
+    return f;
 }
 M bounded(const Solid& g,const Field& v) {
     auto curve=[&](int i)->const Curve& {return g.edges[std::abs(i)-1].curve;};
@@ -635,15 +685,15 @@ M bounded(const Solid& g,const Field& v) {
     M s;
     // A directed fan in the parameter chart. Sectors that overlap outside the loop cancel too, as do the holes.
     P o=v.patch.gu?P{.5,.5,0}:P{};
+    const bool flat=!v.patch.gu && !v.radius;
     for (auto& loop:v.loops) for (int id:loop) {
         auto& k=curve(id);
         auto term=[&](double t) {
             auto [p,d]=k.touch(t);
             auto q=chart.uv(p),r=local(chart.surface_area(q.x,q.y),d);
+            if (flat) return planar(chart,v,q,r,id>0?1:-1);
             auto u=q-o;
             double jac=cross(u,r).z*(id>0?1:-1);
-            if (!v.patch.gu && !v.radius && moment_axis<0) return flux(chart.surface_area(q.x,q.y),v.around)*(jac*.5);
-            if (!v.patch.gu && !v.radius) return face_moment(chart,v,q,r)*(id>0?1.:-1.);
             return boundary_integral(0,1,[&](double h) {
                 P a=o+u*h;
                 return flux(chart.surface_area(a.x,a.y),v.around)*(h*jac);
@@ -661,10 +711,9 @@ M bounded(const Solid& g,const Field& v) {
         auto term_knots=[&](double t) {
             auto [p,d]=k.touch(t);
             auto q=chart.uv(p),r=local(chart.surface_area(q.x,q.y),d);
+            if (flat) return planar(chart,v,q,r,id>0?1:-1);
             auto u=q-o;
             double jac=cross(u,r).z*(id>0?1:-1);
-            if (!v.patch.gu && !v.radius && moment_axis<0) return flux(chart.surface_area(q.x,q.y),v.around)*(jac*.5);
-            if (!v.patch.gu && !v.radius) return face_moment(chart,v,q,r)*(id>0?1.:-1.);
             std::vector<double> h{0,1};
             if (v.patch.gu) for (int axis=0;axis<2;++axis) {
                 const double c=axis?o.y:o.x,du=axis?u.y:u.x;
@@ -701,36 +750,36 @@ M bounded(const Solid& g,const Field& v) {
                 }
             }
             const bool nothing=radial || point || (b-a)*magnitude<=1e-12*size*size*size;
-            M m=nothing?M{}:boundary_integral(a,b,term_knots,0,1e-10*magnitude);
+            // The first moments of a planar face come from the contour, not from the fan: there such an edge does count.
+            M m;
+            if (!nothing || flat) m=boundary_integral(a,b,term_knots,0,nothing?INFINITY:1e-10*magnitude);
+            if (nothing) m=M{0,0,0,0,m.m,m.dm};
             chart.tol=1e-7;
             return m;
         };
-        // First moment over a planar face (face_moment): the integrand F(a, b) db/dt carries the rounding of
-        // its terms: a and db/dt are differences of coordinates and derivatives of magnitude |q| and |r|. Along
-        // an edge where a or db/dt is exactly zero (an edge through the origin of the chart, or parallel to a)
-        // the integrand is only that noise, and the fixed lower bound of the quadrature (1e-10 per unit of the
-        // parameter) lies below it. Lower bound here: 1e-13 of the magnitude of the terms, (|B| + |A| w + 1)² w
-        // |r| with w = |a| + |b| + 1, sampled per cell (the rounding of the integrand with an ample margin, not
-        // a tolerance on the result).
-        const bool face_mom=!v.patch.gu && !v.radius && moment_axis>=0;
+        // The first moments of a planar face, when they count: the integrand F(a, b) db/dt carries the rounding of its terms, and along an
+        // edge where a or db/dt is exactly zero (an edge through the origin of the chart, or parallel to a) it is only that noise, above
+        // the fixed lower bound of the quadrature (1e-10 per unit of the parameter). Lower bound here: 1e-13 of the magnitude of the
+        // terms, (|c| + w + 1)² w |r| with w = |a| + |b| + 1, sampled per cell (the rounding of the integrand with an ample margin, not a
+        // tolerance on the result).
         for (std::size_t j=1;j<k.k.size();++j)
             if (k.k[j-1]<k.k[j]) {
                 M m;
-                if (face_mom) {
-                    auto axis=[](P p) { return moment_axis==0?p.x:moment_axis==1?p.y:p.z; };
+                if (flat && moment_scale>0) {
                     double magnitude=0;
                     for (int i=0;i<=16;++i) {
                         auto [p,d]=k.touch(k.k[j-1]+(k.k[j]-k.k[j-1])*i/16);
                         const P q=chart.uv(p),r=local(chart.surface_area(q.x,q.y),d);
                         const double w=std::abs(q.x)+std::abs(q.y)+1;
-                        const double B=std::abs(axis(v.c))+std::abs(axis(chart.y))*std::abs(q.y),A=std::abs(axis(chart.x));
-                        magnitude=std::max(magnitude,(B+A*w+1)*(B+A*w+1)*w*norm(r));
+                        const double X=norm(v.c)+w+1;
+                        magnitude=std::max(magnitude,X*X*w*norm(r));
                     }
                     m=boundary_integral(k.k[j-1],k.k[j],term,0,1e-13*magnitude);
-                } else
-                try { m=boundary_integral(k.k[j-1],k.k[j],term); }
-                catch (const Unsupported&) { m=second(k.k[j-1],k.k[j]); }
-                if (environment_set("WKERN_FAN_TRACE")) {
+                } else {
+                    try { m=boundary_integral(k.k[j-1],k.k[j],term); }
+                    catch (const Unsupported&) { m=second(k.k[j-1],k.k[j]); }
+                }
+                if (tracing()) {
                     const P a=chart.uv(k(k.k[j-1])),b=chart.uv(k(k.k[j]));
                     std::fprintf(stderr,"fan: edge %d span %zu uv (%.6f,%.6f)->(%.6f,%.6f) v %.9g a %.9g\n",id,j,a.x,a.y,b.x,b.y,m.v,m.a);
                 }
@@ -800,11 +849,44 @@ bool loop_is_edge(const Solid& g,const Field& v) {
     return true;
 }
 }
+namespace { Build sum_of_faces(const Solid&); }
 Build Solid::measure_and_triangulate(bool with_mesh,bool any_sense) const {
     check();
+    const bool time=environment_set("WKERN_CLOCK");
+    const auto t0=std::chrono::steady_clock::now();
+    auto since=[](auto t){ return std::chrono::duration<double>(std::chrono::steady_clock::now()-t).count(); };
+    Build b=measure_faces();
+    require((any_sense || b.m.v>0) && std::isfinite(b.m.v+b.m.a),"shell without positive volume");
+    if (time) std::fprintf(stderr,"measurement: quadrature %.3f s\n",since(t0));
+    if (with_mesh) b.mesh=triangulate(*this);
+    if (time) std::fprintf(stderr,"measurement: with mesh %.3f s\n",since(t0));
+    return b;
+}
+Build Solid::measure_faces() const {
+    // What two faces leave open along their edge, within its deviation, counts times the distance to the point the integrals are taken
+    // about. That is the origin, except for a solid farther from it than its own size: then a whole point in its middle (whole, so that
+    // moving it there is exact).
+    P lo{1e300,1e300,1e300},hi=lo*-1.;
+    for (auto& e:edges) for (P p:e.curve.p) {
+        lo={std::min(lo.x,p.x),std::min(lo.y,p.y),std::min(lo.z,p.z)};
+        hi={std::max(hi.x,p.x),std::max(hi.y,p.y),std::max(hi.z,p.z)};
+    }
+    if (const P c=(lo+hi)*.5; !edges.empty() && norm(c)>norm(hi-lo)) {
+        const P whole{std::nearbyint(c.x),std::nearbyint(c.y),std::nearbyint(c.z)};
+        Solid near=*this;
+        near.move(whole*-1.);
+        Build b=sum_of_faces(near);
+        b.m.m=b.m.m+whole*b.m.v;
+        b.m.dm+=norm(whole)*b.m.dv;
+        return b;
+    }
+    return sum_of_faces(*this);
+}
+namespace {
+Build sum_of_faces(const Solid& g) {
+    const auto& fields=g.fields;
     Build b;
     const bool time=environment_set("WKERN_CLOCK");
-    auto t0=std::chrono::steady_clock::now();
     auto since=[](auto t){ return std::chrono::duration<double>(std::chrono::steady_clock::now()-t).count(); };
     // The shuffle test measures the faces in another order; the sum stays in the order of the faces.
     std::vector<M> per_face(fields.size());
@@ -815,7 +897,14 @@ Build Solid::measure_and_triangulate(bool with_mesh,bool any_sense) const {
         M m;
         try {
         try {
-        if (v.complete) { m=complete(v); route[vi]="full"; }
+        std::optional<M> along_edges;
+        try { along_edges=revolved(g,v); }
+        catch (const Unsupported& x) { // then as any other patch
+            if (time) std::fprintf(stderr,"measurement: face %zu along its edges: %s\n",vi,x.what());
+        }
+        if (!along_edges && v.patch.gu && !v.complete) require_closed(g,v);
+        if (along_edges) { m=*along_edges; route[vi]="edges"; }
+        else if (v.complete) { m=complete(v); route[vi]="full"; }
         else if (v.patch.gu && (!inner_knots(v.patch.ku).empty() || !inner_knots(v.patch.kv).empty())) {
             // Many knot lines in one direction (a rolling ball face along a long edge, a ruled surface): at
             // once strips along the other direction (see bounded_strips); the fan refines there for long across
@@ -826,26 +915,26 @@ Build Solid::measure_and_triangulate(bool with_mesh,bool any_sense) const {
             bool succeeded=false;
             const std::size_t t_now=inner_knots(v.patch.ku).size(),nv=inner_knots(v.patch.kv).size();
             if (std::max(t_now,nv)>=12 && std::min(t_now,nv)<=2) {
-                try { m=bounded_strips(*this,v); succeeded=true; route[vi]="strips"; }
+                try { m=bounded_strips(g,v); succeeded=true; route[vi]="strips"; }
                 catch (const Unsupported& x) {
                     if (time) std::fprintf(stderr,"measurement: face %zu strips: %s\n",std::size_t(&v-&fields[0]),x.what());
                 }
             }
             // A knot line through the face: the split fan at once (see spans_knot_line).
-            if (!succeeded && spans_knot_line(*this,v)) {
+            if (!succeeded && spans_knot_line(g,v)) {
                 // If the split fan refuses (a projection of the edge), then the plain one.
-                try { m=bounded_knots(*this,v); succeeded=true; route[vi]="knots"; }
+                try { m=bounded_knots(g,v); succeeded=true; route[vi]="knots"; }
                 catch (const Unsupported&) {}
             }
             if (!succeeded) {
                 Bound bound;
-                try { m=bounded(*this,v); succeeded=true; }
+                try { m=bounded(g,v); succeeded=true; }
                 catch (const Unsupported&) {}
             }
-            if (!succeeded) { m=bounded_knots(*this,v); route[vi]="knots"; }
-        } else m=bounded(*this,v);
+            if (!succeeded) { m=bounded_knots(g,v); route[vi]="knots"; }
+        } else m=bounded(g,v);
         } catch (const Unsupported&) {
-            if (!loop_is_edge(*this,v)) throw;
+            if (!loop_is_edge(g,v)) throw;
             m=complete(v);
         }
         } catch (const std::exception& x) {
@@ -854,28 +943,28 @@ Build Solid::measure_and_triangulate(bool with_mesh,bool any_sense) const {
                              v.patch.gu?"patch":v.radius?"cylinder":"plane",x.what(),v.patch.gu,v.patch.gv,v.patch.p.size(),
                              v.patch.p.empty()?0:v.patch.p[0].size(),v.patch.ku.size(),v.patch.kv.size());
                 for (auto& l:v.loops) for (int id:l) {
-                    auto& k=edges_curve(*this,id);
+                    auto& k=edges_curve(g,id);
                     std::fprintf(stderr,"   edge %d degree %d poles %zu (%.4f,%.4f,%.4f)-(%.4f,%.4f,%.4f)\n",id,k.g,k.p.size(),
                                  k.p.front().x,k.p.front().y,k.p.front().z,k.p.back().x,k.p.back().y,k.p.back().z);
                 }
             }
             throw;
         }
-        if (environment_set("WKERN_FAN_TRACE"))
+        if (tracing())
             std::fprintf(stderr,"measurement: face %zu %s route %s v %.9g a %.9g full %d\n",vi,v.patch.gu?"patch":v.radius?"cylinder":"plane",
                          route[vi],m.v,m.a,int(v.complete));
-        require(m.a>0,"negative or empty bounded face");
+        require(m.a>0,"the edges of a face run the wrong way round on its surface, or bound no area");
         if (time && since(tv)>.02) {
             std::size_t cells=0,edges=0;
             for (auto& l:v.loops) for (int id:l) {
-                auto& k=edges_curve(*this,id);
+                auto& k=edges_curve(g,id);
                 ++edges;
                 for (std::size_t j=1;j<k.k.size();++j) cells+=k.k[j]>k.k[j-1];
             }
             std::fprintf(stderr,"measurement: face %zu %s %.3f s area %.3f, %zu edges with %zu spans\n",std::size_t(&v-&fields[0]),
                          v.patch.gu?"patch":v.radius?"cylinder":"plane",since(tv),m.a,edges,cells);
             if (environment_set("WKERN_CLOCK_EDGES")) for (auto& l:v.loops) for (int id:l) {
-                auto& k=edges_curve(*this,id);
+                auto& k=edges_curve(g,id);
                 std::size_t n=0;
                 for (std::size_t j=1;j<k.k.size();++j) n+=k.k[j]>k.k[j-1];
                 std::fprintf(stderr,"   edge %d degree %d spans %zu poles %zu (%.3f,%.3f,%.3f)-(%.3f,%.3f,%.3f)\n",id,k.g,n,k.p.size(),
@@ -890,61 +979,17 @@ Build Solid::measure_and_triangulate(bool with_mesh,bool any_sense) const {
     if (environment_set("WKERN_SHUFFLE_FACES"))
         for (std::size_t i=0;i<per_face.size();++i)
             std::fprintf(stderr,"face %zu %s %s %a %a\n",i,fields[i].patch.gu?"patch":fields[i].radius?"cylinder":"plane",route[i],per_face[i].v,per_face[i].a);
-    require((any_sense || b.m.v>0) && std::isfinite(b.m.v+b.m.a),"shell without positive volume");
-    if (time) std::fprintf(stderr,"measurement: quadrature %.3f s\n",since(t0));
-    if (with_mesh) b.mesh=triangulate(*this);
-    if (time) std::fprintf(stderr,"measurement: with mesh %.3f s\n",since(t0));
     return b;
 }
-// First moments of the solid (the integral of x, y and z over the volume): the same quadrature and the same
-// choice per face as measure_and_triangulate, with the flux x_k^2 / 2 n_k. Centroid = moment / volume.
+}
+
+// First moments of the solid (the integral of x, y and z over the volume), with the quadrature stopping by them as well.
 P Solid::moment() const {
-    check();
-    struct Back { ~Back() { moment_axis=-1; } } back;
-    double out[3]={0,0,0};
-    for (int axis=0;axis<3;++axis) {
-        moment_axis=axis;
-        for (auto& v:fields) {
-            M m;
-            try {
-                if (v.complete) m=complete(v);
-                else if (v.patch.gu && (!inner_knots(v.patch.ku).empty() || !inner_knots(v.patch.kv).empty())) {
-                    struct Bound { Bound() { edge_work=0; edge_bound=2000; } ~Bound() { edge_bound=-1; } };
-                    bool succeeded=false;
-                    const std::size_t t_now=inner_knots(v.patch.ku).size(),nv=inner_knots(v.patch.kv).size();
-                    if (std::max(t_now,nv)>=12 && std::min(t_now,nv)<=2) {
-                        try { m=bounded_strips(*this,v); succeeded=true; }
-                        catch (const Unsupported&) {}
-                    }
-                    if (!succeeded && spans_knot_line(*this,v)) {
-                        try { m=bounded_knots(*this,v); succeeded=true; }
-                        catch (const Unsupported&) {}
-                    }
-                    if (!succeeded) {
-                        Bound bound;
-                        try { m=bounded(*this,v); succeeded=true; }
-                        catch (const Unsupported&) {}
-                    }
-                    if (!succeeded) m=bounded_knots(*this,v);
-                } else m=bounded(*this,v);
-            } catch (const Unsupported& x) {
-                if (environment_set("WKERN_CLOCK")) {
-                    std::fprintf(stderr,"moment %d: face %zu %s fails: %s\n",axis,std::size_t(&v-&fields[0]),
-                                 v.patch.gu?"patch":v.radius?"cylinder":"plane",x.what());
-                    for (auto& l:v.loops) for (int id:l) {
-                        auto& k=edges_curve(*this,id);
-                        std::size_t n=0;
-                        for (std::size_t j=1;j<k.k.size();++j) n+=k.k[j]>k.k[j-1];
-                        std::fprintf(stderr,"   edge %d degree %d spans %zu poles %zu (%.6f,%.6f,%.6f)-(%.6f,%.6f,%.6f)\n",id,k.g,n,k.p.size(),
-                                     k.p.front().x,k.p.front().y,k.p.front().z,k.p.back().x,k.p.back().y,k.p.back().z);
-                    }
-                }
-                if (!loop_is_edge(*this,v)) throw;
-                m=complete(v);
-            }
-            out[axis]+=m.v;
-        }
-    }
-    return {out[0],out[1],out[2]};
+    double far=0;
+    for (auto& e:edges) for (P p:e.curve.p) far=std::max(far,norm(p));
+    for (auto& v:fields) far=std::max(far,extent(v.patch));
+    struct Back { ~Back() { moment_scale=0; } } back;
+    moment_scale=far*far/2+1;
+    return measure_and_triangulate(false,true).m.m;
 }
 }

@@ -4,11 +4,13 @@
 #include "route/recipe.h"
 #include "route/input_check.h"
 #include "core/recipe_json.h"
+#include "core/threads.h"
 #include "io/step.h"
 #include "solids/free.h"
 #include "solids/takeover.h"
 #include <chrono>
 #include <cstdio>
+#include <exception>
 #include <optional>
 #include <vector>
 #include <string>
@@ -96,6 +98,30 @@ Hull csg(const parameters::W& l,bool multiple=false) {
     exact_touch(h,std::move(b));
     return h;
 }
+// A ruled loft: [section, ...], each the corners of a polygon, joined in order to those of the next, or
+// {"circle": [center, normal, radius]}, joined at the same angle.
+nurbs::Solid loft(const parameters::W& w) {
+    require(w.kind=='[',"loft: sections expected");
+    std::vector<std::vector<nurbs::Curve>> sections;
+    for (auto& q:w.a) {
+        auto& s=sections.emplace_back();
+        if (const auto* k=q.field("circle")) {
+            require(k->kind=='[' && k->a.size()==3,"loft: circle as [center, normal, radius]");
+            const P c=point(k->a[0]),n=point(k->a[1]);
+            const double r=number(k->a[2]);
+            require(norm(n)>0 && r>0,"loft: circle without a direction or radius");
+            // The start of the circle: from the axis that lies farthest from the normal.
+            P x{1,0,0};
+            for (P y:{P{0,1,0},P{0,0,1}}) if (std::abs(dot(y,n))<std::abs(dot(x,n))) x=y;
+            x=x-n*(dot(x,n)/dot(n,n)); x=x*(r/norm(x));
+            s={arc(c,n,c+x,c-x),arc(c,n,c-x,c+x)};
+            continue;
+        }
+        require(q.kind=='[' && q.a.size()>=3,"loft: section with at least three corners expected");
+        for (std::size_t i=0;i<q.a.size();++i) s.push_back(nurbs::line(point(q.a[i]),point(q.a[(i+1)%q.a.size()])));
+    }
+    return patches::loft(sections);
+}
 // The second solid of a boolean operation: {"solid": [...]}, ["extrusion", {...}] or ["patches", {...}]. A
 // solid from ordinary operations may consist of separate parts (a series of drillings); each part is then a
 // tool of its own.
@@ -106,8 +132,10 @@ std::vector<nurbs::Solid> tool(const parameters::W& w) {
         // Separate parts (e.g. all letters): each part a tool, together one operation.
         if (const auto* d=w.field("parts")) {
             require(d->kind=='[' && !d->a.empty(),"round recipe: parts as a list of tools");
+            std::vector<std::vector<nurbs::Solid>> made(d->a.size());
+            threads::for_all_when(made.size()>=8,made.size(),[&](std::size_t i) { made[i]=tool(d->a[i]); patches::forget_trees(); });
             std::vector<nurbs::Solid> out;
-            for (auto& x:d->a) for (auto& g:tool(x)) out.push_back(std::move(g));
+            for (auto& l:made) for (auto& g:l) out.push_back(std::move(g));
             return {patches::together(out)};
         }
         const auto* l=w.field("solid");
@@ -120,8 +148,33 @@ std::vector<nurbs::Solid> tool(const parameters::W& w) {
     if (w.a[0].s=="extrusion") return {extrusion(w.a[1])};
     if (w.a[0].s=="revolution") return {solid(revolution(w.a[1]))};
     if (w.a[0].s=="patches") return {patches::sew(w.a[1])};
+    if (w.a[0].s=="loft") return {loft(w.a[1])};
     throw Unsupported("round recipe: unknown tool "+w.a[0].s);
 }
+// The tools of the booleans in a recipe. None depends on another step, so they are made side by side; a refusal waits until its
+// own step asks for the tool, so that the first reason is that of the steps in order.
+class Tools {
+    struct Made { std::vector<nurbs::Solid> parts; std::exception_ptr refusal; };
+    std::vector<Made> made;
+public:
+    static bool boolean(const parameters::W& op) {
+        return op.a.size()==2 && (op.a[0].s=="add" || op.a[0].s=="subtract" || op.a[0].s=="intersect");
+    }
+    explicit Tools(const parameters::W& ops):made(ops.a.size()) {
+        std::vector<std::size_t> steps;
+        int large=0; // tools that are operations themselves
+        for (std::size_t i=1;i<ops.a.size();++i) if (boolean(ops.a[i])) { steps.push_back(i); large+=ops.a[i].a[1].kind=='{'; }
+        threads::for_all_when(large>=2,steps.size(),[&](std::size_t k) {
+            Made& m=made[steps[k]];
+            try { m.parts=tool(ops.a[steps[k]].a[1]); } catch (...) { m.refusal=std::current_exception(); }
+            patches::forget_trees();
+        });
+    }
+    std::vector<nurbs::Solid> take(std::size_t step) {
+        if (made[step].refusal) std::rethrow_exception(made[step].refusal);
+        return std::move(made[step].parts);
+    }
+};
 }
 
 nurbs::Solid build_route(const parameters::W& ops) {
@@ -133,10 +186,11 @@ nurbs::Solid build_route(const parameters::W& ops) {
             std::chrono::duration<double>(std::chrono::steady_clock::now()-t0).count());
     };
     // The solid from ordinary operations, a patches solid: ["round", {"patches": {"patches": [...]}}], or an
-    // extrusion: ["round", {"extrusion": {...}}]; {"minkowski": [...]}: offset/minkowski.cpp.
+    // extrusion: ["round", {"extrusion": {...}}]; {"loft": [...]}; {"minkowski": [...]}: offset/minkowski.cpp.
     Hull hull;
     if (const auto* lp=ops.a[0].a[1].field("patches")) hull=as_hull(patches::sew(*lp));
     else if (const auto* ex=ops.a[0].a[1].field("extrusion")) hull=as_hull(extrusion(*ex,true));
+    else if (const auto* lo=ops.a[0].a[1].field("loft")) hull=as_hull(loft(*lo));
     else if (const auto* oh=ops.a[0].a[1].field("convex_hull")) hull=envelope(*oh);
     else if (const auto* mk=ops.a[0].a[1].field("minkowski")) hull=noffset::minkowski(*mk);
     else if (const auto* fs=ops.a[0].a[1].field("faces")) hull=sewn_faces(*fs);
@@ -177,6 +231,8 @@ nurbs::Solid build_route(const parameters::W& ops) {
     // Touching by construction (Hull::touch, see Touch) of all steps so far: a fact about two surfaces stays true when a
     // later step remakes the hull (boolean, offset, STEP).
     std::vector<Touch> facts;
+    Tools tools(ops);
+    clock("tools");
     auto collect=[&]() {
         Hull t;
         t.touch=facts;
@@ -189,13 +245,12 @@ nurbs::Solid build_route(const parameters::W& ops) {
         const bool subtraction=op.size()==2 && op[0].s=="subtract";
         const bool offset_op=op.size()==2 && op[0].s=="offset";
         if (!subtraction && !offset_op) { chain_base.reset(); chain_tool.clear(); }
-        if (op.size()==2 && (op[0].s=="add" || op[0].s=="subtract" || op[0].s=="intersect")) {
+        if (Tools::boolean(ops.a[i])) {
             const char kind=op[0].s=="add"?'+':op[0].s=="subtract"?'-':'*';
             auto c=solid(hull);
             clock("hull to nurbs");
             if (trace || time) std::fprintf(stderr,"boolean %c: solid %zu faces\n",kind,c.fields.size());
-            auto parts=tool(op[1]);
-            clock("tool");
+            auto parts=tools.take(i);
             if (subtraction) {
                 if (!chain_base) chain_base=hull;
                 for (auto& b:parts) chain_tool.push_back(b);
@@ -308,12 +363,21 @@ nurbs::Solid build_route(const parameters::W& ops) {
             chain_base.reset(); chain_tool.clear();
             continue;
         }
-        if ((op.size()==3 && op[0].s=="shell") || (op.size()==5 && op[0].s=="draft")) {
+        if (((op.size()==3 || op.size()==4) && op[0].s=="shell") || (op.size()==5 && op[0].s=="draft")) {
             std::vector<P> vl;
             const auto* pt=op[1].field("points");
             require(pt && pt->kind=='[',"shell or draft: face choice with points expected");
             for (auto& q:pt->a) vl.push_back(point(q));
-            hull=op[0].s=="shell"?noffset::shell(hull,vl,number(op[2]))
+            std::vector<std::pair<P,double>> own;
+            if (op.size()==4) {
+                const auto* faces=op[3].field("faces");
+                require(faces && faces->kind=='[',"shell: faces with their own thickness expected");
+                for (auto& q:faces->a) {
+                    require(q.kind=='[' && q.a.size()==2,"shell: a point of a face and its thickness expected");
+                    own.push_back({point(q.a[0]),number(q.a[1])});
+                }
+            }
+            hull=op[0].s=="shell"?noffset::shell(hull,vl,number(op[2]),own)
                                  :noffset::draft(hull,vl,point(op[2]),point(op[3]),number(op[4]));
             continue;
         }

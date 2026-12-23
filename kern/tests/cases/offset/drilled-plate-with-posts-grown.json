@@ -1,0 +1,266 @@
+[
+ {
+  "name": "BB:offset/drilled-plate-with-posts-grown",
+  "group": "brepbench offset",
+  "parameters": {
+   "length": 20,
+   "width": 20,
+   "thickness": 4,
+   "bores": 1,
+   "posts": 0,
+   "radius": 3,
+   "growth": 1,
+   "pitch": 12,
+   "rise": 2
+  },
+  "kinds": {
+   "bores": "count",
+   "posts": "count"
+  },
+  "ops": [
+   [
+    "round",
+    {
+     "solid": [
+      [
+       "base",
+       [
+        "box",
+        [
+         "=-length/2",
+         "=-width/2",
+         0
+        ],
+        [
+         "=length",
+         "=width",
+         "=thickness"
+        ]
+       ]
+      ],
+      [
+       "if",
+       "=bores >= 1",
+       [
+        "subtract",
+        [
+         "cyl",
+         [
+          "=(0 - (bores + posts - 1)/2)*pitch",
+          0,
+          -1
+         ],
+         "=radius",
+         "=thickness + 2",
+         "z"
+        ]
+       ]
+      ],
+      [
+       "if",
+       "=bores < 1 and bores + posts >= 1",
+       [
+        "add",
+        [
+         "cyl",
+         [
+          "=(0 - (bores + posts - 1)/2)*pitch",
+          0,
+          "=thickness"
+         ],
+         "=radius",
+         "=rise",
+         "z"
+        ]
+       ]
+      ],
+      [
+       "if",
+       "=bores >= 2",
+       [
+        "subtract",
+        [
+         "cyl",
+         [
+          "=(1 - (bores + posts - 1)/2)*pitch",
+          0,
+          -1
+         ],
+         "=radius",
+         "=thickness + 2",
+         "z"
+        ]
+       ]
+      ],
+      [
+       "if",
+       "=bores < 2 and bores + posts >= 2",
+       [
+        "add",
+        [
+         "cyl",
+         [
+          "=(1 - (bores + posts - 1)/2)*pitch",
+          0,
+          "=thickness"
+         ],
+         "=radius",
+         "=rise",
+         "z"
+        ]
+       ]
+      ],
+      [
+       "if",
+       "=bores >= 3",
+       [
+        "subtract",
+        [
+         "cyl",
+         [
+          "=(2 - (bores + posts - 1)/2)*pitch",
+          0,
+          -1
+         ],
+         "=radius",
+         "=thickness + 2",
+         "z"
+        ]
+       ]
+      ],
+      [
+       "if",
+       "=bores < 3 and bores + posts >= 3",
+       [
+        "add",
+        [
+         "cyl",
+         [
+          "=(2 - (bores + posts - 1)/2)*pitch",
+          0,
+          "=thickness"
+         ],
+         "=radius",
+         "=rise",
+         "z"
+        ]
+       ]
+      ],
+      [
+       "if",
+       "=bores >= 4",
+       [
+        "subtract",
+        [
+         "cyl",
+         [
+          "=(3 - (bores + posts - 1)/2)*pitch",
+          0,
+          -1
+         ],
+         "=radius",
+         "=thickness + 2",
+         "z"
+        ]
+       ]
+      ],
+      [
+       "if",
+       "=bores < 4 and bores + posts >= 4",
+       [
+        "add",
+        [
+         "cyl",
+         [
+          "=(3 - (bores + posts - 1)/2)*pitch",
+          0,
+          "=thickness"
+         ],
+         "=radius",
+         "=rise",
+         "z"
+        ]
+       ]
+      ],
+      [
+       "if",
+       "=bores >= 5",
+       [
+        "subtract",
+        [
+         "cyl",
+         [
+          "=(4 - (bores + posts - 1)/2)*pitch",
+          0,
+          -1
+         ],
+         "=radius",
+         "=thickness + 2",
+         "z"
+        ]
+       ]
+      ],
+      [
+       "if",
+       "=bores < 5 and bores + posts >= 5",
+       [
+        "add",
+        [
+         "cyl",
+         [
+          "=(4 - (bores + posts - 1)/2)*pitch",
+          0,
+          "=thickness"
+         ],
+         "=radius",
+         "=rise",
+         "z"
+        ]
+       ]
+      ],
+      [
+       "if",
+       "=bores >= 6",
+       [
+        "subtract",
+        [
+         "cyl",
+         [
+          "=(5 - (bores + posts - 1)/2)*pitch",
+          0,
+          -1
+         ],
+         "=radius",
+         "=thickness + 2",
+         "z"
+        ]
+       ]
+      ],
+      [
+       "if",
+       "=bores < 6 and bores + posts >= 6",
+       [
+        "add",
+        [
+         "cyl",
+         [
+          "=(5 - (bores + posts - 1)/2)*pitch",
+          0,
+          "=thickness"
+         ],
+         "=radius",
+         "=rise",
+         "z"
+        ]
+       ]
+      ]
+     ]
+    }
+   ],
+   [
+    "offset",
+    "=growth"
+   ]
+  ]
+ }
+]

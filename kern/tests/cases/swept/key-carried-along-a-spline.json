@@ -1,0 +1,65 @@
+[
+ {
+  "name": "BB:swept/key-carried-along-a-spline",
+  "parameters": {},
+  "requirements": [],
+  "ops": [
+   [
+    "swept",
+    {
+     "tool": [
+      "cuboid",
+      [
+       -1.5,
+       -0.8,
+       -1.5
+      ],
+      [
+       1.5,
+       0.8,
+       2.5
+      ]
+     ],
+     "motion": [
+      "planar_path",
+      [
+       "bezier_tangent",
+       [
+        [
+         0,
+         0
+        ],
+        [
+         10,
+         0
+        ],
+        [
+         20,
+         20
+        ],
+        [
+         30,
+         20
+        ]
+       ]
+      ]
+     ],
+     "workpiece": [
+      "cuboid",
+      [
+       -6,
+       -6,
+       -8
+      ],
+      [
+       36,
+       26,
+       0
+      ]
+     ],
+     "operation": "difference"
+    }
+   ]
+  ]
+ }
+]

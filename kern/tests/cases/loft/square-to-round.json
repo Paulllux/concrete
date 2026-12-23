@@ -1,0 +1,20 @@
+[
+ {
+  "name": "BB:loft/square-to-round",
+  "ops": [
+   [
+    "spline11",
+    "loft",
+    {
+     "hull_square": [
+      40
+     ],
+     "circle": [
+      15,
+      30
+     ]
+    }
+   ]
+  ]
+ }
+]

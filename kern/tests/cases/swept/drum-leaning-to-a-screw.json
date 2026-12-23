@@ -1,0 +1,64 @@
+[
+ {
+  "name": "BB:swept/drum-leaning-to-a-screw",
+  "group": "brepbench swept",
+  "parameters": {},
+  "ops": [
+   [
+    "swept",
+    {
+     "tool": [
+      "cylinder",
+      [
+       10,
+       -0.6339273926110491,
+       -1.3594616805549748
+      ],
+      [
+       10,
+       0.6339273926110491,
+       1.3594616805549748
+      ],
+      0.8
+     ],
+     "motion": [
+      "screw",
+      {
+       "axis": [
+        [
+         0,
+         0,
+         0
+        ],
+        [
+         0,
+         0,
+         1
+        ]
+       ],
+       "from": -140,
+       "to": 140,
+       "pitch": 1
+      }
+     ],
+     "workpiece": [
+      "ring_sector",
+      [
+       8,
+       12
+      ],
+      [
+       -1,
+       1
+      ],
+      [
+       0,
+       60
+      ]
+     ],
+     "operation": "difference"
+    }
+   ]
+  ]
+ }
+]

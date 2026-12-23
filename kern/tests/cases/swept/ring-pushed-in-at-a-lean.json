@@ -1,0 +1,50 @@
+[
+ {
+  "name": "BB:swept/ring-pushed-in-at-a-lean",
+  "group": "brepbench swept",
+  "ops": [
+   [
+    "swept",
+    {
+     "tool": [
+      "torus",
+      [
+       0,
+       0,
+       4
+      ],
+      [
+       0.573576436351046,
+       0,
+       0.8191520442889918
+      ],
+      3,
+      1
+     ],
+     "motion": [
+      "translate",
+      [
+       0,
+       0,
+       -8
+      ]
+     ],
+     "workpiece": [
+      "cuboid",
+      [
+       -8,
+       -8,
+       -8
+      ],
+      [
+       8,
+       8,
+       0
+      ]
+     ],
+     "operation": "difference"
+    }
+   ]
+  ]
+ }
+]

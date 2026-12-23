@@ -1,0 +1,48 @@
+[
+ {
+  "name": "BB:sweep/round-cornered-pipe",
+  "group": "brepbench sweep",
+  "ops": [
+   [
+    "base",
+    [
+     "sweep",
+     {
+      "profile": [
+       [
+        "circle",
+        [
+         -30,
+         0,
+         0
+        ],
+        3
+       ]
+      ],
+      "path": [
+       "polygon_path",
+       [
+        [
+         -30,
+         0,
+         0
+        ],
+        [
+         0,
+         0,
+         0
+        ],
+        [
+         0,
+         30,
+         0
+        ]
+       ],
+       "round"
+      ]
+     }
+    ]
+   ]
+  ]
+ }
+]

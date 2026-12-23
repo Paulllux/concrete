@@ -123,10 +123,6 @@ void rectangle(const parameters::W& w,std::vector<Piece>& pieces) {
     for (int i=0;i<strips;++i) strip(v[0]+(v[1]-v[0])*i/strips,i+1==strips?v[1]:v[0]+(v[1]-v[0])*(i+1)/strips);
 }
 
-void turn(Face& f) {
-    f.sense=!f.sense;
-    for (auto& l:f.loops) { std::reverse(l.begin(),l.end()); for (int& id:l) id=-id; }
-}
 }
 
 Hull sewn_faces(const parameters::W& faces) {

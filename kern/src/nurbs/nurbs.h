@@ -8,6 +8,8 @@
 
 namespace wkern::nurbs {
 using namespace free11;
+Jet continued_patch(const Patch&,double u,double v);               // the patch with its outermost cells run on past [0, 1]
+Patch wider(const Patch&,double u0,double u1,double v0,double v1); // that surface over a wider region, again from 0 to 1
 
 // Clamped rational B-splines on [0,1]. Poles in mm, not homogeneous.
 struct Curve {
@@ -80,8 +82,11 @@ struct Solid {
     void trim(const Patch&,const Loop& outer,const std::vector<Loop>& holes={},bool around=false);
     void cylinder(P origin,P axis,double radius,const Loop& outer,bool around=false);
     void check() const;
+    bool drop_collapsed(); // see there; whether a face was left out
     // Without mesh: only the quadrature. any_sense: also a shell with its inside out, whose volume comes out negative.
     Build measure_and_triangulate(bool with_mesh=true,bool any_sense=false) const;
+    Build measure_faces() const; // the sum over the faces, also of an open sheet (then only the area means something)
+    void move(P by);
     P moment() const; // first moments (integral of x, y, z over the volume), quadrature as in the measurement
 private:
     std::map<int,Id> named;                     // name of a point -> its number, while building
@@ -89,6 +94,7 @@ private:
     Id point(P p,int name);
     int edge_number(const Curve& k);
     void limit(Field&,const Loop& loop);
+    void close_poles(Field&) const;
 };
 
 struct Chart {

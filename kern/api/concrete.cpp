@@ -95,7 +95,9 @@ nurbs::Solid to_shell(const wkern::rolling_ball::Hull& hull) {
     if (parts.size()==1) return wkern::rolling_ball::solid(parts[0]);
     std::vector<nurbs::Solid> out;
     for (auto& d:parts) out.push_back(wkern::rolling_ball::solid(d));
-    return wkern::patches::together(out);
+    auto g=wkern::patches::together(out);
+    g.parts=true;
+    return g;
 }
 
 std::shared_ptr<State> freeform(nurbs::Solid g) {
@@ -266,7 +268,8 @@ bool same_rotations(const State& x,const State& y) {
     return true;
 }
 
-Solid boolean(const Solid& a,const Solid& b,const char* kind,char sign,const char* what) {
+// rest: with an intersection, filled with a - b as well when the same operation gives it.
+Solid boolean(const Solid& a,const Solid& b,const char* kind,char sign,const char* what,std::optional<Solid>* rest=nullptr) {
     // The empty solid: A u empty = A, A - empty = A, empty - B = empty, A n empty = empty.
     if (!a.state() || !b.state()) {
         if (sign=='+') return a.state()?a:b;
@@ -301,39 +304,16 @@ Solid boolean(const Solid& a,const Solid& b,const char* kind,char sign,const cha
         // solids that only touch, the difference of a solid with itself). Not an error.
         if (is_empty_solid(reason)) return Solid();
     }
-    try {
-        // Separate parts and cavities are allowed (a union of separate solids, a difference that splits).
-        wkern::patches::Options o;
-        o.parts=true;
-        bool on_b=false;
-        o.on_b=&on_b;
-        auto g=wkern::patches::boolean(shell_of(x),shell_of(y),sign,o);
-        // For a difference: every face of A lies (exactly) on the boundary of B and drops out: A is part of B.
-        if (g.fields.empty() && sign=='-' && on_b) return Solid();
-        // If the general B-rep has nothing left, that is no proof: a missed intersection line gives nothing too
-        // (an intersection of two cylinders that do intersect silently gave 0 that way). Only the exact kernel
-        // decides empty. Proven too: for an intersection, a plane that separates both solids (exact,
-        // patches::separated): they touch at most (a cube on a corner on a block, crossing bars that touch).
-        if (g.fields.empty() && sign=='*' && wkern::patches::separated(shell_of(x),shell_of(y))) return Solid();
-        if (g.fields.empty()) throw Error(std::string(what)+": empty solid in the general B-rep (not proven empty)");
-        Solid r(freeform(parity::pack(g,what)));
-        // Safety net against a silently wrong result: its volume must fit those of the operands (intersection
-        // at most the smallest, difference at most A, union between the largest and the sum). A classification
-        // that inverts a region (the intersection with a large block gave the block back) then refuses with the
-        // reason instead of giving a wrong solid. If a measurement fails, no check. Only the volume (the
-        // quadrature, without the mesh for centroid and inertia); the result does not keep its quadrature,
-        // which is fast enough to redo for a later mass.
-        auto volume=[](const State& t)->std::pair<double,double> {
-            if (t.mass || t.brep || t.model || t.open) { const Mass m=Solid(std::shared_ptr<const State>(&t,[](const State*){})).mass(); return {m.volume,m.volume_error}; }
-            const auto& g=*t.shell;
-            const auto b=g.measure_and_triangulate(false);
-            return {b.m.v,b.m.dv+g.deviation*b.m.a};
-        };
+    // Safety net against a silently wrong result: its volume must fit those of the operands (intersection at most the smallest,
+    // difference at most A, union between the largest and the sum). A classification that inverts a region (the intersection with
+    // a large block gave the block back) then refuses with the reason instead of giving a wrong solid. If a measurement fails, no
+    // check.
+    auto checked=[&](wkern::nurbs::Solid g,char sign) {
+        Solid r(freeform(parity::pack(std::move(g),what)));
         try {
-            const auto [va,fa]=volume(x);
-            const auto [vb,fb]=volume(y);
-            const auto [vr,fr]=volume(*r.state());
-            const double tol=fa+fb+fr+1e-9*std::max(va,vb);
+            const Mass &a=quadrature_of(x),&b=quadrature_of(y),&c=quadrature_of(*r.state());
+            const double va=a.volume,vb=b.volume,vr=c.volume;
+            const double tol=a.volume_error+b.volume_error+c.volume_error+1e-9*std::max(va,vb);
             const bool can=sign=='*'?vr<=std::min(va,vb)+tol:
                            sign=='-'?vr<=va+tol:
                            vr>=std::max(va,vb)-tol && vr<=va+vb+tol;
@@ -345,6 +325,29 @@ Solid boolean(const Solid& a,const Solid& b,const char* kind,char sign,const cha
         } catch (const Error& f) {
             if (std::string(f.what()).rfind("result cannot be right",0)==0) throw;
         } catch (const std::exception&) {}
+        return r;
+    };
+    try {
+        // Separate parts and cavities are allowed (a union of separate solids, a difference that splits).
+        wkern::patches::Options o;
+        o.parts=true;
+        bool on_b=false;
+        o.on_b=&on_b;
+        std::optional<wkern::nurbs::Solid> difference;
+        if (rest) o.difference=&difference;
+        auto g=wkern::patches::boolean(shell_of(x),shell_of(y),sign,o);
+        // For a difference: every face of A lies (exactly) on the boundary of B and drops out: A is part of B.
+        if (g.fields.empty() && sign=='-' && on_b) return Solid();
+        // If the general B-rep has nothing left, that is no proof: a missed intersection line gives nothing too
+        // (an intersection of two cylinders that do intersect silently gave 0 that way). Only the exact kernel
+        // decides empty. Proven too: for an intersection, a plane that separates both solids (exact,
+        // patches::separated): they touch at most (a cube on a corner on a block, crossing bars that touch).
+        if (g.fields.empty() && sign=='*' && wkern::patches::separated(shell_of(x),shell_of(y))) return Solid();
+        if (g.fields.empty()) throw Error(std::string(what)+": empty solid in the general B-rep (not proven empty)");
+        Solid r=checked(std::move(g),sign);
+        if (difference && !difference->fields.empty())
+            try { *rest=checked(std::move(*difference),'-'); }
+            catch (const std::exception&) {} // the difference by itself tells why
         return r;
     } catch (const std::exception& e) {
         throw Error(std::string(what)+": "+e.what()+(reason.empty()?"":" (exact kernel: "+reason+")"));
@@ -484,7 +487,15 @@ const nurbs::Solid& shell_of(const State& t) {
         });
         t.shell=std::make_shared<const nurbs::Solid>(capture("conversion to the general B-rep",[&]{
             auto g=to_shell(hull);
-            return hull.hollow?parity::pack(g,"conversion to the general B-rep"):g;
+            if (hull.hollow) return parity::pack(std::move(g),"conversion to the general B-rep");
+            // Corners the exact kernel tells apart can be one point here.
+            const bool dropped=g.drop_collapsed();
+            g.check();
+            if (dropped) {
+                const auto m=g.measure_and_triangulate(false).m;
+                require(m.v>100*nurbs::Solid::resolution*m.a,"the solid is too thin to tell its faces apart");
+            }
+            return g;
         }));
     }
     return *t.shell;
@@ -522,14 +533,28 @@ std::vector<int> Display::triangle_faces() const {
 Solid::Solid()=default;
 Solid::Solid(std::shared_ptr<const State> t):t_(std::move(t)) {}
 
+namespace {
+// A primitive of which volume and area follow from its sizes: known at once, with room for the rounding of the formula and of the
+// sizes on the grid of the kernel.
+Solid measured(Solid s,double volume,double area) {
+    const auto& t=*s.state();
+    if (!t.brep) return s;
+    Mass m;
+    m.volume=volume; m.area=area;
+    m.volume_error=1e-13*volume; m.area_error=1e-13*area;
+    t.quadrature=std::make_shared<const Mass>(m);
+    return s;
+}
+}
 Solid Solid::block(P h,P m) {
     require(m.x>0 && m.y>0 && m.z>0,"block: sizes must be positive");
-    return base("block","[\"box\","+point(h)+","+point(m)+"]");
+    return measured(base("block","[\"box\","+point(h)+","+point(m)+"]"),m.x*m.y*m.z,2*(m.x*m.y+m.y*m.z+m.z*m.x));
 }
 Solid Solid::cylinder(P b,P axis,double r,double h) {
     require(r>0 && h>0,"cylinder: radius and height must be positive");
     require(length(axis)>0,"cylinder: zero axis");
-    return base("cylinder","[\"cyl\","+point(b)+","+number(r)+","+number(h)+","+point(direction_on_grid(axis))+"]");
+    return measured(base("cylinder","[\"cyl\","+point(b)+","+number(r)+","+number(h)+","+point(direction_on_grid(axis))+"]"),
+                    wkern::pi_d*r*r*h,2*wkern::pi_d*r*(r+h));
 }
 Solid Solid::cone(P b,P axis,double r0,double r1,double h) {
     require(r0>=0 && r1>=0 && r0+r1>0 && h>0,"cone: radii not negative, height positive");
@@ -539,7 +564,7 @@ Solid Solid::cone(P b,P axis,double r0,double r1,double h) {
 }
 Solid Solid::sphere(P c,double r) {
     require(r>0,"sphere: the radius must be positive");
-    return base("sphere","[\"sphere\","+point(c)+","+number(r)+"]");
+    return measured(base("sphere","[\"sphere\","+point(c)+","+number(r)+"]"),4./3*wkern::pi_d*r*r*r,4*wkern::pi_d*r*r);
 }
 Solid Solid::torus(P c,P axis,double R,double r) {
     require(r>0 && R>r,"torus: 0 < tube radius < large radius");
@@ -567,21 +592,10 @@ Solid Solid::extrusion(const Sketch& s,double d,double draft) {
     return Solid(capture("extrusion",[&]{ return freeform(wkern::rolling_ball::extrusion(read_json(j),true)); }));
 }
 Solid Solid::loft(const std::vector<Sketch>& sections) {
-    require(sections.size()>=2,"loft: at least two sections");
     return Solid(capture("loft",[&]{
         std::vector<std::vector<nurbs::Curve>> k;
-        for (auto& s:sections) {
-            k.push_back(curves(s));
-            require(k.back().size()==k.front().size(),"loft: sections with different node counts");
-        }
-        std::vector<wkern::free11::Patch> laps;
-        for (std::size_t i=0;i+1<k.size();++i)
-            for (std::size_t j=0;j<k[i].size();++j) {
-                auto a=k[i][j],b=k[i+1][j];
-                require(a.g==b.g && a.k==b.k,"loft: segment and arc at the same place in two sections");
-                laps.push_back(nurbs::ruled(a,b));
-            }
-        return freeform(wkern::patches::sew_patches(laps));
+        for (auto& s:sections) k.push_back(curves(s));
+        return freeform(wkern::patches::loft(k));
     }));
 }
 
@@ -639,6 +653,9 @@ Solid Solid::sweep_circle(P m,double r,const std::vector<P>& path,bool round) {
 Solid Solid::fuse(const Solid& b) const { return boolean(*this,b,"add",'+',"union"); }
 Solid Solid::difference(const Solid& b) const { return boolean(*this,b,"subtract",'-',"difference"); }
 Solid Solid::intersection(const Solid& b) const { return boolean(*this,b,"intersect",'*',"intersection"); }
+Solid intersection(const Solid& a,const Solid& b,std::optional<Solid>& difference) {
+    return boolean(a,b,"intersect",'*',"intersection",&difference);
+}
 
 Solid Solid::translated(P d) const {
     const auto& t=full(t_,"translate");
@@ -653,6 +670,7 @@ Solid Solid::translated(P d) const {
     }
     Motion b;
     b.d=np(d);
+    if (t.open) return capture("translate",[&]{ return parity::free_solid(apply_motion(shell_of(t),b),true); });
     return Solid(capture("translate",[&]{ return freeform(apply_motion(shell_of(t),b)); }));
 }
 Solid Solid::rotated(P p,P axis,double degrees) const {
@@ -673,6 +691,7 @@ Solid Solid::rotated(P p,P axis,double degrees) const {
         try { return remember(exact(std::move(ops))); } catch (const std::exception&) {}
     }
     const auto b=rotation(p,axis,degrees);
+    if (t.open) return capture("rotate",[&]{ return parity::free_solid(apply_motion(shell_of(t),b),true); });
     return remember(capture("rotate",[&]{ return freeform(apply_motion(shell_of(t),b)); }));
 }
 
@@ -919,18 +938,15 @@ Mass Solid::mass() const {
         }
         const auto& g=*t.shell;
         if (t.open) { parity::open_size(g,m); return 0; } // open faces: no volume
-        const auto b=g.measure_and_triangulate(false);
-        m.volume=b.m.v; m.area=b.m.a; m.volume_error=b.m.dv; m.area_error=b.m.da;
-        // The error bound of the quadrature plus that of approximated edges and faces (deviation in mm): an
-        // edge at most a beside the true one moves the volume by at most a x the area, and the area by at most
-        // a x the length of the edges (taken with a polygon of 16 pieces, generously).
+        m=quadrature_of(t);
+        // An approximated edge at most a (deviation, in mm) beside the true one moves the area by at most a x the length of the edges
+        // (taken with a polygon of 16 pieces, generously).
         if (g.deviation>0) {
             double length=0;
             for (auto& e:g.edges) {
                 NP previous=e.curve(0);
                 for (int i=1;i<=16;++i) { const NP q=e.curve(i/16.); length+=wkern::free11::norm(q-previous); previous=q; }
             }
-            m.volume_error+=g.deviation*m.area;
             m.area_error+=g.deviation*2*length;
         }
         m.exact=false;
@@ -939,6 +955,26 @@ Mass Solid::mass() const {
     });
     t.mass=std::make_shared<const Mass>(m);
     return m;
+}
+
+const Mass& quadrature_of(const State& t) {
+    if (!t.quadrature) {
+        Mass m;
+        if (t.brep || t.model || t.open) m=Solid(std::shared_ptr<const State>(&t,[](const State*){})).mass();
+        else {
+            const auto b=t.shell->measure_and_triangulate(false);
+            m.volume=b.m.v; m.area=b.m.a;
+            m.volume_error=b.m.dv+t.shell->deviation*b.m.a; // an approximated edge or face at most a beside the true one: at most a x the area
+            m.area_error=b.m.da;
+            m.exact=false;
+            m.centroid=cp(b.m.m/b.m.v);
+            double size=0;
+            for (auto& e:t.shell->edges) for (NP p:e.curve.p) size=std::max({size,std::abs(p.x),std::abs(p.y),std::abs(p.z)});
+            t.centroid=b.m.dm<=1e-9*size*b.m.v;
+        }
+        t.quadrature=std::make_shared<const Mass>(m);
+    }
+    return *t.quadrature;
 }
 
 Display Solid::display(double chord) const {

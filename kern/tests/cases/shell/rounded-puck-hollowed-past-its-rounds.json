@@ -1,0 +1,63 @@
+[
+ {
+  "name": "BB:shell/rounded-puck-hollowed-past-its-rounds",
+  "group": "brepbench shell",
+  "ops": [
+   [
+    "base",
+    [
+     "cyl",
+     [
+      0,
+      0,
+      0
+     ],
+     6,
+     10,
+     "z"
+    ]
+   ],
+   [
+    "fillet",
+    {
+     "kind": "edges",
+     "list": [
+      [
+       [
+        -6.0,
+        -6.0,
+        0.0
+       ],
+       [
+        6.0,
+        6.0,
+        0.0
+       ]
+      ],
+      [
+       [
+        -6.0,
+        -6.0,
+        10.0
+       ],
+       [
+        6.0,
+        6.0,
+        10.0
+       ]
+      ]
+     ]
+    },
+    2
+   ],
+   [
+    "shell",
+    {
+     "kind": "faces",
+     "points": []
+    },
+    3
+   ]
+  ]
+ }
+]

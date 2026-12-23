@@ -1,0 +1,62 @@
+[
+ {
+  "name": "BB:scale/box-screwed-inside-a-rod-a-hundred-times-larger",
+  "parameters": {},
+  "requirements": [],
+  "ops": [
+   [
+    "swept",
+    {
+     "tool": [
+      "cuboid",
+      [
+       250,
+       -50,
+       200
+      ],
+      [
+       350,
+       50,
+       300
+      ]
+     ],
+     "motion": [
+      "screw",
+      {
+       "axis": [
+        [
+         0,
+         0,
+         0
+        ],
+        [
+         0,
+         0,
+         1
+        ]
+       ],
+       "from": 0,
+       "to": 720,
+       "pitch": 400
+      }
+     ],
+     "workpiece": [
+      "cylinder",
+      [
+       0,
+       0,
+       0
+      ],
+      [
+       0,
+       0,
+       2000
+      ],
+      500
+     ],
+     "operation": "difference"
+    }
+   ]
+  ]
+ }
+]

@@ -145,7 +145,7 @@ private:
         for (P d:{P{1,0,0},P{0,1,0},P{0,0,1}}) {
             // The tangent is square to d where the normal of the cone, cos a (e cos x + f sin x) - sin a z, is square to n x d.
             const P w=uitp(n,d);
-            const double A=ca*inp(e,w),B=ca*inp(f,w),C=sa*inp(z,w),m=std::hypot(A,B);
+            const double A=ca*inp(e,w),B=ca*inp(f,w),C=sa*inp(z,w),m=wkern::dmath::hypot(A,B);
             if (m<=parallel || std::abs(C)>m) continue;
             const double x0=wkern::dmath::atan2(B,A),dx=wkern::dmath::atan2(std::sqrt((m-C)*(m+C)),C);
             for (double x:{x0-dx,x0+dx}) {
@@ -227,8 +227,14 @@ std::vector<Solid> enclosed(const std::vector<SurfaceShape>& surfaces) {
             for (P c:{low,high}) if (in_wall(f,k,k==0?c.x:k==1?c.y:c.z)) return false;
         return true;
     };
+    // Surfaces meant to pass through one curve do so up to rounding: what is left between them is thinner than points are told apart.
+    auto thin=[](const Solid& x) {
+        try { const Mass m=x.mass(); return 2*m.volume<=nurbs::Solid::resolution*m.area; }
+        catch (const Error&) { return false; } // not measured: it stays
+    };
     std::vector<Solid> out;
     for (auto& x:all) {
+        if (thin(x)) continue;
         if (clear(x)) out.push_back(x);
         else for (auto& p:parts(x)) if (clear(p)) out.push_back(p);
     }

@@ -1,0 +1,48 @@
+[
+ {
+  "name": "BB:swept/ellipsoid-pushed-aslant-through-plate",
+  "group": "brepbench swept",
+  "ops": [
+   [
+    "swept",
+    {
+     "tool": [
+      "ellipsoid",
+      [
+       -2,
+       -1.5,
+       -4
+      ],
+      [
+       3,
+       2,
+       1.5
+      ]
+     ],
+     "motion": [
+      "translate",
+      [
+       4,
+       3,
+       12
+      ]
+     ],
+     "workpiece": [
+      "cuboid",
+      [
+       -15,
+       -15,
+       0
+      ],
+      [
+       15,
+       15,
+       4
+      ]
+     ],
+     "operation": "difference"
+    }
+   ]
+  ]
+ }
+]

@@ -1,0 +1,30 @@
+[
+ {
+  "name": "BB:spline/pipe-on-planar-cubic",
+  "ops": [
+   [
+    "spline11",
+    "normal",
+    {
+     "radius": [
+      20
+     ],
+     "bezier_xyz": [
+      0,
+      0,
+      0,
+      12,
+      -16,
+      0,
+      32,
+      -16,
+      0,
+      44,
+      0,
+      0
+     ]
+    }
+   ]
+  ]
+ }
+]

@@ -1,0 +1,53 @@
+[
+ {
+  "name": "BB:shell/hemisphere-shelled-outward-open-at-its-dome-by-a-half",
+  "group": "brepbench shell",
+  "ops": [
+   [
+    "base",
+    [
+     "sphere",
+     [
+      0,
+      0,
+      0
+     ],
+     5
+    ]
+   ],
+   [
+    "intersect",
+    [
+     "box",
+     [
+      -6,
+      -6,
+      0
+     ],
+     [
+      12,
+      12,
+      6
+     ]
+    ]
+   ],
+   [
+    "shell",
+    {
+     "kind": "faces",
+     "points": [
+      [
+       3.061862178478973,
+       1.7677669529663687,
+       3.5355339059327378
+      ]
+     ]
+    },
+    0.5,
+    {
+     "side": "outside"
+    }
+   ]
+  ]
+ }
+]

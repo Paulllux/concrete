@@ -1,0 +1,43 @@
+[
+ {
+  "name": "BB:geometry/elliptic-hole",
+  "group": "brepbench geometry",
+  "ops": [
+   [
+    "nurbs"
+   ],
+   [
+    "base",
+    [
+     "box",
+     [
+      -12,
+      -8,
+      0
+     ],
+     [
+      24,
+      16,
+      8
+     ]
+    ]
+   ],
+   [
+    "subtract",
+    [
+     "ellipse_prism",
+     [
+      0,
+      0,
+      -1
+     ],
+     [
+      6,
+      3
+     ],
+     10
+    ]
+   ]
+  ]
+ }
+]

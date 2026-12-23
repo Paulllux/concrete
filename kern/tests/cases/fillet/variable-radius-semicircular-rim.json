@@ -1,0 +1,78 @@
+[
+ {
+  "name": "BB:fillet/variable-radius-semicircular-rim",
+  "group": "brepbench fillet",
+  "ops": [
+   [
+    "base",
+    [
+     "cyl",
+     [
+      0,
+      0,
+      0
+     ],
+     5,
+     6,
+     "z"
+    ]
+   ],
+   [
+    "intersect",
+    [
+     "box",
+     [
+      0,
+      -6,
+      -1
+     ],
+     [
+      6,
+      12,
+      8
+     ]
+    ]
+   ],
+   [
+    "fillet",
+    {
+     "kind": "edges",
+     "list": [
+      [
+       [
+        0.0,
+        -5.0,
+        6.0
+       ],
+       [
+        5.0,
+        5.0,
+        6.0
+       ]
+      ]
+     ]
+    },
+    {
+     "variation": [
+      [
+       [
+        0,
+        -5,
+        6
+       ],
+       1
+      ],
+      [
+       [
+        0,
+        5,
+        6
+       ],
+       2
+      ]
+     ]
+    }
+   ]
+  ]
+ }
+]

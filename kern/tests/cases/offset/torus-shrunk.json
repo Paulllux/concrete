@@ -1,0 +1,27 @@
+[
+ {
+  "name": "BB:offset/torus-shrunk",
+  "group": "brepbench offset",
+  "ops": [
+   [
+    "base",
+    [
+     "torus",
+     [
+      0,
+      0,
+      0
+     ],
+     10,
+     3,
+     0,
+     360
+    ]
+   ],
+   [
+    "offset",
+    -1.5
+   ]
+  ]
+ }
+]

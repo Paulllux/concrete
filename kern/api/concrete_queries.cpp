@@ -23,8 +23,9 @@ double size_of(const Display& w) {
 }
 // The mesh of a solid at a chord of 1e-4 of its size (first coarse, to know the size).
 Display fine_mesh(const Solid& l) {
-    const double m=size_of(l.display(0.5));
-    return l.display(std::max(1e-6,2e-4*m));
+    double& chord=l.state()->fine_chord;
+    if (!(chord>0)) chord=std::max(1e-6,2e-4*size_of(l.display(0.5)));
+    return l.display(chord);
 }
 P angle(const Display& w,std::uint32_t i) { return {w.points[3*i],w.points[3*i+1],w.points[3*i+2]}; }
 
@@ -271,25 +272,40 @@ Box bounds(const Solid& l,P ex,P ey,P ez) {
     require(std::abs(inp(ex,ey))<1e-12 && std::abs(inp(ey,ez))<1e-12 && std::abs(inp(ez,ex))<1e-12,"bounds: axes not perpendicular");
     return capture("bounds",[&]{
         const auto& g=shape(l,"bounds");
-        const Display w=fine_mesh(l);
-        const double chord=2e-4*size_of(w);
         const P axis[3]={ex,ey,ez};
         double lo[3],hi[3];
         for (int k=0;k<3;++k) { lo[k]=infinite; hi[k]=-infinite; }
         auto take=[&](P x) { for (int k=0;k<3;++k) { const double c=inp(x,axis[k]); lo[k]=std::min(lo[k],c); hi[k]=std::max(hi[k],c); } };
         for (auto& p:g.points) take(cp(p));
+        // With positive weights a curve or patch lies within the hull of its poles: can it reach beyond the bounds so far?
+        auto beyond=[&](const std::vector<NP>& poles,const std::vector<double>& weights,int k,double s) {
+            for (double x:weights) if (!(x>0)) return true;
+            for (auto& p:poles) if (const double c=inp(cp(p),axis[k]); s>0?c>hi[k]:c<lo[k]) return true;
+            return false;
+        };
         // Edges: the extreme along (and against) every axis on the curve.
-        for (auto& e:g.edges) for (int k=0;k<3;++k) for (double s:{1.,-1.}) {
+        for (auto& e:g.edges) for (int k=0;k<3;++k) for (double s:{1.,-1.}) if (beyond(e.curve.p,e.curve.w,k,s)) {
             const P a=mul(axis[k],s);
             take(cp(e.curve(minimize(e.curve,[&](NP p){ return -inp(cp(p),a); }))));
         }
         // Inside a face: where the normal lies along the axis (Newton on e.du = e.dv = 0), curved patches only.
+        auto face_beyond=[&](const nurbs::Field& v,int k,double s) {
+            for (std::size_t i=0;i<v.patch.p.size();++i) if (beyond(v.patch.p[i],v.patch.w[i],k,s)) return true;
+            return false;
+        };
+        auto candidate=[&](const nurbs::Field& v) {
+            if (!v.patch.gu || (v.analytic && (v.analytic->kind==1 || v.analytic->kind==2))) return false; // ruled surface: edge
+            for (int k=0;k<3;++k) if (face_beyond(v,k,1) || face_beyond(v,k,-1)) return true;
+            return false;
+        };
+        Display w; // the mesh only when a face needs it
+        if (std::any_of(g.fields.begin(),g.fields.end(),candidate)) w=fine_mesh(l);
+        const double chord=2e-4*size_of(w);
         for (auto& f:w.faces) {
             const auto& v=g.fields[std::size_t(f.id)];
-            if (!v.patch.gu) continue;
-            if (v.analytic && (v.analytic->kind==1 || v.analytic->kind==2)) continue; // ruled surface: edge
+            if (!candidate(v)) continue;
             const Surface dr(v,f.inner);
-            for (int k=0;k<3;++k) for (double s:{1.,-1.}) {
+            for (int k=0;k<3;++k) for (double s:{1.,-1.}) if (face_beyond(v,k,s)) {
                 const P a=mul(axis[k],s);
                 double ba=0,bb=0,bw=-infinite;
                 for (int i=0;i<=16;++i) for (int j=0;j<=16;++j) {

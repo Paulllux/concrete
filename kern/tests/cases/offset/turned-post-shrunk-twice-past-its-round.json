@@ -1,0 +1,62 @@
+[
+ {
+  "name": "BB:offset/turned-post-shrunk-twice-past-its-round",
+  "group": "brepbench offset",
+  "ops": [
+   [
+    "base",
+    [
+     "cyl",
+     [
+      0,
+      0,
+      0
+     ],
+     5,
+     6,
+     "z"
+    ]
+   ],
+   [
+    "add",
+    [
+     "cone",
+     [
+      0,
+      0,
+      6
+     ],
+     5,
+     2,
+     4,
+     "z"
+    ]
+   ],
+   [
+    "fillet",
+    {
+     "kind": "edges",
+     "list": [
+      [
+       [
+        -5.0,
+        -5.0,
+        6.0
+       ],
+       [
+        5.0,
+        5.0,
+        6.0
+       ]
+      ]
+     ]
+    },
+    1
+   ],
+   [
+    "offset",
+    -2
+   ]
+  ]
+ }
+]

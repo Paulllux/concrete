@@ -1,0 +1,62 @@
+[
+ {
+  "name": "BB:thicken/open-box-outward-sharp",
+  "group": "brepbench thicken",
+  "ops": [
+   [
+    "base",
+    [
+     "box",
+     [
+      0,
+      0,
+      0
+     ],
+     [
+      10,
+      10,
+      10
+     ]
+    ]
+   ],
+   [
+    "thicken",
+    {
+     "kind": "faces",
+     "points": [
+      [
+       5.0,
+       5.0,
+       0.0
+      ],
+      [
+       5.0,
+       0.0,
+       5.0
+      ],
+      [
+       10.0,
+       5.0,
+       5.0
+      ],
+      [
+       5.0,
+       10.0,
+       5.0
+      ],
+      [
+       0.0,
+       5.0,
+       5.0
+      ]
+     ]
+    },
+    1,
+    {
+     "side": "outside",
+     "join": "intersection"
+    }
+   ]
+  ]
+ }
+]

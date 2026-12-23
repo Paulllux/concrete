@@ -1,0 +1,34 @@
+[
+ {
+  "name": "BB:tangent/knife-edge-dish",
+  "group": "brepbench tangent",
+  "ops": [
+   [
+    "base",
+    [
+     "cyl",
+     [
+      0,
+      0,
+      0
+     ],
+     5,
+     10,
+     "z"
+    ]
+   ],
+   [
+    "subtract",
+    [
+     "sphere",
+     [
+      0,
+      0,
+      10
+     ],
+     5
+    ]
+   ]
+  ]
+ }
+]

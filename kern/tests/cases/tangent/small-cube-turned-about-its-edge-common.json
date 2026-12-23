@@ -1,0 +1,59 @@
+[
+ {
+  "name": "BB:tangent/small-cube-turned-about-its-edge-common",
+  "group": "brepbench tangent",
+  "ops": [
+   [
+    "base",
+    [
+     "box",
+     [
+      0,
+      0,
+      0
+     ],
+     [
+      0.001,
+      0.001,
+      0.001
+     ]
+    ]
+   ],
+   [
+    "intersect",
+    [
+     "rotate",
+     [
+      "box",
+      [
+       0,
+       0,
+       0
+      ],
+      [
+       0.001,
+       0.001,
+       0.001
+      ]
+     ],
+     [
+      0,
+      0,
+      1
+     ],
+     1.2,
+     [
+      0,
+      0,
+      0
+     ],
+     [
+      0,
+      0,
+      0
+     ]
+    ]
+   ]
+  ]
+ }
+]

@@ -1,0 +1,40 @@
+[
+ {
+  "name": "BB:tangent/small-cube-raised-a-hundredth-common",
+  "group": "brepbench tangent",
+  "ops": [
+   [
+    "base",
+    [
+     "box",
+     [
+      0,
+      0,
+      0
+     ],
+     [
+      0.0015,
+      0.0015,
+      0.0015
+     ]
+    ]
+   ],
+   [
+    "intersect",
+    [
+     "box",
+     [
+      0,
+      0,
+      1.5e-05
+     ],
+     [
+      0.0015,
+      0.0015,
+      0.0015
+     ]
+    ]
+   ]
+  ]
+ }
+]

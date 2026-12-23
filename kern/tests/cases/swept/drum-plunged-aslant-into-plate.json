@@ -1,0 +1,49 @@
+[
+ {
+  "name": "BB:swept/drum-plunged-aslant-into-plate",
+  "group": "brepbench swept",
+  "ops": [
+   [
+    "swept",
+    {
+     "tool": [
+      "cylinder",
+      [
+       6,
+       0,
+       -5
+      ],
+      [
+       14,
+       0,
+       -5
+      ],
+      2
+     ],
+     "motion": [
+      "translate",
+      [
+       2.4,
+       0,
+       7.631513611335565
+      ]
+     ],
+     "workpiece": [
+      "cuboid",
+      [
+       0,
+       -5,
+       0
+      ],
+      [
+       20,
+       5,
+       4
+      ]
+     ],
+     "operation": "difference"
+    }
+   ]
+  ]
+ }
+]

@@ -1,0 +1,36 @@
+[
+ {
+  "name": "BB:tangent/tangent-tee-common",
+  "group": "brepbench tangent",
+  "ops": [
+   [
+    "base",
+    [
+     "cyl",
+     [
+      -15,
+      0,
+      0
+     ],
+     5,
+     30,
+     "x"
+    ]
+   ],
+   [
+    "intersect",
+    [
+     "cyl",
+     [
+      0,
+      -15,
+      2
+     ],
+     3,
+     30,
+     "y"
+    ]
+   ]
+  ]
+ }
+]

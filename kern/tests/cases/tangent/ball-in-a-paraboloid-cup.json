@@ -1,0 +1,37 @@
+[
+ {
+  "name": "BB:tangent/ball-in-a-paraboloid-cup",
+  "group": "brepbench tangent",
+  "ops": [
+   [
+    "nurbs"
+   ],
+   [
+    "base",
+    [
+     "quadric",
+     [
+      1,
+      0,
+      -10,
+      0
+     ],
+     0,
+     5
+    ]
+   ],
+   [
+    "add",
+    [
+     "sphere",
+     [
+      0,
+      0,
+      5
+     ],
+     5
+    ]
+   ]
+  ]
+ }
+]

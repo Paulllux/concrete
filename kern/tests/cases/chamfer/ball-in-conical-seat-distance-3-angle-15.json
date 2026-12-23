@@ -1,0 +1,78 @@
+[
+ {
+  "name": "BB:chamfer/ball-in-conical-seat-distance-3-angle-15",
+  "group": "brepbench chamfer",
+  "ops": [
+   [
+    "base",
+    [
+     "cyl",
+     [
+      0,
+      0,
+      -6
+     ],
+     8,
+     11,
+     "z"
+    ]
+   ],
+   [
+    "subtract",
+    [
+     "cone",
+     [
+      0,
+      0,
+      1
+     ],
+     0,
+     12,
+     6,
+     "z"
+    ]
+   ],
+   [
+    "add",
+    [
+     "sphere",
+     [
+      0,
+      0,
+      0
+     ],
+     5
+    ]
+   ],
+   [
+    "chamfer",
+    {
+     "kind": "edges",
+     "list": [
+      [
+       [
+        -4.0,
+        -4.0,
+        3.0
+       ],
+       [
+        4.0,
+        4.0,
+        3.0
+       ]
+      ]
+     ]
+    },
+    {
+     "distance": 3,
+     "angle": 15,
+     "face": [
+      5.196152422706632,
+      2.9999999999999996,
+      4
+     ]
+    }
+   ]
+  ]
+ }
+]

@@ -1,0 +1,72 @@
+[
+ {
+  "name": "BB:edit/blind-bore-floor-bevel-deleted",
+  "group": "brepbench edit",
+  "ops": [
+   [
+    "base",
+    [
+     "box",
+     [
+      -10,
+      -10,
+      0
+     ],
+     [
+      20,
+      20,
+      10
+     ]
+    ]
+   ],
+   [
+    "subtract",
+    [
+     "cyl",
+     [
+      0,
+      0,
+      4
+     ],
+     4,
+     7,
+     "z"
+    ]
+   ],
+   [
+    "chamfer",
+    {
+     "kind": "edges",
+     "list": [
+      [
+       [
+        -4,
+        -4,
+        4
+       ],
+       [
+        4,
+        4,
+        4
+       ]
+      ]
+     ]
+    },
+    1
+   ],
+   [
+    "delete_faces",
+    {
+     "kind": "faces",
+     "points": [
+      [
+       3.5,
+       0,
+       4.5
+      ]
+     ]
+    }
+   ]
+  ]
+ }
+]

@@ -1,0 +1,50 @@
+[
+ {
+  "name": "BB:edit/shaft-round-groove-deleted",
+  "group": "brepbench edit",
+  "ops": [
+   [
+    "base",
+    [
+     "cyl",
+     [
+      0,
+      0,
+      0
+     ],
+     5,
+     20,
+     "z"
+    ]
+   ],
+   [
+    "subtract",
+    [
+     "torus",
+     [
+      0,
+      0,
+      10
+     ],
+     5,
+     1.5,
+     0,
+     360
+    ]
+   ],
+   [
+    "delete_faces",
+    {
+     "kind": "faces",
+     "points": [
+      [
+       3.5,
+       0,
+       10
+      ]
+     ]
+    }
+   ]
+  ]
+ }
+]

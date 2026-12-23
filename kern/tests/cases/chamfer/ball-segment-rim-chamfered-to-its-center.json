@@ -1,0 +1,67 @@
+[
+ {
+  "name": "BB:chamfer/ball-segment-rim-chamfered-to-its-center",
+  "group": "brepbench chamfer",
+  "ops": [
+   [
+    "base",
+    [
+     "sphere",
+     [
+      0,
+      0,
+      0
+     ],
+     5
+    ]
+   ],
+   [
+    "intersect",
+    [
+     "box",
+     [
+      -6,
+      -6,
+      -6
+     ],
+     [
+      12,
+      12,
+      9
+     ]
+    ]
+   ],
+   [
+    "chamfer",
+    {
+     "kind": "edges",
+     "list": [
+      [
+       [
+        -4.0,
+        -4.0,
+        3.0
+       ],
+       [
+        4.0,
+        4.0,
+        3.0
+       ]
+      ]
+     ]
+    },
+    {
+     "distances": [
+      4,
+      1
+     ],
+     "face": [
+      0.8660254037844387,
+      0.49999999999999994,
+      3
+     ]
+    }
+   ]
+  ]
+ }
+]

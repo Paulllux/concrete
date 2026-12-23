@@ -1,0 +1,36 @@
+[
+ {
+  "name": "BB:boolean/hemisphere",
+  "group": "brepbench boolean",
+  "ops": [
+   [
+    "base",
+    [
+     "sphere",
+     [
+      0,
+      0,
+      0
+     ],
+     5
+    ]
+   ],
+   [
+    "intersect",
+    [
+     "box",
+     [
+      -6,
+      -6,
+      0
+     ],
+     [
+      12,
+      12,
+      6
+     ]
+    ]
+   ]
+  ]
+ }
+]

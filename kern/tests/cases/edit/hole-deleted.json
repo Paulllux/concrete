@@ -1,0 +1,51 @@
+[
+ {
+  "name": "BB:edit/hole-deleted",
+  "group": "brepbench edit",
+  "ops": [
+   [
+    "base",
+    [
+     "box",
+     [
+      0,
+      0,
+      0
+     ],
+     [
+      20,
+      10,
+      10
+     ]
+    ]
+   ],
+   [
+    "subtract",
+    [
+     "cyl",
+     [
+      10,
+      5,
+      -1
+     ],
+     3,
+     12,
+     "z"
+    ]
+   ],
+   [
+    "delete_faces",
+    {
+     "kind": "faces",
+     "points": [
+      [
+       13,
+       5,
+       5
+      ]
+     ]
+    }
+   ]
+  ]
+ }
+]

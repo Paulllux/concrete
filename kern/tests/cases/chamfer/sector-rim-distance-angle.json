@@ -1,0 +1,84 @@
+[
+ {
+  "name": "BB:chamfer/sector-rim-distance-angle",
+  "group": "brepbench chamfer",
+  "parameters": {
+   "radius": 5,
+   "half_angle": 36.86989764584402,
+   "distance": 2,
+   "angle": 45
+  },
+  "kinds": {
+   "half_angle": "angle",
+   "angle": "angle"
+  },
+  "requirements": [
+   [
+    "=half_angle < 90",
+    "half angle of 90 degrees"
+   ],
+   [
+    "=radius > 0 and distance > 0 and angle > 0 and half_angle > 0",
+    "zero_size"
+   ]
+  ],
+  "ops": [
+   [
+    "base",
+    [
+     "sphere",
+     [
+      0,
+      0,
+      0
+     ],
+     "=radius"
+    ]
+   ],
+   [
+    "intersect",
+    [
+     "cone",
+     [
+      0,
+      0,
+      0
+     ],
+     0,
+     "=2*radius*tand(half_angle)",
+     "=2*radius",
+     "z"
+    ]
+   ],
+   [
+    "chamfer",
+    {
+     "kind": "edges",
+     "list": [
+      [
+       [
+        "=-radius*sind(half_angle)",
+        "=-radius*sind(half_angle)",
+        "=radius*cosd(half_angle)"
+       ],
+       [
+        "=radius*sind(half_angle)",
+        "=radius*sind(half_angle)",
+        "=radius*cosd(half_angle)"
+       ]
+      ]
+     ]
+    },
+    {
+     "distance": "=distance",
+     "angle": "=angle",
+     "face": [
+      "=radius*sind(half_angle)/2*cosd(30)",
+      "=radius*sind(half_angle)/2*sind(30)",
+      "=radius*cosd(half_angle)/2"
+     ]
+    }
+   ]
+  ]
+ }
+]

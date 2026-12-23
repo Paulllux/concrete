@@ -1,0 +1,57 @@
+[
+ {
+  "name": "BB:edit/frustum-rim-round-deleted",
+  "group": "brepbench edit",
+  "ops": [
+   [
+    "base",
+    [
+     "cone",
+     [
+      0,
+      0,
+      0
+     ],
+     6,
+     3,
+     6,
+     "z"
+    ]
+   ],
+   [
+    "fillet",
+    {
+     "kind": "edges",
+     "list": [
+      [
+       [
+        -3,
+        -3,
+        6
+       ],
+       [
+        3,
+        3,
+        6
+       ]
+      ]
+     ]
+    },
+    1
+   ],
+   [
+    "delete_faces",
+    {
+     "kind": "faces",
+     "points": [
+      [
+       2.9076971233692386,
+       0,
+       5.850650808352039
+      ]
+     ]
+    }
+   ]
+  ]
+ }
+]

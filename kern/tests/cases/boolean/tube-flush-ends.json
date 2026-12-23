@@ -1,0 +1,36 @@
+[
+ {
+  "name": "BB:boolean/tube-flush-ends",
+  "group": "brepbench boolean",
+  "ops": [
+   [
+    "base",
+    [
+     "cyl",
+     [
+      0,
+      0,
+      0
+     ],
+     5,
+     10,
+     "z"
+    ]
+   ],
+   [
+    "subtract",
+    [
+     "cyl",
+     [
+      0,
+      0,
+      0
+     ],
+     3,
+     10,
+     "z"
+    ]
+   ]
+  ]
+ }
+]

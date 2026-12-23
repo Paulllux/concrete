@@ -23,9 +23,9 @@ from . import _concrete
 Error = _concrete.Error
 
 __all__ = [
-    "Align", "Mode", "GeomType", "SortBy", "Keep", "Kind", "Select", "Vector", "Axis", "Plane", "Location", "Pos",
-    "Rot", "Part", "Sketch", "Face", "Edge", "ShapeList", "Box", "Cylinder", "Cone", "Sphere", "Torus",
-    "Rectangle", "Circle", "Polygon", "RegularPolygon", "extrude", "revolve", "fillet", "chamfer", "draft", "offset",
+    "Align", "Mode", "GeomType", "SortBy", "Keep", "Kind", "Side", "Select", "Vector", "Axis", "Plane", "Location", "Pos",
+    "Rot", "Part", "Sketch", "Face", "LooseFace", "Shell", "Edge", "ShapeList", "Box", "Cylinder", "Cone", "Sphere", "Torus",
+    "Rectangle", "Circle", "Polygon", "RegularPolygon", "Wire", "Line", "Polyline", "CenterArc", "Bezier", "extrude", "revolve", "fillet", "chamfer", "draft", "offset",
     "split", "mirror", "sweep", "loft", "BuildPart", "BuildSketch", "BuildLine", "Locations", "export_step",
     "export_stl", "parameters", "Dimension", "operation", "as_script", "Error", "sqrt", "sin", "cos", "tan", "MM",
 ]
@@ -77,6 +77,12 @@ class Kind(_Enum):
     ARC = 1
     INTERSECTION = 2
     TANGENT = 3
+
+
+class Side(_Enum):
+    LEFT = 0
+    RIGHT = 1
+    BOTH = 2
 
 
 class Select(_Enum):
@@ -856,6 +862,86 @@ def Torus(major_radius, minor_radius, minor_start_angle=0, minor_end_angle=360, 
     return _place_in_builder(p, rotation, mode)
 
 
+# ------------------------------------------------------------------ paths in a plane
+def _on_paths(method, *args):
+    return _json.loads(_concrete.solid(method, _json.dumps(args)))
+
+
+class Wire:
+    """Curves that follow each other: Wire([Line(a, b), CenterArc(...)])."""
+
+    def __init__(self, edges=()):
+        self.curves = [c for e in edges for c in e.curves]  # [{"g": degree, "k": knots, "p": poles, "w": weights}, ...]
+        self.deviation = 0.0
+
+    @staticmethod
+    def _of(curves, deviation=0.0):
+        w = Wire()
+        w.curves, w.deviation = curves, deviation
+        return w
+
+    def edges(self):
+        return ShapeList(Wire._of([c]) for c in self.curves)
+
+    @property
+    def length(self):
+        return _on_paths("length", self.curves)
+
+    @property
+    def is_closed(self):
+        return _math.dist(self.curves[0]["p"][0], self.curves[-1]["p"][-1]) < 1e-9
+
+    def start_point(self):
+        return Vector(*self.curves[0]["p"][0])
+
+    def end_point(self):
+        return Vector(*self.curves[-1]["p"][-1])
+
+    def offset_2d(self, distance, kind=Kind.ARC, side=Side.BOTH, normal=(0, 0, 1), tolerance=1e-3):
+        """The wires at this distance: none, one or more. A closed wire goes outward, with a negative distance inward. An open one
+        goes all round, or runs beside itself on the left or right (seen against `normal`; build123d: closed=False).
+        Lines and arcs are exact. A free curve becomes arcs within `tolerance`; `deviation` of a result says how far it may be off."""
+        if kind == Kind.TANGENT:
+            raise Error("offset_2d with Kind.TANGENT: not yet")
+        r = _on_paths("offset_2d", self.curves, float(distance), "arc" if kind == Kind.ARC else "intersection",
+                      side.name.lower(), _floats(normal), float(tolerance))
+        return ShapeList(Wire._of(p, r["deviation"]) for p in r["paths"])
+
+    def __repr__(self):
+        return f"Wire({len(self.curves)} edges, length {self.length:g}{', closed' if self.is_closed else ''})"
+
+
+def _floats(p):
+    return [float(x) for x in Vector(p)]
+
+
+def _curve(poles, degree, weights=None):
+    k = [0.0] * (degree + 1) + [1.0] * (degree + 1)
+    return {"g": degree, "k": k, "p": [_floats(p) for p in poles], "w": weights or [1.0] * len(poles)}
+
+
+def Line(start, end):
+    return Wire._of([_curve([start, end], 1)])
+
+
+def Polyline(*pts, close=False):
+    if len(pts) == 1:
+        pts = pts[0]
+    pts = list(pts) + ([pts[0]] if close else [])
+    return Wire._of([_curve([a, b], 1) for a, b in zip(pts, pts[1:])])
+
+
+def CenterArc(center, radius, start_angle, arc_size):
+    """In the plane z = constant, counterclockwise for a positive arc_size (degrees)."""
+    c, a, r = _floats(center), _angle_snap(start_angle), float(radius)
+    begin = [c[0] + r * a[0], c[1] + r * a[1], c[2]]
+    return Wire._of(_on_paths("arc", c, [0, 0, 1 if arc_size > 0 else -1], begin, abs(float(arc_size))))
+
+
+def Bezier(*cntl_pnts, weights=None):
+    return Wire._of([_curve(cntl_pnts, len(cntl_pnts) - 1, weights and [float(w) for w in weights])])
+
+
 # ------------------------------------------------------------------ sketches and extrude/revolve
 class Sketch:
     """A planar sketch: pieces (rectangle, circle, polygon) with + and -, on a plane (Plane, Pos, Rot)."""
@@ -1045,8 +1131,87 @@ class Face:
         out = ShapeList(e for e in self._part.edges() if self.name in _split(e.name.rsplit("~", 1)[0]))
         return out
 
+    @staticmethod
+    def sew_faces(faces, tolerance=1e-6):
+        """Loose faces (LooseFace) or open shells (Shell) that meet within the tolerance become shells: a list of Shell, with `moved`,
+        `left_out` and `apart` beside it. The tolerance only decides which edges belong together; where a shared edge lies follows
+        from the two surfaces. Ambiguous partners are refused, a hole stays a hole."""
+        given = list(faces)
+        if all(isinstance(f, LooseFace) for f in given):
+            solids, found = _concrete.solid("sew_faces", _json.dumps([[f._json() for f in given], float(tolerance)]))
+        elif all(isinstance(f, Shell) for f in given):
+            solids, found = _concrete.solid("sew_faces", _json.dumps([None, float(tolerance)]), *[f._solid for f in given])
+        else:
+            raise Error("sew_faces: only LooseFace, or only Shell")
+        return Sewn(solids, _json.loads(found))
+
     def __repr__(self):
         return f"Face({self.name})"
+
+
+class LooseFace:
+    """A face on its own, as an imported file gives it: LooseFace("cylinder", [wire, ...], axis=(0, 0, 1), radius=3).
+    Every wire closes and has the face on its left, seen from outside; `sense`: outside is the side of the normal of the surface (plane:
+    along `axis`; B-spline: du x dv; others: away from the axis or the center).
+
+    plane: o, axis; cylinder: o, axis, radius; cone: also half_angle; sphere: o, radius; torus: o, axis, radius (of the tube),
+    major_radius (negative: the inner part of a spindle torus); bspline: degree_u, degree_v, knots_u, knots_v, poles, weights."""
+
+    def __init__(self, kind, wires, sense=True, **surface):
+        self.kind = GeomType(kind) if isinstance(kind, str) else kind
+        self.wires, self.sense, self.surface = list(wires), bool(sense), surface
+
+    def _json(self):
+        placed = {"o": (0, 0, 0), "axis": (0, 0, 1), **self.surface}
+        plain = {k: _floats(v) if k in ("o", "axis", "x") else v for k, v in placed.items()}
+        return {"kind": self.kind.value, **plain, "sense": self.sense, "loops": [w.curves for w in self.wires]}
+
+
+class Shell:
+    """Faces that share edges, from Face.sew_faces: closed (a solid with its outside outside) or an open sheet."""
+
+    def __init__(self, solid, d):
+        self._solid = solid
+        self.is_closed = d["closed"]
+        self.face_numbers = d["face"]  # of the faces given
+        self._free = d["free_edges"]
+        self._mass = None
+
+    def _r(self, method, *args):
+        return _json.loads(_concrete.solid(method, _json.dumps(list(args)), self._solid))
+
+    def free_edges(self):
+        """The edges with one face, each as a wire: nothing when closed."""
+        return ShapeList(Wire._of([c]) for c in self._free)
+
+    def _measured(self):
+        if self._mass is None:
+            self._mass = self._r("mass")
+        return self._mass
+
+    @property
+    def area(self):
+        return self._measured()["area"]
+
+    @property
+    def volume(self):
+        if not self.is_closed:
+            raise Error("volume of an open shell")
+        return self._measured()["volume"]
+
+    def __repr__(self):
+        free = "closed" if self.is_closed else f"{len(self._free)} free edges"
+        return f"Shell({len(self.face_numbers)} faces, {free})"
+
+
+class Sewn(list):
+    """The shells of Face.sew_faces, with what there is to say about the edges."""
+
+    def __init__(self, solids, d):
+        super().__init__(Shell(s, x) for s, x in zip(solids, d["shells"]))
+        self.moved = d["moved"]  # the largest distance between a shared edge and the two edges given
+        self.left_out = d["left_out"]  # numbers of the faces given twice or without area
+        self.apart = d["apart"]  # edges within the tolerance that stay free: {"a", "b" (faces), "distance", "reason"}
 
 
 class Edge:
@@ -1238,7 +1403,10 @@ def draft(faces, neutral_plane, angle, label=""):
 
 def offset(objects=None, amount=0, openings=None, kind=Kind.ARC, side=None, closed=True, min_edge_length=None,
            mode=Mode.REPLACE):
-    """offset(part, amount, openings): with openings a shell (amount < 0: wall inward), otherwise an offset."""
+    """offset(part, amount, openings): with openings a shell (amount < 0: wall inward), otherwise an offset. Of a Wire the wires of
+    offset_2d."""
+    if isinstance(objects, Wire):
+        return objects.offset_2d(amount, kind, side or Side.BOTH)
     part = objects if isinstance(objects, Part) else _builder_part()
     connection = "arc" if kind == Kind.ARC else "intersection"
     if openings is not None:
@@ -1293,6 +1461,7 @@ def operation(part, name, recipe, references=()):
 
 
 def export_step(part, path):
+    """Of a Part or a Shell."""
     part._r("write_step", str(path))
     return True
 

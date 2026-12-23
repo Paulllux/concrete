@@ -1,0 +1,62 @@
+[
+ {
+  "name": "BB:swept/v-wheel-slid-across-block",
+  "group": "brepbench swept",
+  "ops": [
+   [
+    "swept",
+    {
+     "tool": [
+      "revolved",
+      [
+       -8,
+       0,
+       14
+      ],
+      [
+       0,
+       1,
+       0
+      ],
+      [
+       [
+        0,
+        6
+       ],
+       [
+        -1.7320508075688772,
+        3
+       ],
+       [
+        1.7320508075688772,
+        3
+       ]
+      ]
+     ],
+     "motion": [
+      "translate",
+      [
+       36,
+       0,
+       0
+      ]
+     ],
+     "workpiece": [
+      "cuboid",
+      [
+       0,
+       -5,
+       0
+      ],
+      [
+       20,
+       5,
+       10
+      ]
+     ],
+     "operation": "difference"
+    }
+   ]
+  ]
+ }
+]

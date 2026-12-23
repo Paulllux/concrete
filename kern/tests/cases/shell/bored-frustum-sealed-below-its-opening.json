@@ -1,0 +1,51 @@
+[
+ {
+  "name": "BB:shell/bored-frustum-sealed-below-its-opening",
+  "group": "brepbench shell",
+  "ops": [
+   [
+    "base",
+    [
+     "cone",
+     [
+      0,
+      0,
+      0
+     ],
+     6,
+     3,
+     4,
+     "z"
+    ]
+   ],
+   [
+    "subtract",
+    [
+     "cyl",
+     [
+      0,
+      0,
+      -1
+     ],
+     1,
+     6,
+     "z"
+    ]
+   ],
+   [
+    "shell",
+    {
+     "kind": "faces",
+     "points": [
+      [
+       1.7320508075688774,
+       0.9999999999999999,
+       4.0
+      ]
+     ]
+    },
+    1
+   ]
+  ]
+ }
+]

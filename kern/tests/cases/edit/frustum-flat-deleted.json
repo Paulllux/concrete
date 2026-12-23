@@ -1,0 +1,52 @@
+[
+ {
+  "name": "BB:edit/frustum-flat-deleted",
+  "group": "brepbench edit",
+  "ops": [
+   [
+    "base",
+    [
+     "cone",
+     [
+      0,
+      0,
+      0
+     ],
+     6,
+     3,
+     20,
+     "z"
+    ]
+   ],
+   [
+    "subtract",
+    [
+     "box",
+     [
+      -7,
+      -7,
+      -1
+     ],
+     [
+      14,
+      3,
+      22
+     ]
+    ]
+   ],
+   [
+    "delete_faces",
+    {
+     "kind": "faces",
+     "points": [
+      [
+       0,
+       -4,
+       5
+      ]
+     ]
+    }
+   ]
+  ]
+ }
+]

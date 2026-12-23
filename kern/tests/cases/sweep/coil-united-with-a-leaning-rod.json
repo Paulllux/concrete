@@ -1,0 +1,64 @@
+[
+ {
+  "name": "BB:sweep/coil-united-with-a-leaning-rod",
+  "parameters": {},
+  "requirements": [],
+  "ops": [
+   [
+    "swept",
+    {
+     "tool": [
+      "disk",
+      [
+       7,
+       0,
+       0.75
+      ],
+      [
+       0,
+       1,
+       0
+      ],
+      0.5
+     ],
+     "motion": [
+      "screw",
+      {
+       "axis": [
+        [
+         0,
+         0,
+         0
+        ],
+        [
+         0,
+         0,
+         1
+        ]
+       ],
+       "from": 0,
+       "to": 720,
+       "pitch": 2.5
+      }
+     ],
+     "workpiece": [
+      "cylinder_axis",
+      [
+       2.5,
+       -6.5,
+       0.5
+      ],
+      [
+       -1,
+       2.5,
+       1
+      ],
+      15,
+      2
+     ],
+     "operation": "union"
+    }
+   ]
+  ]
+ }
+]

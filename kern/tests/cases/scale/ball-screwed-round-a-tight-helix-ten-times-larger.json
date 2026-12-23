@@ -1,0 +1,43 @@
+[
+ {
+  "name": "BB:scale/ball-screwed-round-a-tight-helix-ten-times-larger",
+  "parameters": {},
+  "requirements": [],
+  "ops": [
+   [
+    "swept",
+    {
+     "tool": [
+      "sphere",
+      [
+       15,
+       0,
+       0
+      ],
+      20
+     ],
+     "motion": [
+      "screw",
+      {
+       "axis": [
+        [
+         0,
+         0,
+         0
+        ],
+        [
+         0,
+         0,
+         1
+        ]
+       ],
+       "from": 0,
+       "to": 720,
+       "pitch": 30
+      }
+     ]
+    }
+   ]
+  ]
+ }
+]

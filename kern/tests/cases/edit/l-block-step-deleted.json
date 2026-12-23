@@ -1,0 +1,60 @@
+[
+ {
+  "name": "BB:edit/l-block-step-deleted",
+  "group": "brepbench edit",
+  "ops": [
+   [
+    "base",
+    [
+     "prism_z",
+     [
+      [
+       0,
+       0
+      ],
+      [
+       20,
+       0
+      ],
+      [
+       20,
+       5
+      ],
+      [
+       5,
+       5
+      ],
+      [
+       5,
+       15
+      ],
+      [
+       0,
+       15
+      ]
+     ],
+     0,
+     8
+    ]
+   ],
+   [
+    "delete_faces",
+    {
+     "kind": "faces",
+     "points": [
+      [
+       5,
+       10,
+       4
+      ],
+      [
+       10,
+       5,
+       4
+      ]
+     ]
+    }
+   ]
+  ]
+ }
+]

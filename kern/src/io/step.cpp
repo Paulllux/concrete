@@ -657,8 +657,16 @@ struct Approximation {
         knots.push_back(l);
     }
     Approximation()=default;
-    Approximation(const Function& f,V p,V q,double tol) {
-        part(f,0,1,p,q,tol,0);
+    // kinks: places between 0 and 1, ascending, that get a knot of their own.
+    Approximation(const Function& f,V p,V q,double tol,const std::vector<double>& kinks={}) {
+        double from=0;
+        V start=p;
+        for (double t:kinks) if (t>from && t<1) {
+            const V v=f(t);
+            part(f,from,t,start,v,tol,0);
+            from=t; start=v;
+        }
+        part(f,from,1,start,q,tol,0);
         poles.push_back(q);
         knots.push_back(1);
     }
@@ -750,9 +758,10 @@ struct File {
             return std::pair{ordinal,data.size()-s.size()-2};
         }));
     }
-    Text vector(const char* type,V p,int dimension=3) {
-        return part(Text(type)+"('',("+number(p[0])+","+number(p[1])+(dimension==3?","+number(p[2]):"")+"))");
+    static Text vector_text(const char* type,V p,int dimension=3) {
+        return Text(type)+"('',("+number(p[0])+","+number(p[1])+(dimension==3?","+number(p[2]):"")+"))";
     }
+    Text vector(const char* type,V p,int dimension=3) { return part(vector_text(type,p,dimension)); }
     Text point(V p) { return vector("CARTESIAN_POINT",p); }
     Text direction(V z) { return vector("DIRECTION",one(z)); }
     Text base(V p,V z,V x) {
@@ -773,9 +782,11 @@ struct File {
     Text circle(V p,V n,V x,double r) {
         return set("CIRCLE('',"+base(p,n,x)+","+number(r)+")");
     }
-    Text spline(const Approximation& b,int dimension) {
+    // text: that of its control points, if it has been made already.
+    Text spline(const Approximation& b,int dimension,const List& text={}) {
         List p,k,m;
-        for (auto v:b.poles) p.push_back(vector("CARTESIAN_POINT",v,dimension));
+        if (text.empty()) for (auto v:b.poles) p.push_back(vector("CARTESIAN_POINT",v,dimension));
+        else for (const Text& t:text) p.push_back(part(t));
         for (double t:b.knots) {
             k.push_back(number(t));
             m.push_back(std::to_string(b.degree+(t==b.knots.front() || t==b.knots.back())));

@@ -1,0 +1,36 @@
+[
+ {
+  "name": "BB:tangent/crossed-cylinders-a-hair-deep-united",
+  "group": "brepbench tangent",
+  "ops": [
+   [
+    "base",
+    [
+     "cyl",
+     [
+      -13,
+      0,
+      0
+     ],
+     2,
+     26,
+     "x"
+    ]
+   ],
+   [
+    "add",
+    [
+     "cyl",
+     [
+      0,
+      -13,
+      7.499995
+     ],
+     5.5,
+     26,
+     "y"
+    ]
+   ]
+  ]
+ }
+]

@@ -1,8 +1,8 @@
 # Concrete
 
 **An exact, deterministic B-rep solid modeling kernel in C++17.**
-It builds 694 of the 695 cases of [brep-bench](https://brepbench.org) (version 1.23, December 2026), with the same result bit for
-bit on Windows and Linux.
+It builds all 705 cases of [brep-bench](https://brepbench.org) (version 1.23, December 2026), with the same result bit for bit on
+Windows and Linux.
 
 Concrete is the 3D kernel of my own drafting software for precast concrete, and it is open (MIT), so that
 others can use it and improve it.
@@ -61,7 +61,8 @@ A body is an immutable value. Every operation returns a new body:
 - chamfers with their own distances or angle per edge, draft of chosen faces;
 - profiles with holes along a path, extrusions up to a face;
 - offsetting and deleting chosen faces;
-- lofts, cutting with a plane, imprinting, filling and splitting closed volumes;
+- lofts through several sections, cutting with a plane, imprinting, filling and splitting closed volumes;
+- sewing loose faces into shells and solids, offsetting open and closed paths in the plane;
 - a face-by-face builder.
 
 From a body you get its mass properties, a triangle mesh with a fixed id per face and edge, and STEP or STL
@@ -93,7 +94,7 @@ brep-bench-concrete <category>/<case> out.stl [out.step]
 ```
 
 A recipe is the solid as a list of the kernel's operations, in JSON. The recipes for all brep-bench cases
-are in the brep-bench repository under `kernels/concrete/cases`.
+are in `kern/tests/cases`, and in the brep-bench repository under `kernels/concrete/cases`.
 
 ## Layout
 
@@ -101,6 +102,7 @@ are in the brep-bench repository under `kernels/concrete/cases`.
   `boolean`, `blend`, `offset`, `sweep`, `features`, `io` (STEP), `route` (recipes).
 - `kern/api`: the C++ API, the editable model (`model.h`) and the Python module.
 - `kern/apps`: the brep-bench runner.
+- `kern/tests`: the recipes of all cases with their outcomes on Windows, and a stress test with threads.
 - `algebra`: exact integer and rational arithmetic, polynomials, real algebraic numbers.
 - `torus`: torus intersections.
 - `frans`: semi-static floating-point filters.

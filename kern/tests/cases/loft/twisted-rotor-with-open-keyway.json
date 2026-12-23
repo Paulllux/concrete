@@ -1,0 +1,65 @@
+[
+ {
+  "name": "BB:loft/twisted-rotor-with-open-keyway",
+  "group": "brepbench loft",
+  "ops": [
+   [
+    "nurbs"
+   ],
+   [
+    "region",
+    [
+     [
+      [
+       -4,
+       -3
+      ],
+      [
+       4,
+       -3
+      ],
+      [
+       4,
+       3
+      ],
+      [
+       1,
+       3
+      ],
+      [
+       1,
+       2
+      ],
+      [
+       -1,
+       2
+      ],
+      [
+       -1,
+       3
+      ],
+      [
+       -4,
+       3
+      ]
+     ]
+    ]
+   ],
+   [
+    "subtract",
+    {
+     "center": [
+      0,
+      0
+     ],
+     "radius": 1
+    }
+   ],
+   [
+    "twist_z",
+    12,
+    270
+   ]
+  ]
+ }
+]

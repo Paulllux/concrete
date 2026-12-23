@@ -1,0 +1,76 @@
+[
+ {
+  "name": "BB:edit/l-block-inside-round-deleted",
+  "group": "brepbench edit",
+  "ops": [
+   [
+    "base",
+    [
+     "prism_z",
+     [
+      [
+       0,
+       0
+      ],
+      [
+       20,
+       0
+      ],
+      [
+       20,
+       5
+      ],
+      [
+       5,
+       5
+      ],
+      [
+       5,
+       15
+      ],
+      [
+       0,
+       15
+      ]
+     ],
+     0,
+     8
+    ]
+   ],
+   [
+    "fillet",
+    {
+     "kind": "edges",
+     "list": [
+      [
+       [
+        5,
+        5,
+        0
+       ],
+       [
+        5,
+        5,
+        8
+       ]
+      ]
+     ]
+    },
+    2
+   ],
+   [
+    "delete_faces",
+    {
+     "kind": "faces",
+     "points": [
+      [
+       5.8,
+       5.4,
+       4
+      ]
+     ]
+    }
+   ]
+  ]
+ }
+]

@@ -1,0 +1,69 @@
+[
+ {
+  "name": "BB:edit/rounded-frustum-top-round-deleted",
+  "group": "brepbench edit",
+  "ops": [
+   [
+    "base",
+    [
+     "cone",
+     [
+      0,
+      0,
+      0
+     ],
+     6,
+     3,
+     6,
+     "z"
+    ]
+   ],
+   [
+    "fillet",
+    {
+     "kind": "edges",
+     "list": [
+      [
+       [
+        -6,
+        -6,
+        0
+       ],
+       [
+        6,
+        6,
+        0
+       ]
+      ],
+      [
+       [
+        -3,
+        -3,
+        6
+       ],
+       [
+        3,
+        3,
+        6
+       ]
+      ]
+     ]
+    },
+    1.5
+   ],
+   [
+    "delete_faces",
+    {
+     "kind": "faces",
+     "points": [
+      [
+       2.861545685053858,
+       0,
+       5.77597621252806
+      ]
+     ]
+    }
+   ]
+  ]
+ }
+]

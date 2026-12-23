@@ -1,0 +1,52 @@
+[
+ {
+  "name": "BB:shell/hole-skin-merging-wall",
+  "group": "brepbench shell",
+  "ops": [
+   [
+    "base",
+    [
+     "box",
+     [
+      0,
+      0,
+      0
+     ],
+     [
+      20,
+      20,
+      10
+     ]
+    ]
+   ],
+   [
+    "subtract",
+    [
+     "cyl",
+     [
+      15.5,
+      10,
+      -1
+     ],
+     3,
+     12,
+     "z"
+    ]
+   ],
+   [
+    "shell",
+    {
+     "kind": "faces",
+     "points": [
+      [
+       2.0,
+       2.0,
+       10.0
+      ]
+     ]
+    },
+    1
+   ]
+  ]
+ }
+]

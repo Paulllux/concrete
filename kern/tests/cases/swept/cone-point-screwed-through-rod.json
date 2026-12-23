@@ -1,0 +1,63 @@
+[
+ {
+  "name": "BB:swept/cone-point-screwed-through-rod",
+  "group": "brepbench swept",
+  "ops": [
+   [
+    "swept",
+    {
+     "tool": [
+      "cone",
+      [
+       4,
+       0,
+       0
+      ],
+      [
+       12,
+       0,
+       0
+      ],
+      0,
+      4.618802153517006
+     ],
+     "motion": [
+      "screw",
+      {
+       "axis": [
+        [
+         0,
+         0,
+         0
+        ],
+        [
+         0,
+         0,
+         1
+        ]
+       ],
+       "from": -90,
+       "to": 1350,
+       "pitch": 6
+      }
+     ],
+     "workpiece": [
+      "cylinder",
+      [
+       0,
+       0,
+       0
+      ],
+      [
+       0,
+       0,
+       20
+      ],
+      5
+     ],
+     "operation": "difference"
+    }
+   ]
+  ]
+ }
+]

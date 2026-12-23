@@ -1,0 +1,57 @@
+[
+ {
+  "name": "BB:sweep/square-along-a-nearly-full-arc",
+  "group": "brepbench sweep",
+  "ops": [
+   [
+    "base",
+    [
+     "sweep",
+     {
+      "profile": [
+       [
+        "polygon",
+        [
+         [
+          9,
+          0,
+          -1
+         ],
+         [
+          11,
+          0,
+          -1
+         ],
+         [
+          11,
+          0,
+          1
+         ],
+         [
+          9,
+          0,
+          1
+         ]
+        ]
+       ]
+      ],
+      "path": [
+       "arc",
+       [
+        0,
+        0,
+        0
+       ],
+       [
+        0,
+        0,
+        1
+       ],
+       350
+      ]
+     }
+    ]
+   ]
+  ]
+ }
+]

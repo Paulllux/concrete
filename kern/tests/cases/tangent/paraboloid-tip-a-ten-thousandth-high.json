@@ -1,0 +1,32 @@
+[
+ {
+  "name": "BB:tangent/paraboloid-tip-a-ten-thousandth-high",
+  "group": "brepbench tangent",
+  "ops": [
+   [
+    "nurbs"
+   ],
+   [
+    "base",
+    [
+     "quadric",
+     [
+      1,
+      0,
+      -8,
+      0
+     ],
+     0,
+     8
+    ]
+   ],
+   [
+    "intersect",
+    [
+     "bottom",
+     0.0001
+    ]
+   ]
+  ]
+ }
+]

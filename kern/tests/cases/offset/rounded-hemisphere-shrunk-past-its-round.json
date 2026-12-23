@@ -1,0 +1,61 @@
+[
+ {
+  "name": "BB:offset/rounded-hemisphere-shrunk-past-its-round",
+  "group": "brepbench offset",
+  "ops": [
+   [
+    "base",
+    [
+     "sphere",
+     [
+      0,
+      0,
+      0
+     ],
+     5
+    ]
+   ],
+   [
+    "intersect",
+    [
+     "box",
+     [
+      -6,
+      -6,
+      0
+     ],
+     [
+      12,
+      12,
+      6
+     ]
+    ]
+   ],
+   [
+    "fillet",
+    {
+     "kind": "edges",
+     "list": [
+      [
+       [
+        -5.0,
+        -5.0,
+        0.0
+       ],
+       [
+        5.0,
+        5.0,
+        0.0
+       ]
+      ]
+     ]
+    },
+    1
+   ],
+   [
+    "offset",
+    -1.5
+   ]
+  ]
+ }
+]

@@ -1,0 +1,27 @@
+[
+ {
+  "name": "BB:loft/square-spire-on-four-guides",
+  "ops": [
+   [
+    "spline11",
+    "loft",
+    {
+     "rectangle_mirror_bezier": [
+      9,
+      9,
+      0,
+      15,
+      15,
+      8,
+      12,
+      12,
+      19,
+      0,
+      0,
+      24
+     ]
+    }
+   ]
+  ]
+ }
+]

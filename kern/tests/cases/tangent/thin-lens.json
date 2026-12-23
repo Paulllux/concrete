@@ -1,0 +1,32 @@
+[
+ {
+  "name": "BB:tangent/thin-lens",
+  "group": "brepbench tangent",
+  "ops": [
+   [
+    "base",
+    [
+     "sphere",
+     [
+      0,
+      0,
+      0
+     ],
+     5
+    ]
+   ],
+   [
+    "intersect",
+    [
+     "sphere",
+     [
+      9.999999,
+      0,
+      0
+     ],
+     5
+    ]
+   ]
+  ]
+ }
+]

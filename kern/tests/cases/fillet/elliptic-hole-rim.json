@@ -1,0 +1,48 @@
+[
+ {
+  "name": "BB:fillet/elliptic-hole-rim",
+  "group": "brepbench fillet",
+  "ops": [
+   [
+    "nurbs"
+   ],
+   [
+    "base",
+    [
+     "box",
+     [
+      -15,
+      -10,
+      0
+     ],
+     [
+      30,
+      20,
+      4
+     ]
+    ]
+   ],
+   [
+    "subtract",
+    [
+     "ellipse_prism",
+     [
+      0,
+      0,
+      0
+     ],
+     [
+      6,
+      3
+     ],
+     4
+    ]
+   ],
+   [
+    "fillet",
+    "hole_top",
+    1
+   ]
+  ]
+ }
+]

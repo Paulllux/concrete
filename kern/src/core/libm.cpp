@@ -526,7 +526,7 @@ double atan2(double y, double x) {
     const i32 hx = high(x), ix = hx & 0x7fffffff;
     const i32 hy = high(y), iy = hy & 0x7fffffff;
     const u32 lx = low(x), ly = low(y);
-    if (((hx - 0x3ff00000) | i32(lx)) == 0) return atan(y);  // x = 1
+    if (hx == 0x3ff00000 && lx == 0) return atan(y);           // x = 1
     const int m = ((hy >> 31) & 1) | ((hx >> 30) & 2);        // 2*sign(x) + sign(y)
     if ((u32(iy) | ly) == 0) {  // y = ±0
         switch (m) {

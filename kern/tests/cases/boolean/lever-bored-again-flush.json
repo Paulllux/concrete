@@ -1,0 +1,66 @@
+[
+ {
+  "name": "BB:boolean/lever-bored-again-flush",
+  "group": "brepbench boolean",
+  "ops": [
+   [
+    "base",
+    [
+     "cyl",
+     [
+      0,
+      0,
+      0
+     ],
+     12,
+     20,
+     "z"
+    ]
+   ],
+   [
+    "subtract",
+    [
+     "cyl",
+     [
+      0,
+      0,
+      -1
+     ],
+     8,
+     22,
+     "z"
+    ]
+   ],
+   [
+    "add",
+    [
+     "box",
+     [
+      0,
+      -5,
+      5
+     ],
+     [
+      40,
+      10,
+      10
+     ]
+    ]
+   ],
+   [
+    "subtract",
+    [
+     "cyl",
+     [
+      0,
+      0,
+      -1
+     ],
+     8,
+     22,
+     "z"
+    ]
+   ]
+  ]
+ }
+]

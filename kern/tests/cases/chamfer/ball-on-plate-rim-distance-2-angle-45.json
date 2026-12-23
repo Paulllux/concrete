@@ -1,0 +1,63 @@
+[
+ {
+  "name": "BB:chamfer/ball-on-plate-rim-distance-2-angle-45",
+  "group": "brepbench chamfer",
+  "ops": [
+   [
+    "base",
+    [
+     "cyl",
+     [
+      0,
+      0,
+      -6
+     ],
+     8,
+     6,
+     "z"
+    ]
+   ],
+   [
+    "add",
+    [
+     "sphere",
+     [
+      0,
+      0,
+      0
+     ],
+     5
+    ]
+   ],
+   [
+    "chamfer",
+    {
+     "kind": "edges",
+     "list": [
+      [
+       [
+        -5.0,
+        -5.0,
+        0.0
+       ],
+       [
+        5.0,
+        5.0,
+        0.0
+       ]
+      ]
+     ]
+    },
+    {
+     "distance": 2,
+     "angle": 45,
+     "face": [
+      5.629165124598852,
+      3.2499999999999996,
+      0
+     ]
+    }
+   ]
+  ]
+ }
+]

@@ -1,0 +1,36 @@
+[
+ {
+  "name": "BB:shell/cylinder-open-top",
+  "group": "brepbench shell",
+  "ops": [
+   [
+    "base",
+    [
+     "cyl",
+     [
+      0,
+      0,
+      0
+     ],
+     5,
+     10,
+     "z"
+    ]
+   ],
+   [
+    "shell",
+    {
+     "kind": "faces",
+     "points": [
+      [
+       0.8660254037844387,
+       0.49999999999999994,
+       10.0
+      ]
+     ]
+    },
+    1
+   ]
+  ]
+ }
+]

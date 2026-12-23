@@ -1,0 +1,59 @@
+[
+ {
+  "name": "BB:offset/rounded-puck-shrunk-by-its-rounds",
+  "group": "brepbench offset",
+  "ops": [
+   [
+    "base",
+    [
+     "cyl",
+     [
+      0,
+      0,
+      0
+     ],
+     6,
+     10,
+     "z"
+    ]
+   ],
+   [
+    "fillet",
+    {
+     "kind": "edges",
+     "list": [
+      [
+       [
+        -6.0,
+        -6.0,
+        0.0
+       ],
+       [
+        6.0,
+        6.0,
+        0.0
+       ]
+      ],
+      [
+       [
+        -6.0,
+        -6.0,
+        10.0
+       ],
+       [
+        6.0,
+        6.0,
+        10.0
+       ]
+      ]
+     ]
+    },
+    2
+   ],
+   [
+    "offset",
+    -2
+   ]
+  ]
+ }
+]

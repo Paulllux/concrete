@@ -1,0 +1,36 @@
+[
+ {
+  "name": "BB:tangent/cylinder-bored-to-a-thirty-thousandth-wall",
+  "group": "brepbench tangent",
+  "ops": [
+   [
+    "base",
+    [
+     "cyl",
+     [
+      0,
+      0,
+      0
+     ],
+     5,
+     10,
+     "z"
+    ]
+   ],
+   [
+    "subtract",
+    [
+     "cyl",
+     [
+      0,
+      0,
+      0
+     ],
+     4.99997,
+     10,
+     "z"
+    ]
+   ]
+  ]
+ }
+]

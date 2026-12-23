@@ -1,0 +1,23 @@
+[
+ {
+  "name": "BB:primitives/torus",
+  "group": "brepbench primitives",
+  "ops": [
+   [
+    "base",
+    [
+     "torus",
+     [
+      0,
+      0,
+      0
+     ],
+     10,
+     2,
+     0,
+     360
+    ]
+   ]
+  ]
+ }
+]

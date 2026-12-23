@@ -1,0 +1,38 @@
+[
+ {
+  "name": "BB:tangent/cone-hollowed-to-a-thousandth-wall",
+  "group": "brepbench tangent",
+  "ops": [
+   [
+    "base",
+    [
+     "cone",
+     [
+      0,
+      0,
+      0
+     ],
+     5,
+     0,
+     10,
+     "z"
+    ]
+   ],
+   [
+    "subtract",
+    [
+     "cone",
+     [
+      0,
+      0,
+      0
+     ],
+     4.999,
+     0,
+     10,
+     "z"
+    ]
+   ]
+  ]
+ }
+]

@@ -1,0 +1,55 @@
+[
+ {
+  "name": "BB:offset/grooved-drum-grown",
+  "group": "brepbench offset",
+  "ops": [
+   [
+    "base",
+    [
+     "cyl",
+     [
+      0,
+      0,
+      0
+     ],
+     10,
+     10,
+     "z"
+    ]
+   ],
+   [
+    "subtract",
+    [
+     "revolved",
+     [
+      [
+       7,
+       4.2
+      ],
+      [
+       11,
+       4.2
+      ],
+      [
+       11,
+       5.8
+      ],
+      [
+       7,
+       5.8
+      ]
+     ],
+     [
+      0,
+      0,
+      0
+     ]
+    ]
+   ],
+   [
+    "offset",
+    1
+   ]
+  ]
+ }
+]

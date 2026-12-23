@@ -1,0 +1,39 @@
+[
+ {
+  "name": "BB:tangent/torus-through-a-square-slab",
+  "group": "brepbench tangent",
+  "ops": [
+   [
+    "base",
+    [
+     "torus",
+     [
+      0,
+      0,
+      0
+     ],
+     10,
+     3,
+     45,
+     405
+    ]
+   ],
+   [
+    "add",
+    [
+     "box",
+     [
+      -13,
+      -13,
+      -1
+     ],
+     [
+      26,
+      26,
+      2
+     ]
+    ]
+   ]
+  ]
+ }
+]

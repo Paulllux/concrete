@@ -1,0 +1,49 @@
+[
+ {
+  "name": "BB:swept/end-mill-slid-across-block",
+  "group": "brepbench swept",
+  "ops": [
+   [
+    "swept",
+    {
+     "tool": [
+      "cylinder",
+      [
+       -5,
+       0,
+       7
+      ],
+      [
+       -5,
+       0,
+       15
+      ],
+      2
+     ],
+     "motion": [
+      "translate",
+      [
+       30,
+       0,
+       0
+      ]
+     ],
+     "workpiece": [
+      "cuboid",
+      [
+       0,
+       -5,
+       0
+      ],
+      [
+       20,
+       5,
+       10
+      ]
+     ],
+     "operation": "difference"
+    }
+   ]
+  ]
+ }
+]

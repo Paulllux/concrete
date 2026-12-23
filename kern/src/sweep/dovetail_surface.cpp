@@ -124,15 +124,44 @@ double check(const Sides& z,int N,double sense) {
 
 using UV=std::function<V2(double)>;
 using Afb=std::function<V2(double,double)>;
+// The Coons map for a face; an error waits until the map is asked for. kinks: lines in x and in y across which psi is only continuous.
+struct Map {Afb psi;std::array<std::vector<double>,2> kinks;int choices=0;bool tried=false;std::exception_ptr error;};
+// Consecutive pieces of a side end in the same vertex, each at the place that its own curve found there. The difference, a rounding of an
+// ill-conditioned curve, goes into the later piece, linearly.
+void join(Side& z) {
+    for(size_t j=1;j<z.piece.size();++j) {
+        const V2 gap=min(z.piece[j-1](1),z.piece[j](0));
+        if(gap[0]==0 && gap[1]==0) continue;
+        z.piece[j]=[f=z.piece[j],gap](double t){V2 p=f(t);return V2{p[0]+(1-t)*gap[0],p[1]+(1-t)*gap[1]};};
+    }
+}
+// The vertices (as the start of an edge) where the loop turns by more than 15 degrees towards its inside.
+std::vector<size_t> sharp(const std::vector<UV>& loop,double sense) {
+    auto touch=[](const UV& f,bool end) {
+        for(double h:{1./64,1./256,1./1024}) {
+            V2 d=end?min(f(1),f(1-h)):min(f(h),f(0));
+            if(length(d)>0) return d;
+        }
+        return V2{0,0};
+    };
+    std::vector<size_t> r;
+    const size_t n=loop.size();
+    for(size_t k=0;k<n;++k) {
+        V2 a=touch(loop[(k+n-1)%n],true),b=touch(loop[k],false);
+        if(dmath::atan2(sense*kr(a,b),a[0]*b[0]+a[1]*b[1])>15*PI/180) r.push_back(k);
+    }
+    return r;
+}
 // The best Coons map of the square onto the region within the loop (edges as curves in the parameters of the surface,
-// in the running direction), or empty.
-Afb find(const std::vector<UV>& loop,int& choices_from) {
+// in the running direction), or none. named: the edges meet by name, not by place, so their ends are joined first.
+// kinks: those of every edge.
+Map find(const std::vector<UV>& loop,bool named,const std::vector<std::vector<double>>& kinks={}) {
+    Map out;
     struct R_ {UV uv;};
     std::vector<R_> row;
     for(auto& f:loop) row.push_back({f});
     const size_t n=row.size();
-    choices_from=0;
-    if(n<4) return {};
+    if(n<4) return out;
     // the edges as polygons in the parameters (for finding the corners)
     constexpr int M=64;
     std::vector<std::vector<V2>> many(n);
@@ -143,22 +172,10 @@ Afb find(const std::vector<UV>& loop,int& choices_from) {
     }
     double area=0;
     for(auto& q:many) for(int i=0;i<M;++i) area+=kr(q[i],q[i+1]);
-    if(!(instr::abs(area)>0)) return {};
+    if(!(instr::abs(area)>0)) return out;
     const double sense=area>0?1:-1;
-    // turning angle at every vertex (start of edge k)
-    auto touch=[](const std::function<V2(double)>& f,bool end) {
-        for(double h:{1./64,1./256,1./1024}) {
-            V2 d=end?min(f(1),f(1-h)):min(f(h),f(0));
-            if(length(d)>0) return d;
-        }
-        return V2{0,0};
-    };
-    std::vector<size_t> cand;
-    for(size_t k=0;k<n;++k) {
-        V2 a=touch(row[(k+n-1)%n].uv,true),b=touch(row[k].uv,false);
-        if(dmath::atan2(sense*kr(a,b),a[0]*b[0]+a[1]*b[1])>15*PI/180) cand.push_back(k);
-    }
-    if(cand.size()<4 || cand.size()>14) return {};
+    const std::vector<size_t> cand=sharp(loop,sense);
+    if(cand.size()<4 || cand.size()>14) return out;
     // The sides for a choice of four corners (running direction). The transitions of a side lie at the ratios of the
     // lengths, or (variants 1-4) where its vertices are closest to the opposite side: then the rungs of the Coons map
     // are transverse in a strongly curved strip too (a face around the tongue of a swallowtail).
@@ -225,25 +242,61 @@ Afb find(const std::vector<UV>& loop,int& choices_from) {
         if(q>1e-3) choices.push_back({q,angle,variant});
     }
     std::stable_sort(choices.begin(),choices.end(),[](auto& x,auto& y){return x.q>y.q;});
-    choices_from=int(choices.size());
-    for(size_t i=0;i<choices.size() && i<3;++i) {
+    out.choices=int(choices.size());
+    for(size_t c=0;c<choices.size() && c<3;++c) {
         auto Z=std::make_shared<Sides>();
-        if(!sides(choices[i].angle,choices[i].variant,[&](size_t k){return row[k].uv;},*Z)) continue;
-        if(check(*Z,96,sense)>0) return [Z](double x,double y){return coons(*Z,x,y);};
+        if(!sides(choices[c].angle,choices[c].variant,[&](size_t k){return row[k].uv;},*Z)) continue;
+        if(named) for(Side& z:*Z) join(z);
+        if(!(check(*Z,96,sense)>0)) continue;
+        out.psi=[Z](double x,double y){return coons(*Z,x,y);};
+        // Lower and right run along x and y, upper and left against them.
+        if(!kinks.empty()) for(size_t i=0;i<4;++i) {
+            const Side& z=(*Z)[i];
+            size_t k=choices[c].angle[i];
+            for(size_t j=0;j<z.piece.size();++j,k=(k+1)%n) for(double t:kinks[k]) {
+                const double p=z.b[j]+t*(z.b[j+1]-z.b[j]);
+                out.kinks[i%2].push_back(i<2?p:1-p);
+            }
+        }
+        // With a knot of their own these keep the halving off the transitions between the pieces, so those get one too.
+        for(size_t i=0;i<4;++i) if(auto& q=out.kinks[i%2];!q.empty())
+            for(size_t j=1;j+1<(*Z)[i].b.size();++j) q.push_back(i<2?(*Z)[i].b[j]:1-(*Z)[i].b[j]);
+        for(auto& q:out.kinks) std::stable_sort(q.begin(),q.end());
+        return out;
     }
-    return {};
+    return out;
 }
 
-// The Coons map for a face; an error waits until the map is asked for.
-struct Map {Afb psi;int choices=0;bool tried=false;std::exception_ptr error;};
-Map map_of(const Face& v) {
+bool same_place(V3 a,V3 b) {return norm(a-b)<1e-9*std::max(1.,norm(b));}
+V2 clamped(V2 p) {return {std::clamp(p[0],0.,1.),std::clamp(p[1],0.,1.)};}
+// The place of a named edge in the parameters of its face. Its vertices are shared by patches that meet to their accuracy only, so they can
+// lie that little outside this one; the surface is then taken at the closest place inside (see own), which has to be on the edge too.
+UV within(const Shell& s,const Face& v,const LocalEdge& r) {
+    if(!r.id) return r.uv;
+    const auto& e=s.edges[size_t(instr::abs(r.id)-1)];
+    bool leaves=false;
+    for(int i=0;i<=64;++i) {
+        const double t=i/64.;
+        const V2 p=r.uv(t),q=clamped(p);
+        if(p==q) continue;
+        if(!same_place(v.f(q[0],q[1]),e.f(r.id>0?t:1-t))) return r.uv;
+        leaves=true;
+    }
+    return leaves?UV([uv=r.uv](double t){return clamped(uv(t));}):r.uv;
+}
+Map map_of(const Shell& s,const Face& v,bool named) {
     Map m;
     if(!v.f || v.uv.size()!=1 || v.pinch) return m;
-    m.tried=true;
     std::vector<UV> loop;
-    for(auto& r:edges(v,0)) loop.push_back(r.uv);
-    try {m.psi=find(loop,m.choices);}
+    std::vector<std::vector<double>> kinks;
+    for(auto& r:edges(v,0)) {
+        loop.push_back(named?within(s,v,r):r.uv);
+        kinks.push_back(r.id?s.edges[size_t(instr::abs(r.id)-1)].kinks:std::vector<double>{});
+        if(r.id<0) for(double& t:kinks.back()) t=1-t;
+    }
+    try {m=find(loop,named,kinks);}
     catch(...) {m.error=std::current_exception();}
+    m.tried=true;
     return m;
 }
 bool own(Shell& s,size_t fi,const Map& m) {
@@ -255,16 +308,64 @@ bool own(Shell& s,size_t fi,const Map& m) {
     Face& v=s.faces[fi];
     const Afb psi=m.psi;
     const Field f=v.f;
-    v.own=[f,psi](double x,double y){V2 p=psi(x,y);return f(std::clamp(p[0],0.,1.),std::clamp(p[1],0.,1.));};
+    v.own=[f,psi](double x,double y){const V2 p=clamped(psi(x,y));return f(p[0],p[1]);};
+    v.own_kinks=m.kinks;
     v.rule_check=false;
     if(trace()) std::cerr<<"own surface face "<<fi<<"\n";
     return true;
 }
 
+// A swallowtail is (3u^4+u^2 v, 4u^3+2uv, v) up to a diffeomorphism (Saji, Umehara, Yamada, arXiv:math/0503236, p. 1). Its double curve
+// v = -2u^2 is even in u there, so along it the front leaves the tip with speed zero, and against the direction of its one derivative.
+// Nor does a regular surface pass through the tip, for the mean curvature is unbounded there (the same, p. 18, corollary 3.5). A reader
+// that follows a loop from edge to edge then stays in the tip, where nothing tells it which way to go. It does not have to begin an edge
+// there if the loop begins with that edge; it reaches the tip along the other edges without trouble.
+void begin_at_tip(Face& v) {
+    if(v.apex.empty() || v.uv.size()!=1) return;
+    auto row=edges(v,0);
+    for(size_t k=1;k<row.size();++k) {
+        const UV& f=row[k].uv;
+        const V2 a=f(0);
+        if(std::none_of(v.apex.begin(),v.apex.end(),[&](V2 q) {return length(min(a,q))<1e-9;})) continue;
+        auto along=[&](double t) {const V2 p=f(t);return norm(v.f(p[0],p[1])-v.f(a[0],a[1]));};
+        constexpr double h=1./256;
+        if(!(along(h)<.3*along(2*h))) continue;            // a half at a normal speed, a quarter from speed zero
+        std::rotate(row.begin(),row.begin()+std::ptrdiff_t(k),row.end());
+        set(v,0,row);
+        return;
+    }
+}
+
+// The vertex at place t of an edge of the loop of a face with field g: its start, or a new one that splits it. -1: none can be made there.
+int vertex_on(Shell& s,const Field& g,const LocalEdge& r,double t) {
+    if(!r.id) return -1;
+    const auto& e=s.edges[size_t(instr::abs(r.id)-1)];
+    if(t==0) return r.id>0?e.a:e.b;
+    const V2 q=r.uv(t);
+    const V3 x=g(q[0],q[1]);
+    const double tr=closest_place(e.f,x);
+    if(!same_place(e.f(tr),x)) return -1;
+    s.points.push_back(e.f(tr));
+    const int iq=int(s.points.size())-1;
+    if(!edge_split(s,instr::abs(r.id)-1,tr,iq)) {s.points.pop_back();return -1;}
+    return iq;
+}
+UV chord(V2 a,V2 b) {return [a,b](double t){return V2{a[0]+t*(b[0]-a[0]),a[1]+t*(b[1]-a[1])};};}
+UV stretch(const UV& f,double a,double b) {return [f,a,b](double t){return f(a+t*(b-a));};}
+// The edge along the chord from a to b in the parameters of g, between two vertices. Gives its number.
+int chord_edge(Shell& s,const Field& g,V2 a,V2 b,int ia,int ib) {
+    const V3 xa=s.points[size_t(ia)],xb=s.points[size_t(ib)],ga=g(a[0],a[1]),gb=g(b[0],b[1]);
+    s.edges.push_back({ia,ib,[g,a,b,xa,xb,ga,gb](double t) {
+        const V2 q=chord(a,b)(t);
+        return g(q[0],q[1])+(1-t)*(xa-ga)+t*(xb-gb);
+    }});
+    return int(s.edges.size());
+}
+
 // A face around the tongue of a swallowtail can have a narrow neck (the double curve comes to 3e-3 from a side of the
 // patch): then the rungs of no Coons map are transverse. The face is split there along the shortest chord between two
 // parts of the loop that lie far apart along it (a straight line in the parameters), if both parts have a Coons map.
-bool neck(Shell& s,size_t fi) {
+bool neck(Shell& s,size_t fi,bool named) {
     if(!s.faces[fi].f || s.faces[fi].uv.size()!=1 || s.faces[fi].pinch) return false;
     auto row=edges(s.faces[fi],0);
     const size_t n=row.size();
@@ -325,52 +426,28 @@ bool neck(Shell& s,size_t fi) {
     }
     const V2 pa=row[ka].uv(ta),pb=row[kb].uv(tb);
     // the two loops in the parameters: A from pa along the loop to pb, then the chord back; B the rest
-    auto piece=[](const UV& f,double a,double b){return UV([f,a,b](double t){return f(a+t*(b-a));});};
-    auto chord=[](V2 a,V2 b){return UV([a,b](double t){return V2{a[0]+t*(b[0]-a[0]),a[1]+t*(b[1]-a[1])};});};
     std::vector<UV> A,B;
-    if(ta>0) A.push_back(piece(row[ka].uv,ta,1)); else A.push_back(row[ka].uv);
+    if(ta>0) A.push_back(stretch(row[ka].uv,ta,1)); else A.push_back(row[ka].uv);
     for(size_t k=ka+1;k<kb;++k) A.push_back(row[k].uv);
-    if(tb>0) A.push_back(piece(row[kb].uv,0,tb));
+    if(tb>0) A.push_back(stretch(row[kb].uv,0,tb));
     A.push_back(chord(pb,pa));
-    if(tb>0) B.push_back(piece(row[kb].uv,tb,1)); else B.push_back(row[kb].uv);
+    if(tb>0) B.push_back(stretch(row[kb].uv,tb,1)); else B.push_back(row[kb].uv);
     for(size_t k=(kb+1)%n;k!=ka;k=(k+1)%n) B.push_back(row[k].uv);
-    if(ta>0) B.push_back(piece(row[ka].uv,0,ta));
+    if(ta>0) B.push_back(stretch(row[ka].uv,0,ta));
     B.push_back(chord(pa,pb));
-    int ka_=0,kb_=0;
-    if(!find(A,ka_) || !find(B,kb_)) {
+    if(!find(A,named).psi || !find(B,named).psi) {
         if(trace()) std::cerr<<"neck face "<<fi<<": parts without a Coons map\n";
         return false;
     }
     // split: points (existing vertex or a new point on the edge), chord as new edge
     const Field g=s.faces[fi].f;
-    auto point=[&](size_t k,double t)->int {
-        const int id=row[k].id;
-        if(!id) return -1;
-        const auto& e=s.edges[instr::abs(id)-1];
-        if(t==0) return id>0?e.a:e.b;
-        const V2 q=row[k].uv(t);
-        const V3 x=g(q[0],q[1]);
-        const double tr=closest_place(e.f,x);
-        if(!(norm(e.f(tr)-x)<1e-9*std::max(1.,norm(x)))) return -1;
-        s.points.push_back(e.f(tr));
-        const int iq=int(s.points.size())-1;
-        if(!edge_split(s,instr::abs(id)-1,tr,iq)) {s.points.pop_back();return -1;}
-        return iq;
-    };
     // first check that both end points can be made (no collapsed edge)
     if(!row[ka].id || !row[kb].id) return false;
-    const int ia=point(ka,ta);
+    const int ia=vertex_on(s,g,row[ka],ta);
     if(ia<0) return false;
-    const int ib=point(kb,tb);
+    const int ib=vertex_on(s,g,row[kb],tb);
     if(ib<0) refuse("neck: second end of the chord not on its edge");
-    {
-        const V3 xa=s.points[ia],xb=s.points[ib],ga=g(pa[0],pa[1]),gb=g(pb[0],pb[1]);
-        s.edges.push_back({ia,ib,[g,pa,pb,xa,xb,ga,gb](double t) {
-            V2 q{pa[0]+t*(pb[0]-pa[0]),pa[1]+t*(pb[1]-pa[1])};
-            return g(q[0],q[1])+(1-t)*(xa-ga)+t*(xb-gb);
-        }});
-    }
-    const int ic=int(s.edges.size());
+    const int ic=chord_edge(s,g,pa,pb,ia,ib);
     // the loop after splitting: find the edges that end in ia and ib
     auto r2=edges(s.faces[fi],0);
     const size_t n2=r2.size();
@@ -394,29 +471,112 @@ bool neck(Shell& s,size_t fi) {
     if(trace()) std::cerr<<"neck face "<<fi<<": split into "<<fi<<" and "<<s.faces.size()-1<<", chord "<<norm(s.points[ia]-s.points[ib])<<"\n";
     return true;
 }
+// A face with three corners has no Coons map: from a point inside it a chord to the middle of every side makes three faces with four corners.
+// False, with the shell as it was, if one of the three has no map either.
+bool star(Shell& s,size_t fi) {
+    if(!s.faces[fi].f || s.faces[fi].uv.size()!=1 || s.faces[fi].pinch) return false;
+    const auto row=edges(s.faces[fi],0);
+    const size_t n=row.size();
+    constexpr int M=64;
+    std::vector<UV> loop;
+    for(auto& e:row) loop.push_back(e.uv);
+    double area=0;
+    for(auto& f:loop) for(int i=0;i<M;++i) area+=kr(f(double(i)/M),f(double(i+1)/M));
+    const auto corner=sharp(loop,area>0?1:-1);
+    if(corner.size()!=3) return false;
+    // The middle of every side by length, or a vertex close to it.
+    struct Middle {size_t k;double t;V2 p;};
+    std::array<Middle,3> middle;
+    V2 c{0,0};
+    for(size_t i=0;i<3;++i) {
+        std::vector<std::pair<size_t,double>> place;
+        std::vector<double> until{0};
+        for(size_t k=corner[i];k!=corner[(i+1)%3];k=(k+1)%n) for(int j=0;j<M;++j) {
+            place.push_back({k,double(j)/M});
+            until.push_back(until.back()+length(min(loop[k](double(j+1)/M),loop[k](double(j)/M))));
+        }
+        const size_t at=size_t(std::lower_bound(until.begin(),until.end(),.5*until.back())-until.begin());
+        auto [k,t]=place[std::min(at,place.size()-1)];
+        if(t<.1 && k!=corner[i]) t=0;
+        else if(t>.9 && (k+1)%n!=corner[(i+1)%3]) {t=0;k=(k+1)%n;}
+        if(!row[k].id) return false;
+        middle[i]={k,t,loop[k](t)};
+        const V2 a=loop[corner[i]](0);
+        for(size_t d=0;d<2;++d) c[d]+=(2*middle[i].p[d]+a[d])/9;
+    }
+    for(size_t i=0;i<3;++i) {
+        const Middle &a=middle[i],&b=middle[(i+1)%3];
+        std::vector<UV> part{stretch(loop[a.k],a.t,1)};
+        for(size_t k=(a.k+1)%n;k!=b.k;k=(k+1)%n) part.push_back(loop[k]);
+        if(b.t>0) part.push_back(stretch(loop[b.k],0,b.t));
+        part.push_back(chord(b.p,c));
+        part.push_back(chord(c,a.p));
+        if(!find(part,true).psi) {
+            if(trace()) std::cerr<<"star face "<<fi<<": part "<<i<<" without a Coons map\n";
+            return false;
+        }
+    }
+    const Field g=s.faces[fi].f;
+    std::array<int,3> v,spoke;
+    for(size_t i=0;i<3;++i) {
+        v[i]=vertex_on(s,g,row[middle[i].k],middle[i].t);
+        if(v[i]<0 && i==0) return false;
+        if(v[i]<0) refuse("star: end of a chord not on its edge");
+    }
+    s.points.push_back(g(c[0],c[1]));
+    const int center=int(s.points.size())-1;
+    for(size_t i=0;i<3;++i) spoke[i]=chord_edge(s,g,c,middle[i].p,center,v[i]);
+    const auto now=edges(s.faces[fi],0);
+    auto starts_at=[&](int vertex) {
+        for(size_t k=0;k<now.size();++k) if(now[k].id) {
+            const auto& e=s.edges[size_t(instr::abs(now[k].id)-1)];
+            if((now[k].id>0?e.a:e.b)==vertex) return k;
+        }
+        refuse("star: loop not found again after splitting");
+    };
+    const Face whole=s.faces[fi];
+    for(size_t i=0;i<3;++i) {
+        const size_t j=(i+1)%3,to=starts_at(v[j]);
+        std::vector<LocalEdge> part;
+        for(size_t k=starts_at(v[i]);k!=to;k=(k+1)%now.size()) part.push_back(now[k]);
+        part.push_back({-spoke[j],chord(middle[j].p,c)});
+        part.push_back({spoke[i],chord(c,middle[i].p)});
+        Face face=whole;
+        set(face,0,part);
+        if(i) s.faces.push_back(std::move(face)); else s.faces[fi]=std::move(face);
+    }
+    if(trace()) std::cerr<<"star face "<<fi<<": three faces\n";
+    return true;
+}
 }
 
 // Every free face with a swallowtail (Face::apex) or a fold in the surface (Face::fold) from first on gets a surface of
-// its own where possible.
-int own_surfaces(Shell& s,size_t first) {
+// its own where possible. named: the faces were made with names for their edges and vertices.
+int own_surfaces(Shell& s,size_t first,bool named) {
     std::vector<size_t> face;
     for(size_t fi=first;fi<s.faces.size();++fi)
         if((!s.faces[fi].apex.empty() || s.faces[fi].fold) && !s.faces[fi].uv.empty()) face.push_back(fi);
     // A map depends on the loops of its face alone. Look for all of them together; a neck changes the loops of other
     // faces too, so after the first one they are looked for one by one.
     std::vector<Map> map(face.size());
-    threads::for_all(face.size(),[&](size_t i){map[i]=map_of(s.faces[face[i]]);});
+    threads::for_all(face.size(),[&](size_t i){map[i]=map_of(s,s.faces[face[i]],named);});
     int n=0;
     bool split=false;
     for(size_t i=0;i<face.size();++i) {
         const size_t fi=face[i];
-        if(own(s,fi,split?map_of(s.faces[fi]):map[i])) {++n;continue;}
-        if(s.faces[fi].apex.empty()) continue;
+        if(own(s,fi,split?map_of(s,s.faces[fi],named):map[i])) {++n;continue;}
         const size_t created=s.faces.size();
-        if(!neck(s,fi)) continue;
+        if(named && star(s,fi)) {
+            split=true;
+            for(size_t k:{fi,created,created+1}) n+=own(s,k,map_of(s,s.faces[k],named));
+            continue;
+        }
+        if(s.faces[fi].apex.empty()) continue;
+        if(!neck(s,fi,named)) continue;
         split=true;
-        if(own(s,fi,map_of(s.faces[fi])) && own(s,created,map_of(s.faces[created]))) n+=2;
+        if(own(s,fi,map_of(s,s.faces[fi],named)) && own(s,created,map_of(s,s.faces[created],named))) n+=2;
     }
+    if(named) for(size_t fi=first;fi<s.faces.size();++fi) if(s.faces[fi].own) begin_at_tip(s.faces[fi]);
     return n;
 }
 }

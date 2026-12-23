@@ -73,8 +73,8 @@ double foot_on(const nurbs::Curve& k,NP q) {
     return t;
 }
 
-// The kernel's surface (rolling_ball::Surface).
-rb::Surface surface(const SurfaceShape& d,const std::string& what) {
+}
+rb::Surface parity::kernel(const SurfaceShape& d,const std::string& what) {
     rb::Surface r;
     if (d.kind==FaceKind::bspline) {
         r.kind=rb::Surface::spline;
@@ -113,13 +113,13 @@ rb::Surface surface(const SurfaceShape& d,const std::string& what) {
         require(d.radius>0,what+": sphere without radius");
         r.kind=rb::Surface::sphere; r.r=d.radius; break;
     case FaceKind::torus:
-        require(d.radius>0 && d.major_radius>0,what+": torus without radii");
+        require(d.radius>0 && (d.major_radius>0 || (d.major_radius<0 && -d.major_radius<d.radius)),what+": torus without radii");
         r.kind=rb::Surface::torus; r.r=d.radius; r.R=d.major_radius; break;
     default: require(false,what+": unknown surface");
     }
     return r;
 }
-
+namespace {
 double distance(const rb::Surface& d,NP q) {
     NP n;
     const NP v=d.foot(q,n,q);
@@ -165,64 +165,6 @@ struct Construction {
     std::vector<std::string> error;
     int seams=0;
 };
-
-// Seam edges: an edge that runs back and forth in the same loop (a cylinder lateral with a seam, as from a
-// conversion or OCCT) drops out; the loop becomes two: A n B -n C -> (C A) and (B). A lateral with a seam is
-// then a band with two loops, as Parasolid and the kernel know it.
-std::vector<std::vector<int>> without_seams(std::vector<std::vector<int>> loops,int& seams) {
-    for (bool more=true;more;) {
-        more=false;
-        for (std::size_t l=0;l<loops.size() && !more;++l) {
-            const std::vector<int> loop=loops[l];
-            for (std::size_t i=0;i<loop.size() && !more;++i)
-                for (std::size_t j=i+1;j<loop.size();++j) if (loop[j]==-loop[i]) {
-                    std::vector<int> b(loop.begin()+std::ptrdiff_t(i)+1,loop.begin()+std::ptrdiff_t(j));
-                    std::vector<int> ca(loop.begin()+std::ptrdiff_t(j)+1,loop.end());
-                    ca.insert(ca.end(),loop.begin(),loop.begin()+std::ptrdiff_t(i));
-                    loops.erase(loops.begin()+std::ptrdiff_t(l));
-                    if (!ca.empty()) loops.push_back(ca);
-                    if (!b.empty()) loops.push_back(b);
-                    ++seams;
-                    more=true;
-                    break;
-                }
-        }
-    }
-    return loops;
-}
-
-// The axis of a sphere is free: choose one whose poles lie far from the edge (a half sphere from Parasolid
-// sometimes has its poles exactly on the boundary circle). Candidates: the given axis, the x axis, the third
-// axis and the normals of the face's circle edges; the best has the largest smallest distance from the edge to
-// the axis (the first on a tie).
-void choose_sphere_axis(rb::Face& w,const rb::Hull& r,const std::vector<std::pair<std::pair<int,int>,EdgeShape>>& edges) {
-    // Order: the given axis, then the normals of the circle edges (the edge is then exactly a parallel circle),
-    // then the other axes of the surface.
-    std::vector<NP> axis{w.d.z};
-    std::vector<NP> q;
-    for (auto& loop:w.loops) for (int id:loop) {
-        const auto& k=r.edges[std::size_t(std::abs(id)-1)].k;
-        for (int i=0;i<16;++i) q.push_back(k(i/16.));
-        const auto& v=edges[std::size_t(std::abs(id)-1)].second;
-        if (v.kind==EdgeShape::circle && length(v.axis)>0) axis.push_back(np(mul(v.axis,1/length(v.axis))));
-    }
-    axis.push_back(w.d.x);
-    axis.push_back(wkern::free11::cross(w.d.z,w.d.x));
-    double best=-1;
-    NP pick=w.d.z;
-    for (auto a:axis) {
-        double m=1e300;
-        for (auto p:q) {
-            const NP d=p-w.d.o;
-            m=std::min(m,wkern::free11::norm(d-a*wkern::free11::dot(d,a)));
-        }
-        if (m>best*(1+1e-9)) { best=m; pick=a; }
-    }
-    if (!(pick==w.d.z)) {
-        w.d.z=pick;
-        w.d.x=np(perpendicular(cp(pick),cp(w.d.x)));
-    }
-}
 }
 
 static Construction construction(const std::vector<P>& points,
@@ -319,7 +261,7 @@ static Construction construction(const std::vector<P>& points,
     for (std::size_t f=0;f<faces.size();++f) {
         const std::string what="face "+nr(int(f));
         rb::Face w;
-        try { w.d=surface(faces[f].first.first,what); }
+        try { w.d=kernel(faces[f].first.first,what); }
         catch (const std::exception& e) { o.error.push_back(e.what()); continue; }
         w.sense=faces[f].first.second;
         w.loops=faces[f].second;
@@ -338,8 +280,15 @@ static Construction construction(const std::vector<P>& points,
             }
         }
         if (!(worst<=tol)) o.error.push_back(what+": edge "+nr(std::abs(which))+" lies "+mm(worst)+" mm off the surface (bound "+mm(tol)+" mm)");
-        w.loops=without_seams(std::move(w.loops),o.seams);
-        if (w.d.kind==rb::Surface::sphere) choose_sphere_axis(w,r,edges);
+        w.loops=rb::without_seams(std::move(w.loops),o.seams);
+        if (w.d.kind==rb::Surface::sphere) {
+            std::vector<NP> axis; // of the circles: such an edge is then exactly a parallel
+            for (auto& loop:w.loops) for (int id:loop) {
+                const auto& v=edges[std::size_t(std::abs(id)-1)].second;
+                if (v.kind==EdgeShape::circle && length(v.axis)>0) axis.push_back(np(mul(v.axis,1/length(v.axis))));
+            }
+            rb::choose_sphere_axis(w,r,axis);
+        }
         r.faces.push_back(std::move(w));
     }
     return o;
@@ -381,17 +330,16 @@ Mass mass_quadrature(const Solid& l) {
     const auto& t=*l.state();
     if (t.brep || t.model) return l.mass();
     require(!t.open,"mass: open sheet solid");
-    const auto& g=*t.shell;
-    Mass m;
-    capture("mass",[&]{
-        const auto b=g.measure_and_triangulate(false);
-        m.volume=b.m.v; m.area=b.m.a; m.volume_error=b.m.dv+g.deviation*b.m.a; m.area_error=b.m.da; // deviation: approximated faces, fitted curves
-        const auto q=g.moment();
-        m.centroid={q.x/m.volume,q.y/m.volume,q.z/m.volume};
-        m.exact=false; // inertia not computed
-        return 0;
+    return capture("mass",[&]{
+        if (quadrature_of(t); !t.centroid) { // measured again, with the moments deciding too
+            Mass m=*t.quadrature;
+            const auto q=t.shell->moment();
+            m.centroid={q.x/m.volume,q.y/m.volume,q.z/m.volume};
+            t.quadrature=std::make_shared<const Mass>(m);
+            t.centroid=true;
+        }
+        return *t.quadrature; // without inertia
     });
-    return m;
 }
 
 } // namespace concrete

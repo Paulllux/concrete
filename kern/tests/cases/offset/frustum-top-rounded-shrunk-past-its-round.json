@@ -1,0 +1,48 @@
+[
+ {
+  "name": "BB:offset/frustum-top-rounded-shrunk-past-its-round",
+  "group": "brepbench offset",
+  "ops": [
+   [
+    "base",
+    [
+     "cone",
+     [
+      0,
+      0,
+      0
+     ],
+     6,
+     3,
+     6,
+     "z"
+    ]
+   ],
+   [
+    "fillet",
+    {
+     "kind": "edges",
+     "list": [
+      [
+       [
+        -3.0,
+        -3.0,
+        6.0
+       ],
+       [
+        3.0,
+        3.0,
+        6.0
+       ]
+      ]
+     ]
+    },
+    1.5
+   ],
+   [
+    "offset",
+    -2
+   ]
+  ]
+ }
+]

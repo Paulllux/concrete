@@ -12,15 +12,22 @@
 // piece; those crossings (zeros of a polynomial in one variable, also in Bernstein form) are the start points.
 // If the subdivision does not succeed within the limit (a touching: a critical point of f on f = 0), refuse
 // with the reason. Sederberg and Meyers (1988), Sinha, Klassen and Wang (1985): a closed loop requires a
-// critical point.
+// critical point. Two patches without an implicit form: loop_lines, on their normals.
 #include "boolean/patches.h"
+#include "core/libm.h"
+#include "nurbs/box_tree.h"
 #include <algorithm>
 #include <cmath>
+#include <cstddef>
+#include <cstdio>
+#include <limits>
+#include <memory>
 #include <vector>
 
 namespace wkern::patches {
 using free11::Patch;
 using free11::P;
+using free11::pi;
 namespace {
 using H=std::array<double,4>; // homogeneous point (w x, w y, w z, w)
 
@@ -203,6 +210,291 @@ void zeros(std::vector<double> b,double t0,double t1,double eps,int depth,std::v
     zeros(l,t0,m,eps,depth+1,out,work);
     zeros(r,m,t1,eps,depth+1,out,work);
 }
+
+// ---- two patches, neither with an implicit form
+// The tangent of an intersection curve is na x nb. If the normals na of one piece and nb of the other stay within cones of half-angles
+// a and b whose axes make an angle g with a + b < g < pi - (a + b), then na x nb has a positive component along the cross product d of
+// the axes everywhere: projected on the plane of the axes a vector turns no further from its axis than its cone allows. The curve only
+// goes forward along d and cannot close. (Sederberg and Meyers 1988 for the cones; the direction d makes the argument hold for one
+// curve on its own, without a condition on the normals within one patch.)
+struct Cone { P axis; double angle=pi; };
+double angle_between(P a,P b) { return dmath::atan2(norm(cross(a,b)),dot(a,b)); }
+// A cone around directions; their combinations with positive coefficients lie in it as well (half-angle below a right angle).
+Cone cone_around(const std::vector<P>& d) {
+    double most=0;
+    for (P x:d) most=std::max(most,norm(x));
+    Cone c;
+    if (!(most>0)) return c;
+    P sum;
+    for (P x:d) if (const double n=norm(x); n>1e-13*most) sum=sum+x/n;
+    if (!(norm(sum)>0)) return c;
+    c.axis=sum/norm(sum);
+    double angle=0;
+    for (P x:d) if (norm(x)>1e-13*most) angle=std::max(angle,angle_between(c.axis,x));
+    if (angle<pi/2) c.angle=angle;
+    return c;
+}
+// W^2 times the derivative along u of a rational piece is a combination with positive coefficients of w1 w2 (P2 - P1), with the row of
+// P2 after that of P1; two pairs with their columns exchanged have the same coefficient, so they count as one vector.
+Cone tangents(const std::vector<std::vector<H>>& h,int axis) {
+    const std::size_t m=axis==0?h.size():h[0].size(),n=axis==0?h[0].size():h.size();
+    auto at=[&](std::size_t i,std::size_t j)->const H& { return axis==0?h[i][j]:h[j][i]; };
+    auto from_to=[](const H& a,const H& b) { return P{a[3]*b[0]-b[3]*a[0],a[3]*b[1]-b[3]*a[1],a[3]*b[2]-b[3]*a[2]}; };
+    std::vector<P> d;
+    for (std::size_t i=0;i<m;++i) for (std::size_t i2=i+1;i2<m;++i2) for (std::size_t j=0;j<n;++j) for (std::size_t j2=j;j2<n;++j2)
+        d.push_back(j==j2?from_to(at(i,j),at(i2,j)):from_to(at(i,j),at(i2,j2))+from_to(at(i,j2),at(i2,j)));
+    return cone_around(d);
+}
+// The normals of a piece: unit vectors within r1 and r2 of the axes t1 and t2 have a cross product within r1 + r2 + r1 r2 of t1 x t2.
+Cone normals(const std::vector<std::vector<H>>& h) {
+    const Cone u=tangents(h,0),v=tangents(h,1);
+    Cone c;
+    if (u.angle>=pi/2 || v.angle>=pi/2) return c;
+    const double r1=2*dmath::sin(u.angle/2),r2=2*dmath::sin(v.angle/2),off=r1+r2+r1*r2;
+    const P x=cross(u.axis,v.axis);
+    const double s=norm(x);
+    if (!(off<s)) return c;
+    c.axis=x/s;
+    c.angle=dmath::asin(off/s);
+    return c;
+}
+// De Casteljau: a piece before and after parameter t along u (axis 0) or v (axis 1).
+std::pair<Piece,Piece> divided(const Piece& s,int axis,double t) {
+    Piece l=s,r=s;
+    const std::size_t m=s.h.size(),k=s.h[0].size(),last=(axis==0?m:k)-1;
+    const double x=axis==0?(t-s.u0)/(s.u1-s.u0):(t-s.v0)/(s.v1-s.v0);
+    auto row=[&](auto& p,std::size_t i,std::size_t j)->auto& { return axis==0?p.h[i][j]:p.h[j][i]; };
+    for (std::size_t j=0;j<(axis==0?k:m);++j) {
+        std::vector<H> b;
+        for (std::size_t i=0;i<=last;++i) b.push_back(row(s,i,j));
+        for (std::size_t c=0;c<=last;++c) {
+            row(l,c,j)=b[0]; row(r,last-c,j)=b[last-c];
+            for (std::size_t i=0;i+c<last;++i) for (std::size_t d=0;d<4;++d) b[i][d]=(1-x)*b[i][d]+x*b[i+1][d];
+        }
+    }
+    if (axis==0) l.u1=r.u0=t; else l.v1=r.v0=t;
+    return {std::move(l),std::move(r)};
+}
+// A piece of a patch with its box, its normals and, when asked for, its halves.
+struct Node {
+    Piece s;
+    box_tree::Box box;
+    Cone n;
+    double size=0;
+    int longest=0; // the parameter along which it is halved
+    std::unique_ptr<Node> half[2];
+    explicit Node(Piece piece):s(std::move(piece)) {
+        const std::size_t m=s.h.size(),k=s.h[0].size();
+        auto at=[&](std::size_t i,std::size_t j) { const H& q=s.h[i][j]; return P{q[0]/q[3],q[1]/q[3],q[2]/q[3]}; };
+        double along[2]={0,0},bend[2]={0,0};
+        for (std::size_t i=0;i<m;++i) for (std::size_t j=0;j<k;++j) {
+            box.take(at(i,j));
+            if (i) along[0]=std::max(along[0],norm(at(i,j)-at(i-1,j)));
+            if (j) along[1]=std::max(along[1],norm(at(i,j)-at(i,j-1)));
+            if (i>1) bend[0]=std::max(bend[0],norm(at(i,j)-at(i-1,j)*2+at(i-2,j)));
+            if (j>1) bend[1]=std::max(bend[1],norm(at(i,j)-at(i,j-1)*2+at(i,j-2)));
+        }
+        size=norm(box.hi-box.lo);
+        n=normals(s.h);
+        // As long as the normals spread, across the bend; after that across the length.
+        const double* by=n.angle>.3 && std::max(bend[0],bend[1])>1e-9*size?bend:along;
+        longest=by[0]*double(m-1)>=by[1]*double(k-1)?0:1;
+    }
+    Node& part(int side) {
+        if (!half[0]) {
+            auto [l,r]=divided(s,longest,longest==0?(s.u0+s.u1)/2:(s.v0+s.v1)/2);
+            half[0]=std::make_unique<Node>(std::move(l));
+            half[1]=std::make_unique<Node>(std::move(r));
+        }
+        return *half[side];
+    }
+    // How far the piece can stray from a plane, at least a twentieth of its size: the piece that strays most is halved first.
+    double stray() const { return size*std::max(n.angle,.05); }
+    bool small() const { return s.u1-s.u0<1e-9 || s.v1-s.v0<1e-9; }
+};
+// The two pieces lie on either side of a plane across n.
+bool apart_along(const Node& a,const Node& b,P n) {
+    double lo[2]={1e300,1e300},hi[2]={-1e300,-1e300};
+    for (int z=0;z<2;++z) for (auto& row:(z?b:a).s.h) for (auto& q:row) {
+        const double d=(q[0]*n.x+q[1]*n.y+q[2]*n.z)/q[3];
+        lo[z]=std::min(lo[z],d); hi[z]=std::max(hi[z],d);
+    }
+    const double noise=1e-14*(std::max(std::abs(hi[0]),std::abs(lo[0]))+std::max(std::abs(hi[1]),std::abs(lo[1])));
+    return lo[0]>hi[1]+noise || lo[1]>hi[0]+noise;
+}
+// The side of a piece where the parameter `axis` is fixed at its start or end, as a curve.
+LoopLine side_of(const Piece& s,int axis,bool end) {
+    LoopLine r;
+    r.axis=axis;
+    r.fixed=axis==0?(end?s.u1:s.u0):(end?s.v1:s.v0);
+    r.t0=axis==0?s.v0:s.u0; r.t1=axis==0?s.v1:s.u1;
+    const std::size_t n=axis==0?s.h[0].size():s.h.size(),fixed=!end?0:axis==0?s.h.size()-1:s.h[0].size()-1;
+    r.k.g=int(n)-1;
+    r.k.k.assign(2*n,0.);
+    std::fill(r.k.k.begin()+std::ptrdiff_t(n),r.k.k.end(),1.);
+    for (std::size_t j=0;j<n;++j) {
+        const H& q=axis==0?s.h[fixed][j]:s.h[j][fixed];
+        r.k.p.push_back({q[0]/q[3],q[1]/q[3],q[2]/q[3]});
+        r.k.w.push_back(q[3]);
+    }
+    return r;
+}
+// How far the two pieces reach into each other across n.
+double overlap_along(const Node& a,const Node& b,P n) {
+    double lo[2]={1e300,1e300},hi[2]={-1e300,-1e300};
+    for (int z=0;z<2;++z) for (auto& row:(z?b:a).s.h) for (auto& q:row) {
+        const double d=(q[0]*n.x+q[1]*n.y+q[2]*n.z)/q[3];
+        lo[z]=std::min(lo[z],d); hi[z]=std::max(hi[z],d);
+    }
+    return std::min(hi[0],hi[1])-std::max(lo[0],lo[1]);
+}
+struct LoopSearch {
+    // A piece of a with the pieces b it meets, and a spot of such pieces: how far they overlap, the largest angle between their normals and
+    // how fast the normals turn.
+    struct Spot {
+        box_tree::Box box;
+        double size=0,overlap=0,between=0,spread=0;
+        void take(const Spot& t) {
+            box.take(t.box);
+            size=std::max(size,t.size); overlap=std::max(overlap,t.overlap); between=std::max(between,t.between); spread=std::max(spread,t.spread);
+        }
+        double width() const { return norm(box.hi-box.lo); }
+        // How deep the surfaces can reach into each other inside a loop in here. On the loop they meet, and from there they part no faster
+        // than their normals differ.
+        double depth() const { const double w=width(); return overlap+w*(between+w*spread); }
+    };
+    double rounding=0; // of a control point, amply: pieces that overlap no more than this cannot be told apart by dividing further
+    static constexpr unsigned crossing=1,touching=2;
+    LoopLines out;
+    std::vector<Spot> touches,crossings;
+    int budget=40000;
+    void undecided() { out.decided=false; out.reason="closed intersection loop cannot be excluded (the surfaces touch, or nearly)"; }
+    static Spot spot(const Node& a,const std::vector<Node*>& near) {
+        Spot t;
+        t.box=a.box;
+        t.size=a.size;
+        for (const Node* q:near) {
+            const double g=angle_between(a.n.axis,q->n.axis);
+            t.take({q->box,q->size,overlap_along(a,*q,a.n.axis),std::min(g,pi-g),(a.n.angle+q->n.angle)/std::min(a.size,q->size)});
+        }
+        return t;
+    }
+    // The pieces of b that a may meet.
+    static std::vector<Node*> meeting(const Node& a,const std::vector<Node*>& b) {
+        std::vector<Node*> near;
+        for (Node* q:b) {
+            if (!box_tree::touches(a.box,q->box,0)) continue;
+            if ((a.n.angle<pi/2 && apart_along(a,*q,a.n.axis)) || (q->n.angle<pi/2 && apart_along(a,*q,q->n.axis))) continue;
+            near.push_back(q);
+        }
+        return near;
+    }
+    // The pieces that stray furthest from a plane in halves, the others as they are.
+    static std::vector<Node*> halved(const std::vector<Node*>& near,double most) {
+        std::vector<Node*> b;
+        for (Node* q:near)
+            if (q->stray()>=.5*most) { b.push_back(&q->part(0)); b.push_back(&q->part(1)); }
+            else b.push_back(q);
+        return b;
+    }
+    static double most_stray(const std::vector<Node*>& near) {
+        double most=0;
+        for (const Node* q:near) most=std::max(most,q->stray());
+        return most;
+    }
+    // Do they still meet after a few more halvings? Beside a touch point pieces of every size turn away from each other without meeting.
+    static bool meets(Node& a,const std::vector<Node*>& b,int levels) {
+        const auto near=meeting(a,b);
+        if (near.empty() || !levels) return !near.empty();
+        const double most=most_stray(near);
+        if (a.stray()>=most) return meets(a.part(0),near,levels-1) || meets(a.part(1),near,levels-1);
+        return meets(a,halved(near,most),levels-1);
+    }
+    // Does the intersection with the pieces b run through a (crossing), do they touch in it, or neither? The dividing lines that a closed
+    // loop has to cross are then in out. Not those between two pieces that only touch: see settle.
+    unsigned active(Node& a,std::vector<Node*> b) {
+        while (out.decided) {
+            const auto near=meeting(a,b);
+            if (near.empty()) return 0;
+            // One cone around the normals of all pieces b.
+            Cone c;
+            P sum;
+            double widest=0;
+            const double most=most_stray(near);
+            for (Node* q:near) { widest=std::max(widest,q->n.angle); sum=sum+q->n.axis; }
+            const bool cones=a.n.angle<pi/2 && widest<pi/2 && norm(sum)>0;
+            if (cones) {
+                c.axis=sum/norm(sum);
+                c.angle=0;
+                for (Node* q:near) c.angle=std::max(c.angle,angle_between(c.axis,q->n.axis)+q->n.angle);
+                const double g=angle_between(a.n.axis,c.axis),both=a.n.angle+c.angle+1e-9;
+                if (c.angle<pi/2 && both<g && g<pi-both) {
+                    if (!meets(a,near,8)) return 0;
+                    crossings.push_back(spot(a,near));
+                    return crossing;
+                }
+            }
+            budget-=int(near.size());
+            if (cones) if (const Spot t=spot(a,near); t.overlap<=rounding && t.depth()<=.01*nurbs::Solid::resolution) {
+                touches.push_back(t);
+                return touching;
+            }
+            if (budget<0 || a.small() || std::any_of(near.begin(),near.end(),[](Node* q) { return q->small(); })) {
+                if (environment_set("WKERN_ROUND_TRACE")) {
+                    std::fprintf(stderr,"loops: undecided, budget %d, piece (%g..%g, %g..%g) size %g cone %g against %zu pieces\n",budget,a.s.u0,a.s.u1,a.s.v0,a.s.v1,a.size,a.n.angle,near.size());
+                    for (std::size_t i=0;i<near.size() && i<4;++i)
+                        std::fprintf(stderr,"   piece (%g..%g, %g..%g) size %g cone %g, normals %g apart\n",near[i]->s.u0,near[i]->s.u1,near[i]->s.v0,near[i]->s.v1,near[i]->size,
+                                     near[i]->n.angle,angle_between(a.n.axis,near[i]->n.axis));
+                }
+                undecided();
+                return 0;
+            }
+            if (a.stray()>=most) {
+                const unsigned l=active(a.part(0),near),r=active(a.part(1),near);
+                if (l && r && ((l|r)&crossing)) out.lines.push_back(side_of(a.part(0).s,a.longest,true));
+                return l|r;
+            }
+            b=halved(near,most);
+        }
+        return 0;
+    }
+    // A loop that crosses none of the lines lies inside one connected spot of touching pieces. If its depth is within the resolution of the
+    // solid, that is a point where the surfaces touch, and a touch point is no curve. Pieces of nearly that size beside it, in which the
+    // normals did decide, belong to the spot; if the intersection goes on from there, it is no touch point.
+    void settle() {
+        if (!touches.empty()) settle_touches();
+        for (auto& t:crossings) out.pieces.push_back(t.box);
+    }
+    void settle_touches() {
+        std::vector<Spot> spots;
+        auto merge=[&](Spot t) {
+            for (std::size_t i=0;i<spots.size();)
+                if (box_tree::touches(t.box,spots[i].box,1e-12)) {
+                    t.take(spots[i]);
+                    spots.erase(spots.begin()+std::ptrdiff_t(i));
+                    i=0;
+                } else ++i;
+            spots.push_back(t);
+        };
+        auto beside=[&](const Spot& t) { return std::any_of(spots.begin(),spots.end(),[&](const Spot& x) { return box_tree::touches(t.box,x.box,1e-12); }); };
+        double largest=0;
+        for (auto& t:touches) { largest=std::max(largest,t.size); merge(t); }
+        for (bool more=true;more;) {
+            more=false;
+            for (std::size_t i=0;i<crossings.size();)
+                if (crossings[i].size<=16*largest && beside(crossings[i])) {
+                    merge(crossings[i]);
+                    crossings.erase(crossings.begin()+std::ptrdiff_t(i));
+                    more=true;
+                } else ++i;
+        }
+        for (auto& t:crossings) if (beside(t)) undecided();
+        for (auto& t:spots) {
+            if (environment_set("WKERN_ROUND_TRACE")) std::fprintf(stderr,"loops: a spot %g mm wide, no deeper than %g mm\n",t.width(),t.depth());
+            if (!(t.depth()<=nurbs::Solid::resolution)) undecided();
+        }
+    }
+};
 }
 
 Implicit implicit_face(P c,P n) {
@@ -303,5 +595,38 @@ LoopOutcome loop_points(const Patch& patch,const Implicit& f,double u0,double u1
     }
     if (nwork<0) { out.decided=false; out.reason="closed intersection loop: too many crossings with the subdivision"; }
     return out;
+}
+
+LoopLines loop_lines(const Patch& a,const Region& ra,const Patch& b,const Region& rb) {
+    auto nodes=[](const Patch& l,const Region& r) {
+        std::vector<std::unique_ptr<Node>> out;
+        for (auto& s:bezier_pieces(l)) {
+            if (s.u1<=r.u0 || s.u0>=r.u1 || s.v1<=r.v0 || s.v0>=r.v1) continue;
+            if (s.u0<r.u0) s=divided(s,0,r.u0).second;
+            if (s.u1>r.u1) s=divided(s,0,r.u1).first;
+            if (s.v0<r.v0) s=divided(s,1,r.v0).second;
+            if (s.v1>r.v1) s=divided(s,1,r.v1).first;
+            out.push_back(std::make_unique<Node>(std::move(s)));
+        }
+        return out;
+    };
+    const auto na=nodes(a,ra),nb=nodes(b,rb);
+    std::vector<Node*> all;
+    for (auto& q:nb) all.push_back(q.get());
+    LoopSearch search;
+    double furthest=0;
+    for (auto* n:{&na,&nb}) for (auto& q:*n) for (P p:{q->box.lo,q->box.hi}) furthest=std::max({furthest,std::abs(p.x),std::abs(p.y),std::abs(p.z)});
+    search.rounding=64*std::numeric_limits<double>::epsilon()*furthest;
+    std::vector<std::pair<const Piece*,unsigned>> through;
+    for (auto& q:na) if (const unsigned z=search.active(*q,all)) through.push_back({&q->s,z});
+    search.settle();
+    // The knot lines between two pieces that the intersection runs through.
+    for (auto& [p,zp]:through) for (auto& [q,zq]:through) {
+        if (!((zp|zq)&LoopSearch::crossing)) continue;
+        const Piece &s=*p,&t=*q;
+        if (s.u1==t.u0 && s.v0==t.v0) search.out.lines.push_back(side_of(s,0,true));
+        if (s.v1==t.v0 && s.u0==t.u0) search.out.lines.push_back(side_of(s,1,true));
+    }
+    return std::move(search.out);
 }
 }

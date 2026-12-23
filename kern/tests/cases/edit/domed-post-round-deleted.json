@@ -1,0 +1,82 @@
+[
+ {
+  "name": "BB:edit/domed-post-round-deleted",
+  "group": "brepbench edit",
+  "ops": [
+   [
+    "base",
+    [
+     "sphere",
+     [
+      0,
+      0,
+      3
+     ],
+     5
+    ]
+   ],
+   [
+    "intersect",
+    [
+     "cyl",
+     [
+      0,
+      0,
+      6
+     ],
+     6,
+     3,
+     "z"
+    ]
+   ],
+   [
+    "add",
+    [
+     "cyl",
+     [
+      0,
+      0,
+      0
+     ],
+     4,
+     6,
+     "z"
+    ]
+   ],
+   [
+    "fillet",
+    {
+     "kind": "edges",
+     "list": [
+      [
+       [
+        -4,
+        -4,
+        6
+       ],
+       [
+        4,
+        4,
+        6
+       ]
+      ]
+     ]
+    },
+    1
+   ],
+   [
+    "delete_faces",
+    {
+     "kind": "faces",
+     "points": [
+      [
+       3.9426028923173684,
+       0,
+       5.979667149854743
+      ]
+     ]
+    }
+   ]
+  ]
+ }
+]

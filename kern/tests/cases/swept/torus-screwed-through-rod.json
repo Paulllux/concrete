@@ -1,0 +1,63 @@
+[
+ {
+  "name": "BB:swept/torus-screwed-through-rod",
+  "group": "brepbench swept",
+  "ops": [
+   [
+    "swept",
+    {
+     "tool": [
+      "torus",
+      [
+       11.5,
+       0,
+       0
+      ],
+      [
+       0,
+       0.6555561291295052,
+       -0.7551464504059723
+      ],
+      6,
+      2
+     ],
+     "motion": [
+      "screw",
+      {
+       "axis": [
+        [
+         0,
+         0,
+         0
+        ],
+        [
+         0,
+         0,
+         1
+        ]
+       ],
+       "from": -108,
+       "to": 348,
+       "pitch": 30
+      }
+     ],
+     "workpiece": [
+      "cylinder",
+      [
+       0,
+       0,
+       0
+      ],
+      [
+       0,
+       0,
+       20
+      ],
+      5
+     ],
+     "operation": "difference"
+    }
+   ]
+  ]
+ }
+]

@@ -1,0 +1,48 @@
+[
+ {
+  "name": "BB:chamfer/elliptic-hole-rim",
+  "group": "brepbench chamfer",
+  "ops": [
+   [
+    "nurbs"
+   ],
+   [
+    "base",
+    [
+     "box",
+     [
+      -15,
+      -10,
+      0
+     ],
+     [
+      30,
+      20,
+      4
+     ]
+    ]
+   ],
+   [
+    "subtract",
+    [
+     "ellipse_prism",
+     [
+      0,
+      0,
+      0
+     ],
+     [
+      6,
+      3
+     ],
+     4
+    ]
+   ],
+   [
+    "chamfer",
+    "hole_top",
+    1
+   ]
+  ]
+ }
+]

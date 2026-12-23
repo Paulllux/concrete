@@ -1,0 +1,31 @@
+[
+ {
+  "name": "BB:shell/torus-hollowed",
+  "group": "brepbench shell",
+  "ops": [
+   [
+    "base",
+    [
+     "torus",
+     [
+      0,
+      0,
+      0
+     ],
+     6,
+     2,
+     0,
+     360
+    ]
+   ],
+   [
+    "shell",
+    {
+     "kind": "faces",
+     "points": []
+    },
+    0.5
+   ]
+  ]
+ }
+]

@@ -1,0 +1,27 @@
+[
+ {
+  "name": "BB:geometry/elliptic-cylinder",
+  "group": "brepbench geometry",
+  "ops": [
+   [
+    "nurbs"
+   ],
+   [
+    "base",
+    [
+     "ellipse_prism",
+     [
+      0,
+      0,
+      0
+     ],
+     [
+      5,
+      3
+     ],
+     10
+    ]
+   ]
+  ]
+ }
+]

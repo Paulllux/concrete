@@ -1,0 +1,71 @@
+[
+ {
+  "name": "BB:boolean/block-drilled-through-aslant",
+  "group": "brepbench boolean",
+  "parameters": {
+   "length": 10,
+   "width": 10,
+   "height": 10,
+   "tilt": 0,
+   "turn": 0,
+   "radius": 3,
+   "x": 5,
+   "y": 5
+  },
+  "kinds": {
+   "tilt": "angle",
+   "turn": "angle"
+  },
+  "ops": [
+   [
+    "base",
+    [
+     "box",
+     [
+      0,
+      0,
+      0
+     ],
+     [
+      "=length",
+      "=width",
+      "=height"
+     ]
+    ]
+   ],
+   [
+    "subtract",
+    [
+     "rotate",
+     [
+      "cyl",
+      [
+       "=x",
+       "=y",
+       "=height/2 - ((height/2 + radius*sind(tilt))/cosd(tilt) + 1)"
+      ],
+      "=radius",
+      "=2*((height/2 + radius*sind(tilt))/cosd(tilt) + 1)",
+      "z"
+     ],
+     [
+      "=-sind(turn)",
+      "=cosd(turn)",
+      0
+     ],
+     "=tilt",
+     [
+      "=x",
+      "=y",
+      "=height/2"
+     ],
+     [
+      0,
+      0,
+      0
+     ]
+    ]
+   ]
+  ]
+ }
+]

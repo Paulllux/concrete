@@ -1,0 +1,32 @@
+[
+ {
+  "name": "BB:boolean/spheres-union",
+  "group": "brepbench boolean",
+  "ops": [
+   [
+    "base",
+    [
+     "sphere",
+     [
+      0,
+      0,
+      0
+     ],
+     5
+    ]
+   ],
+   [
+    "add",
+    [
+     "sphere",
+     [
+      6,
+      0,
+      0
+     ],
+     5
+    ]
+   ]
+  ]
+ }
+]

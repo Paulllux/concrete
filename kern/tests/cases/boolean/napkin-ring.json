@@ -1,0 +1,34 @@
+[
+ {
+  "name": "BB:boolean/napkin-ring",
+  "group": "brepbench boolean",
+  "ops": [
+   [
+    "base",
+    [
+     "sphere",
+     [
+      0,
+      0,
+      0
+     ],
+     5
+    ]
+   ],
+   [
+    "subtract",
+    [
+     "cyl",
+     [
+      0,
+      0,
+      -6
+     ],
+     3,
+     12,
+     "z"
+    ]
+   ]
+  ]
+ }
+]

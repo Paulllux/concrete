@@ -1,0 +1,49 @@
+[
+ {
+  "name": "BB:swept/drum-pushed-through-plate",
+  "group": "brepbench swept",
+  "ops": [
+   [
+    "swept",
+    {
+     "tool": [
+      "cylinder",
+      [
+       6,
+       0,
+       -5
+      ],
+      [
+       14,
+       0,
+       -5
+      ],
+      2
+     ],
+     "motion": [
+      "translate",
+      [
+       0,
+       0,
+       16
+      ]
+     ],
+     "workpiece": [
+      "cuboid",
+      [
+       0,
+       -5,
+       0
+      ],
+      [
+       20,
+       5,
+       4
+      ]
+     ],
+     "operation": "difference"
+    }
+   ]
+  ]
+ }
+]

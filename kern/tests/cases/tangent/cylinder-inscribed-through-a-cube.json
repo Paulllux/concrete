@@ -1,0 +1,57 @@
+[
+ {
+  "name": "BB:tangent/cylinder-inscribed-through-a-cube",
+  "group": "brepbench tangent",
+  "ops": [
+   [
+    "base",
+    [
+     "box",
+     [
+      -5,
+      -5,
+      -5
+     ],
+     [
+      10,
+      10,
+      10
+     ]
+    ]
+   ],
+   [
+    "add",
+    [
+     "rotate",
+     [
+      "cyl",
+      [
+       -10,
+       0,
+       0
+      ],
+      5,
+      20,
+      "x"
+     ],
+     [
+      1,
+      0,
+      0
+     ],
+     -45,
+     [
+      0,
+      0,
+      0
+     ],
+     [
+      0,
+      0,
+      0
+     ]
+    ]
+   ]
+  ]
+ }
+]

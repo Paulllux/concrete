@@ -1,0 +1,27 @@
+[
+ {
+  "name": "BB:loft/slab-pinched-on-four-guides",
+  "ops": [
+   [
+    "spline11",
+    "loft",
+    {
+     "rectangle_mirror_bezier": [
+      12,
+      3.2,
+      0,
+      18,
+      -2.8,
+      8,
+      15,
+      0.2,
+      19,
+      3,
+      12.2,
+      24
+     ]
+    }
+   ]
+  ]
+ }
+]

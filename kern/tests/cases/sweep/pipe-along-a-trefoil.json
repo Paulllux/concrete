@@ -1,0 +1,23 @@
+[
+ {
+  "name": "BB:sweep/pipe-along-a-trefoil",
+  "group": "brepbench sweep",
+  "ops": [
+   [
+    "nurbs"
+   ],
+   [
+    "tube",
+    {
+     "x": "40*cos(2*t)/(5-3*sin(3*t))",
+     "y": "40*sin(2*t)/(5-3*sin(3*t))",
+     "z": "30*cos(3*t)/(5-3*sin(3*t))",
+     "from": 0,
+     "to": "2*pi",
+     "closed": true
+    },
+    1
+   ]
+  ]
+ }
+]

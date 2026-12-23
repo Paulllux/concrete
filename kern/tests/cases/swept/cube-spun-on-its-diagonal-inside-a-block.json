@@ -1,0 +1,59 @@
+[
+ {
+  "name": "BB:swept/cube-spun-on-its-diagonal-inside-a-block",
+  "group": "brepbench swept",
+  "ops": [
+   [
+    "swept",
+    {
+     "tool": [
+      "cuboid",
+      [
+       -1,
+       -1,
+       -1
+      ],
+      [
+       1,
+       1,
+       1
+      ]
+     ],
+     "motion": [
+      "rotate",
+      {
+       "axis": [
+        [
+         -1,
+         -1,
+         -1
+        ],
+        [
+         1,
+         1,
+         1
+        ]
+       ],
+       "from": 0,
+       "to": 360
+      }
+     ],
+     "workpiece": [
+      "cuboid",
+      [
+       -3,
+       -3,
+       -3
+      ],
+      [
+       3,
+       3,
+       3
+      ]
+     ],
+     "operation": "difference"
+    }
+   ]
+  ]
+ }
+]

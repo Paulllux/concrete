@@ -186,13 +186,28 @@ Mesh triangulate(const Solid& g) {
         for (auto& loop:v.loops) for (int e:loop) { auto r=edge_row(e); edge.insert(edge.end(),r.begin(),r.end()); }
         std::stable_sort(edge.begin(),edge.end());
         edge.erase(std::unique(edge.begin(),edge.end()),edge.end());
-        const Id m0=Id(edge.size());
-        auto local=[&](Id j) { return Id(std::lower_bound(edge.begin(),edge.end(),j)-edge.begin()); };
-        auto cover=[&](bool grid,const std::vector<Sample>& away) {
+        const std::size_t own=edge.size();
+        Id m0=Id(own);
+        auto local=[&](Id j) { return Id(std::lower_bound(edge.begin(),edge.begin()+std::ptrdiff_t(own),j)-edge.begin()); };
+        // In the chart a pole (the apex of a cone) is a side of the patch, not a point. With sides: an edge that ends there gets an end of
+        // its own on that side, where it arrives. The same point of the mesh, so the triangle between two of them has no area.
+        auto beside_pole=[&](P& q,int e,bool end) {
+            const auto j=k.surface_area(q.x,q.y);
+            const double du=norm(j.du),dv=norm(j.dv);
+            if (std::min(du,dv)>1e-12*std::max(du,dv)) return false;
+            const P near=k.uv(g.edges[std::size_t(std::abs(e)-1)].curve((e>0)==end?1-1e-5:1e-5));
+            (du<dv?q.x:q.y)=du<dv?near.x:near.y;
+            return true;
+        };
+        auto cover=[&](bool grid,const std::vector<Sample>& away,bool sides) {
             Mesh chart;
-            chart.samples.resize(m0);
+            edge.resize(own);
+            m0=Id(own);
+            chart.samples.resize(own);
             std::vector<std::array<Id,2>> flanks;
-            for (auto& loop:v.loops) for (int e:loop) {
+            for (auto& loop:v.loops) {
+                std::array<Id,2> pole{none,none}; // the last edge arrived there, the first one left from there
+                for (int e:loop) {
                 auto r=edge_row(e);
                 for (Id& j:r) {
                     auto p=mesh.samples[j];
@@ -201,10 +216,22 @@ Mesh triangulate(const Solid& g) {
                     // rolling ball face) only as a second attempt.
                     try { q=k.uv({p[0],p[1],p[2]}); }
                     catch (const Unsupported&) { k.tol=1e-6; q=k.uv({p[0],p[1],p[2]}); k.tol=1e-7; }
-                    j=local(j);
-                    chart.samples[j]={q.x,sense*q.y,0};
+                    const bool end=&j==&r.back();
+                    if (sides && (end || &j==&r.front()) && beside_pole(q,e,end)) {
+                        edge.push_back(j);
+                        chart.samples.push_back({q.x,sense*q.y,0});
+                        j=m0++;
+                    } else {
+                        j=local(j);
+                        chart.samples[j]={q.x,sense*q.y,0};
+                    }
                 }
                 for (std::size_t i=1;i<r.size();++i) flanks.push_back({r[i-1],r[i]});
+                if (e==loop.front()) pole[1]=r.front();
+                else if (pole[0]!=r.front()) flanks.push_back({pole[0],r.front()});
+                pole[0]=r.back();
+                }
+                if (pole[0]!=pole[1]) flanks.push_back(pole);
             }
             try { detail::chart_mesh(chart,flanks); }
             catch (const std::runtime_error& e) {
@@ -257,11 +284,17 @@ Mesh triangulate(const Solid& g) {
             return {p.x,p.y,p.z};
         };
         const bool grid=v.radius>0 || !v.patch.p.empty();
-        Mesh chart=cover(grid,{});
+        bool sides=false;
+        Mesh chart;
+        try { chart=cover(grid,{},sides); }
+        catch (const std::runtime_error&) { // an opening beside the straight line from an edge to a pole taken as a point
+            sides=true;
+            chart=cover(grid,{},sides);
+        }
         // A face with only edge samples can give long narrow fans that fall on a straight line or flip in
         // binary32 (STL). Then do the face again, with a grid of inner points.
         if (!grid && !keeps_binary32(chart.triangles,[&](Id i){return space(chart,i);}))
-            chart=cover(true,{});
+            chart=cover(true,{},sides);
         std::vector<Sample> inner;
         auto spatial=[&] {
             inner.clear();
@@ -280,7 +313,7 @@ Mesh triangulate(const Solid& g) {
                     if (!keeps_binary32(std::vector<std::array<Id,3>>{t},point))
                         for (Id i:t) if (i>=m0) away.push_back(chart.samples[i]);
                 if (away.size()==before) break;
-                chart=cover(true,away);
+                chart=cover(true,away,sides);
                 spatial();
                 if (keeps_binary32(chart.triangles,point)) break;
             }
@@ -290,6 +323,7 @@ Mesh triangulate(const Solid& g) {
         for (auto& m:inner) append({m[0],m[1],m[2]});
         for (auto t:chart.triangles) {
             for (Id& i:t) i=i<m0 ? edge[i] : n0+(i-m0);
+            if (t[0]==t[1] || t[1]==t[2] || t[2]==t[0]) continue; // along a pole
             mesh.triangles.push_back(t);
         }
     }

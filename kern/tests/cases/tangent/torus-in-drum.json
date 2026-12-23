@@ -1,0 +1,37 @@
+[
+ {
+  "name": "BB:tangent/torus-in-drum",
+  "group": "brepbench tangent",
+  "ops": [
+   [
+    "base",
+    [
+     "torus",
+     [
+      0,
+      0,
+      0
+     ],
+     10,
+     3,
+     0,
+     360
+    ]
+   ],
+   [
+    "add",
+    [
+     "cyl",
+     [
+      0,
+      0,
+      -1
+     ],
+     13,
+     2,
+     "z"
+    ]
+   ]
+  ]
+ }
+]

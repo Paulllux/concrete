@@ -1,0 +1,32 @@
+[
+ {
+  "name": "BB:fillet/elliptic-cylinder-rim",
+  "group": "brepbench fillet",
+  "ops": [
+   [
+    "nurbs"
+   ],
+   [
+    "base",
+    [
+     "ellipse_prism",
+     [
+      0,
+      0,
+      0
+     ],
+     [
+      10,
+      6
+     ],
+     8
+    ]
+   ],
+   [
+    "fillet",
+    "top",
+    2
+   ]
+  ]
+ }
+]

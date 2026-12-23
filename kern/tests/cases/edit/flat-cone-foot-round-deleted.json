@@ -1,0 +1,57 @@
+[
+ {
+  "name": "BB:edit/flat-cone-foot-round-deleted",
+  "group": "brepbench edit",
+  "ops": [
+   [
+    "base",
+    [
+     "cone",
+     [
+      0,
+      0,
+      0
+     ],
+     6.5,
+     0,
+     3.5,
+     "z"
+    ]
+   ],
+   [
+    "fillet",
+    {
+     "kind": "edges",
+     "list": [
+      [
+       [
+        -6.5,
+        -6.5,
+        0
+       ],
+       [
+        6.5,
+        6.5,
+        0
+       ]
+      ]
+     ]
+    },
+    0.15
+   ],
+   [
+    "delete_faces",
+    {
+     "kind": "faces",
+     "points": [
+      [
+       6.050488121775857,
+       0,
+       0.11332984693411374
+      ]
+     ]
+    }
+   ]
+  ]
+ }
+]

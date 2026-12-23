@@ -1,0 +1,36 @@
+[
+ {
+  "name": "BB:swept/ring-slid-flat-short-of-its-hole",
+  "group": "brepbench swept",
+  "ops": [
+   [
+    "swept",
+    {
+     "tool": [
+      "torus",
+      [
+       0,
+       0,
+       0
+      ],
+      [
+       0,
+       0,
+       1
+      ],
+      6,
+      2
+     ],
+     "motion": [
+      "translate",
+      [
+       6,
+       0,
+       0
+      ]
+     ]
+    }
+   ]
+  ]
+ }
+]

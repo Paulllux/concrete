@@ -98,12 +98,20 @@ std::vector<FaceFace> planar_faces(const Solid& g) {
 
 // Does a seam of g lie nearly (within 1e-9 of the size: where marching along the edge is no longer possible),
 // but not exactly, in the plane of a planar face of the other solid? Exactly in the plane is handled by the
-// boolean itself (an edge in a face). Farther away it is an ordinary cut next to a seam (a wider bound would
-// also move seams at 1e-4 mm, and the measurement of such a piece gets stuck).
+// boolean itself (an edge in a face), except where a plane cuts a torus along its seam: there the circle runs on
+// along the seams of the next patches (where the torus lies on the plane, the seam is their contact). Farther
+// away it is an ordinary cut next to a seam (a wider bound would also move seams at 1e-4 mm, and the measurement
+// of such a piece gets stuck).
 bool seam_at_face(const Solid& g,const Seams& nd,const std::vector<FaceFace>& faces,double scale) {
     const double bound=1e-9*scale;
     for (std::size_t r=0;r<g.edges.size();++r) if (nd.seam[r]) {
         const auto& k=g.edges[r].curve;
+        const auto& a=*g.fields[std::size_t(nd.forward[r].field)].analytic;
+        auto cuts_torus=[&](P n) { // the normal of the torus on the seam lies along the plane there, or across it
+            if (a.kind!=4) return false;
+            const P p=k(.5),e=p-a.o,z=a.z/norm(a.z),out=e-z*dot(e,z),m=p-(a.o+out*(a.k/norm(out)));
+            return std::abs(dot(m,n))<.5*norm(m)*norm(n);
+        };
         Box d;
         for (P p:k.p) d.take(p);
         for (auto& w:faces) {
@@ -116,49 +124,18 @@ bool seam_at_face(const Solid& g,const Seams& nd,const std::vector<FaceFace>& fa
                 const double x[3]={p.x,p.y,p.z};
                 exact_in=exact_in && exact::orient3d(w.a.data(),w.b.data(),w.e.data(),x)==0;
             }
-            if (!exact_in) return true;
+            if (!exact_in || cuts_torus(w.n)) return true;
         }
     }
     return false;
-}
-
-rolling_ball::Surface surface_of(const Field& v,bool& sense) {
-    rolling_ball::Surface d;
-    auto perpendicular=[](P z) {
-        const P h=std::abs(z.x)<.9?P{1,0,0}:P{0,1,0};
-        const P x=h-z*dot(h,z);
-        return x/norm(x);
-    };
-    if (v.analytic) {
-        const auto& a=*v.analytic;
-        const rolling_ball::Surface::Kind s[]={rolling_ball::Surface::plane,rolling_ball::Surface::cylinder,rolling_ball::Surface::cone,
-                                         rolling_ball::Surface::sphere,rolling_ball::Surface::torus};
-        d.kind=s[a.kind];
-        d.o=a.o; d.z=a.z/norm(a.z); d.x=a.x; d.r=a.r;
-        if (a.kind==2) d.angle=dmath::atan(a.k);
-        if (a.kind==4) d.R=a.k;
-        sense=a.sense;
-        if (a.kind==0) { d.o=v.c; d.z=v.n; sense=true; }
-        return d;
-    }
-    if (v.radius>0) {
-        d.kind=rolling_ball::Surface::cylinder; d.o=v.c; d.z=v.n/norm(v.n); d.x=perpendicular(d.z); d.r=v.radius;
-        sense=!v.around;
-        return d;
-    }
-    if (!v.patch.gu) { d.kind=rolling_ball::Surface::plane; d.o=v.c; d.z=v.n; sense=true; return d; }
-    d.kind=rolling_ball::Surface::spline; d.patch=v.patch;
-    sense=!v.around;
-    return d;
 }
 
 // The axis of a sphere is free: its poles outside the planes to avoid and far from the edge of the face. From a
 // fixed row of candidates the axis with the largest minimum distance (edge to axis, pole to a plane); the first
 // one on a tie.
 void choose_sphere_axis(rolling_ball::Surface& d,const std::vector<nurbs::Loop>& loops,const std::vector<std::pair<P,P>>& avoid) {
-    const P x=d.x,y=cross(d.z,d.x),z=d.z;
-    std::vector<P> axis{z,x,y};
-    for (P a:{z+x,z-x,z+y,z-y,x+y,x-y,z+x+y,z-x+y,z+x-y,z-x-y}) axis.push_back(a/norm(a));
+    const P z=d.z;
+    const std::vector<P> axis=rolling_ball::free_axes(d);
     std::vector<P> edge;
     for (auto& l:loops) for (auto& k:l) for (int i=0;i<16;++i) edge.push_back(k(i/16.));
     double best=-1;
@@ -173,6 +150,39 @@ void choose_sphere_axis(rolling_ball::Surface& d,const std::vector<nurbs::Loop>&
     const P h=std::abs(pick.x)<.9?P{1,0,0}:P{0,1,0};
     d.x=h-pick*dot(h,pick);
     d.x=d.x/norm(d.x);
+}
+
+// A whole torus has seams only, a parallel and a meridian through one point: put in the hull anew, through a point of which no quarter
+// turn, about the axis or round the tube, runs near a plane to avoid (rolling_ball::solid divides it by quarters from there).
+void whole_torus(rolling_ball::Hull& hull,rolling_ball::Face& w,const std::vector<std::pair<P,P>>& avoid) {
+    const auto& d=w.d;
+    const P y=cross(d.z,d.x);
+    auto out=[&](double u) { return d.x*dmath::cos(u)+y*dmath::sin(u); };
+    auto at=[&](double u,double v) { return d.o+out(u)*(d.R+d.r*dmath::cos(v))+d.z*(d.r*dmath::sin(v)); };
+    auto near=[&](P a,P b,P e) {
+        return std::any_of(avoid.begin(),avoid.end(),[&](const std::pair<P,P>& x) {
+            return std::max({std::abs(dot(a-x.first,x.second)),std::abs(dot(b-x.first,x.second)),std::abs(dot(e-x.first,x.second))})<=.02*(d.R+d.r);
+        });
+    };
+    constexpr double quarter=pi_d/2;
+    constexpr int places=16;
+    auto choose=[&](const auto& circle_near) { // the first place in a quarter whose four circles are free
+        for (int i=1;i<places;i+=2) {
+            const double a=quarter*i/places;
+            bool free=true;
+            for (int k=0;k<4;++k) free=free && !circle_near(a+k*quarter);
+            if (free) return a;
+        }
+        throw Unsupported("a whole torus: the other solid has planes along every place for its seams");
+    };
+    const double u=choose([&](double a) { return near(at(a,0),at(a,2),at(a,4)); }),v=choose([&](double a) { return near(at(0,a),at(2,a),at(4,a)); });
+    const P q=at(u,v);
+    const int point=int(hull.points.size()),parallel=int(hull.edges.size())+1,meridian=parallel+1;
+    hull.points.push_back(q);
+    hull.edges.push_back({point,point,rolling_ball::arc(d.o+d.z*(d.r*dmath::sin(v)),d.z,q,q)});
+    hull.edges.push_back({point,point,rolling_ball::arc(d.o+out(u)*d.R,cross(out(u),d.z),q,q)});
+    if (w.sense) w.loops={{parallel,meridian,-parallel,-meridian}};
+    else w.loops={{meridian,parallel,-meridian,-parallel}};
 }
 
 // The faces of g as a body, with the faces on the same surface of revolution merged across their seams, and
@@ -236,6 +246,7 @@ Solid redistribute(const Solid& g,const Seams& nd,const std::vector<std::pair<P,
                     w.loops.push_back(loop);
                     curves.push_back(kl);
                 }
+        if (w.loops.empty() && w.d.kind==rolling_ball::Surface::torus) whole_torus(hull,w,avoid);
         require(!w.loops.empty(),"moving seams: face without loop");
         if (w.d.kind==rolling_ball::Surface::sphere) choose_sphere_axis(w.d,curves,avoid);
         hull.faces.push_back(std::move(w));
@@ -245,6 +256,36 @@ Solid redistribute(const Solid& g,const Seams& nd,const std::vector<std::pair<P,
     out.deviation=g.deviation;
     return out;
 }
+}
+
+rolling_ball::Surface surface_of(const Field& v,bool& sense) {
+    rolling_ball::Surface d;
+    auto perpendicular=[](P z) {
+        const P h=std::abs(z.x)<.9?P{1,0,0}:P{0,1,0};
+        const P x=h-z*dot(h,z);
+        return x/norm(x);
+    };
+    if (v.analytic) {
+        const auto& a=*v.analytic;
+        const rolling_ball::Surface::Kind s[]={rolling_ball::Surface::plane,rolling_ball::Surface::cylinder,rolling_ball::Surface::cone,
+                                         rolling_ball::Surface::sphere,rolling_ball::Surface::torus};
+        d.kind=s[a.kind];
+        d.o=a.o; d.z=a.z/norm(a.z); d.x=a.x; d.r=a.r;
+        if (a.kind==2) d.angle=dmath::atan(a.k);
+        if (a.kind==4) d.R=a.k;
+        sense=a.sense;
+        if (a.kind==0) { d.o=v.c; d.z=v.n; sense=true; }
+        return d;
+    }
+    if (v.radius>0) {
+        d.kind=rolling_ball::Surface::cylinder; d.o=v.c; d.z=v.n/norm(v.n); d.x=perpendicular(d.z); d.r=v.radius;
+        sense=!v.around;
+        return d;
+    }
+    if (!v.patch.gu) { d.kind=rolling_ball::Surface::plane; d.o=v.c; d.z=v.n; sense=true; return d; }
+    d.kind=rolling_ball::Surface::spline; d.patch=v.patch;
+    sense=!v.around;
+    return d;
 }
 
 std::optional<Solid> as_patches(const Solid& g) {

@@ -1,0 +1,47 @@
+[
+ {
+  "name": "BB:edit/ball-flat-deleted",
+  "group": "brepbench edit",
+  "ops": [
+   [
+    "base",
+    [
+     "sphere",
+     [
+      0,
+      0,
+      0
+     ],
+     5
+    ]
+   ],
+   [
+    "intersect",
+    [
+     "cyl",
+     [
+      0,
+      0,
+      -6
+     ],
+     6,
+     9,
+     "z"
+    ]
+   ],
+   [
+    "delete_faces",
+    {
+     "kind": "faces",
+     "points": [
+      [
+       2,
+       0,
+       3
+      ]
+     ]
+    }
+   ]
+  ]
+ }
+]

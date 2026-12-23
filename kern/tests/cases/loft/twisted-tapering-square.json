@@ -1,0 +1,23 @@
+[
+ {
+  "name": "BB:loft/twisted-tapering-square",
+  "ops": [
+   [
+    "spline11",
+    "loft",
+    {
+     "rectangle_linear": [
+      30,
+      30,
+      10,
+      10
+     ],
+     "height_twist": [
+      40,
+      180
+     ]
+    }
+   ]
+  ]
+ }
+]

@@ -1,0 +1,51 @@
+[
+ {
+  "name": "BB:swept/ring-pushed-in-past-its-fold",
+  "group": "brepbench swept",
+  "parameters": {},
+  "ops": [
+   [
+    "swept",
+    {
+     "tool": [
+      "torus",
+      [
+       0,
+       0,
+       4
+      ],
+      [
+       0.9063077870366499,
+       0,
+       0.42261826174069944
+      ],
+      3,
+      1
+     ],
+     "motion": [
+      "translate",
+      [
+       0,
+       0,
+       -8
+      ]
+     ],
+     "workpiece": [
+      "cuboid",
+      [
+       -8,
+       -8,
+       -8
+      ],
+      [
+       8,
+       8,
+       0
+      ]
+     ],
+     "operation": "difference"
+    }
+   ]
+  ]
+ }
+]

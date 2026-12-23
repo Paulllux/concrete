@@ -1,0 +1,38 @@
+[
+ {
+  "name": "BB:boolean/tori-common",
+  "group": "brepbench boolean",
+  "ops": [
+   [
+    "base",
+    [
+     "torus",
+     [
+      0,
+      0,
+      -1
+     ],
+     5,
+     2,
+     0,
+     360
+    ]
+   ],
+   [
+    "intersect",
+    [
+     "torus",
+     [
+      0,
+      0,
+      1
+     ],
+     5,
+     2,
+     0,
+     360
+    ]
+   ]
+  ]
+ }
+]

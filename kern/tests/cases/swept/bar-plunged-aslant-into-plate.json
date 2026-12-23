@@ -1,0 +1,76 @@
+[
+ {
+  "name": "BB:swept/bar-plunged-aslant-into-plate",
+  "group": "brepbench swept",
+  "ops": [
+   [
+    "swept",
+    {
+     "tool": [
+      "polyhedron",
+      [
+       [
+        1,
+        0,
+        0,
+        14
+       ],
+       [
+        -1,
+        0,
+        0,
+        -6
+       ],
+       [
+        0,
+        1,
+        1,
+        -5
+       ],
+       [
+        0,
+        1,
+        -1,
+        7
+       ],
+       [
+        0,
+        -1,
+        1,
+        -5
+       ],
+       [
+        0,
+        -1,
+        -1,
+        7
+       ]
+      ]
+     ],
+     "motion": [
+      "translate",
+      [
+       2.4,
+       0,
+       7.631513611335565
+      ]
+     ],
+     "workpiece": [
+      "cuboid",
+      [
+       0,
+       -5,
+       0
+      ],
+      [
+       20,
+       5,
+       4
+      ]
+     ],
+     "operation": "difference"
+    }
+   ]
+  ]
+ }
+]

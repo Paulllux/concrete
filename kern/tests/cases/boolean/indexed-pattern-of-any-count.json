@@ -1,0 +1,464 @@
+[
+ {
+  "name": "BB:boolean/indexed-pattern-of-any-count",
+  "group": "brepbench boolean",
+  "parameters": {
+   "radius": 20,
+   "thickness": 5,
+   "count": 6,
+   "circle": 12,
+   "hole": 2
+  },
+  "kinds": {
+   "count": "count"
+  },
+  "ops": [
+   [
+    "base",
+    [
+     "cyl",
+     [
+      0,
+      0,
+      "=-thickness"
+     ],
+     "=radius",
+     "=thickness",
+     "z"
+    ]
+   ],
+   [
+    "if",
+    "=count >= 1",
+    [
+     "subtract",
+     [
+      "cyl",
+      [
+       "=circle*cosd(360*0/count)",
+       "=circle*sind(360*0/count)",
+       "=-thickness - 1"
+      ],
+      "=hole",
+      "=thickness + 2",
+      "z"
+     ]
+    ]
+   ],
+   [
+    "if",
+    "=count >= 2",
+    [
+     "subtract",
+     [
+      "cyl",
+      [
+       "=circle*cosd(360*1/count)",
+       "=circle*sind(360*1/count)",
+       "=-thickness - 1"
+      ],
+      "=hole",
+      "=thickness + 2",
+      "z"
+     ]
+    ]
+   ],
+   [
+    "if",
+    "=count >= 3",
+    [
+     "subtract",
+     [
+      "cyl",
+      [
+       "=circle*cosd(360*2/count)",
+       "=circle*sind(360*2/count)",
+       "=-thickness - 1"
+      ],
+      "=hole",
+      "=thickness + 2",
+      "z"
+     ]
+    ]
+   ],
+   [
+    "if",
+    "=count >= 4",
+    [
+     "subtract",
+     [
+      "cyl",
+      [
+       "=circle*cosd(360*3/count)",
+       "=circle*sind(360*3/count)",
+       "=-thickness - 1"
+      ],
+      "=hole",
+      "=thickness + 2",
+      "z"
+     ]
+    ]
+   ],
+   [
+    "if",
+    "=count >= 5",
+    [
+     "subtract",
+     [
+      "cyl",
+      [
+       "=circle*cosd(360*4/count)",
+       "=circle*sind(360*4/count)",
+       "=-thickness - 1"
+      ],
+      "=hole",
+      "=thickness + 2",
+      "z"
+     ]
+    ]
+   ],
+   [
+    "if",
+    "=count >= 6",
+    [
+     "subtract",
+     [
+      "cyl",
+      [
+       "=circle*cosd(360*5/count)",
+       "=circle*sind(360*5/count)",
+       "=-thickness - 1"
+      ],
+      "=hole",
+      "=thickness + 2",
+      "z"
+     ]
+    ]
+   ],
+   [
+    "if",
+    "=count >= 7",
+    [
+     "subtract",
+     [
+      "cyl",
+      [
+       "=circle*cosd(360*6/count)",
+       "=circle*sind(360*6/count)",
+       "=-thickness - 1"
+      ],
+      "=hole",
+      "=thickness + 2",
+      "z"
+     ]
+    ]
+   ],
+   [
+    "if",
+    "=count >= 8",
+    [
+     "subtract",
+     [
+      "cyl",
+      [
+       "=circle*cosd(360*7/count)",
+       "=circle*sind(360*7/count)",
+       "=-thickness - 1"
+      ],
+      "=hole",
+      "=thickness + 2",
+      "z"
+     ]
+    ]
+   ],
+   [
+    "if",
+    "=count >= 9",
+    [
+     "subtract",
+     [
+      "cyl",
+      [
+       "=circle*cosd(360*8/count)",
+       "=circle*sind(360*8/count)",
+       "=-thickness - 1"
+      ],
+      "=hole",
+      "=thickness + 2",
+      "z"
+     ]
+    ]
+   ],
+   [
+    "if",
+    "=count >= 10",
+    [
+     "subtract",
+     [
+      "cyl",
+      [
+       "=circle*cosd(360*9/count)",
+       "=circle*sind(360*9/count)",
+       "=-thickness - 1"
+      ],
+      "=hole",
+      "=thickness + 2",
+      "z"
+     ]
+    ]
+   ],
+   [
+    "if",
+    "=count >= 11",
+    [
+     "subtract",
+     [
+      "cyl",
+      [
+       "=circle*cosd(360*10/count)",
+       "=circle*sind(360*10/count)",
+       "=-thickness - 1"
+      ],
+      "=hole",
+      "=thickness + 2",
+      "z"
+     ]
+    ]
+   ],
+   [
+    "if",
+    "=count >= 12",
+    [
+     "subtract",
+     [
+      "cyl",
+      [
+       "=circle*cosd(360*11/count)",
+       "=circle*sind(360*11/count)",
+       "=-thickness - 1"
+      ],
+      "=hole",
+      "=thickness + 2",
+      "z"
+     ]
+    ]
+   ],
+   [
+    "if",
+    "=count >= 13",
+    [
+     "subtract",
+     [
+      "cyl",
+      [
+       "=circle*cosd(360*12/count)",
+       "=circle*sind(360*12/count)",
+       "=-thickness - 1"
+      ],
+      "=hole",
+      "=thickness + 2",
+      "z"
+     ]
+    ]
+   ],
+   [
+    "if",
+    "=count >= 14",
+    [
+     "subtract",
+     [
+      "cyl",
+      [
+       "=circle*cosd(360*13/count)",
+       "=circle*sind(360*13/count)",
+       "=-thickness - 1"
+      ],
+      "=hole",
+      "=thickness + 2",
+      "z"
+     ]
+    ]
+   ],
+   [
+    "if",
+    "=count >= 15",
+    [
+     "subtract",
+     [
+      "cyl",
+      [
+       "=circle*cosd(360*14/count)",
+       "=circle*sind(360*14/count)",
+       "=-thickness - 1"
+      ],
+      "=hole",
+      "=thickness + 2",
+      "z"
+     ]
+    ]
+   ],
+   [
+    "if",
+    "=count >= 16",
+    [
+     "subtract",
+     [
+      "cyl",
+      [
+       "=circle*cosd(360*15/count)",
+       "=circle*sind(360*15/count)",
+       "=-thickness - 1"
+      ],
+      "=hole",
+      "=thickness + 2",
+      "z"
+     ]
+    ]
+   ],
+   [
+    "if",
+    "=count >= 17",
+    [
+     "subtract",
+     [
+      "cyl",
+      [
+       "=circle*cosd(360*16/count)",
+       "=circle*sind(360*16/count)",
+       "=-thickness - 1"
+      ],
+      "=hole",
+      "=thickness + 2",
+      "z"
+     ]
+    ]
+   ],
+   [
+    "if",
+    "=count >= 18",
+    [
+     "subtract",
+     [
+      "cyl",
+      [
+       "=circle*cosd(360*17/count)",
+       "=circle*sind(360*17/count)",
+       "=-thickness - 1"
+      ],
+      "=hole",
+      "=thickness + 2",
+      "z"
+     ]
+    ]
+   ],
+   [
+    "if",
+    "=count >= 19",
+    [
+     "subtract",
+     [
+      "cyl",
+      [
+       "=circle*cosd(360*18/count)",
+       "=circle*sind(360*18/count)",
+       "=-thickness - 1"
+      ],
+      "=hole",
+      "=thickness + 2",
+      "z"
+     ]
+    ]
+   ],
+   [
+    "if",
+    "=count >= 20",
+    [
+     "subtract",
+     [
+      "cyl",
+      [
+       "=circle*cosd(360*19/count)",
+       "=circle*sind(360*19/count)",
+       "=-thickness - 1"
+      ],
+      "=hole",
+      "=thickness + 2",
+      "z"
+     ]
+    ]
+   ],
+   [
+    "if",
+    "=count >= 21",
+    [
+     "subtract",
+     [
+      "cyl",
+      [
+       "=circle*cosd(360*20/count)",
+       "=circle*sind(360*20/count)",
+       "=-thickness - 1"
+      ],
+      "=hole",
+      "=thickness + 2",
+      "z"
+     ]
+    ]
+   ],
+   [
+    "if",
+    "=count >= 22",
+    [
+     "subtract",
+     [
+      "cyl",
+      [
+       "=circle*cosd(360*21/count)",
+       "=circle*sind(360*21/count)",
+       "=-thickness - 1"
+      ],
+      "=hole",
+      "=thickness + 2",
+      "z"
+     ]
+    ]
+   ],
+   [
+    "if",
+    "=count >= 23",
+    [
+     "subtract",
+     [
+      "cyl",
+      [
+       "=circle*cosd(360*22/count)",
+       "=circle*sind(360*22/count)",
+       "=-thickness - 1"
+      ],
+      "=hole",
+      "=thickness + 2",
+      "z"
+     ]
+    ]
+   ],
+   [
+    "if",
+    "=count >= 24",
+    [
+     "subtract",
+     [
+      "cyl",
+      [
+       "=circle*cosd(360*23/count)",
+       "=circle*sind(360*23/count)",
+       "=-thickness - 1"
+      ],
+      "=hole",
+      "=thickness + 2",
+      "z"
+     ]
+    ]
+   ]
+  ]
+ }
+]

@@ -1,0 +1,39 @@
+[
+ {
+  "name": "BB:singular/cone-halved-through-its-apex",
+  "group": "brepbench singular",
+  "ops": [
+   [
+    "base",
+    [
+     "cone",
+     [
+      0,
+      0,
+      0
+     ],
+     5,
+     0,
+     10,
+     "z"
+    ]
+   ],
+   [
+    "intersect",
+    [
+     "box",
+     [
+      0,
+      -6,
+      -1
+     ],
+     [
+      6,
+      12,
+      12
+     ]
+    ]
+   ]
+  ]
+ }
+]

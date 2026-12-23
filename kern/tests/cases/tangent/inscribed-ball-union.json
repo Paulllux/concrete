@@ -1,0 +1,36 @@
+[
+ {
+  "name": "BB:tangent/inscribed-ball-union",
+  "group": "brepbench tangent",
+  "ops": [
+   [
+    "base",
+    [
+     "box",
+     [
+      0,
+      0,
+      0
+     ],
+     [
+      10,
+      10,
+      10
+     ]
+    ]
+   ],
+   [
+    "add",
+    [
+     "sphere",
+     [
+      5,
+      5,
+      5
+     ],
+     5
+    ]
+   ]
+  ]
+ }
+]

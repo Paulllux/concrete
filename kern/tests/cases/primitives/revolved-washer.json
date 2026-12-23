@@ -1,0 +1,37 @@
+[
+ {
+  "name": "BB:primitives/revolved-washer",
+  "group": "brepbench primitives",
+  "ops": [
+   [
+    "base",
+    [
+     "revolved",
+     [
+      [
+       6,
+       0
+      ],
+      [
+       10,
+       0
+      ],
+      [
+       10,
+       4
+      ],
+      [
+       6,
+       4
+      ]
+     ],
+     [
+      0,
+      0,
+      0
+     ]
+    ]
+   ]
+  ]
+ }
+]

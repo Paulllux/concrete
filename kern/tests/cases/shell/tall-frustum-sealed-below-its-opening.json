@@ -1,0 +1,37 @@
+[
+ {
+  "name": "BB:shell/tall-frustum-sealed-below-its-opening",
+  "group": "brepbench shell",
+  "ops": [
+   [
+    "base",
+    [
+     "cone",
+     [
+      0,
+      0,
+      0
+     ],
+     7,
+     1,
+     8,
+     "z"
+    ]
+   ],
+   [
+    "shell",
+    {
+     "kind": "faces",
+     "points": [
+      [
+       0.43301270189221935,
+       0.24999999999999997,
+       8.0
+      ]
+     ]
+    },
+    2
+   ]
+  ]
+ }
+]

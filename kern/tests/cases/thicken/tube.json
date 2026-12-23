@@ -1,0 +1,39 @@
+[
+ {
+  "name": "BB:thicken/tube",
+  "group": "brepbench thicken",
+  "ops": [
+   [
+    "base",
+    [
+     "cyl",
+     [
+      0,
+      0,
+      0
+     ],
+     5,
+     10,
+     "z"
+    ]
+   ],
+   [
+    "thicken",
+    {
+     "kind": "faces",
+     "points": [
+      [
+       4.330127018922194,
+       2.4999999999999996,
+       5.0
+      ]
+     ]
+    },
+    1,
+    {
+     "side": "outside"
+    }
+   ]
+  ]
+ }
+]

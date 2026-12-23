@@ -1,0 +1,41 @@
+[
+ {
+  "name": "BB:swept/torus-slid-past-its-hole",
+  "group": "brepbench swept",
+  "parameters": {
+   "major": 10,
+   "minor": 3,
+   "travel": 24
+  },
+  "ops": [
+   [
+    "swept",
+    {
+     "tool": [
+      "torus",
+      [
+       0,
+       0,
+       0
+      ],
+      [
+       0,
+       0,
+       1
+      ],
+      "=major",
+      "=minor"
+     ],
+     "motion": [
+      "translate",
+      [
+       "=travel",
+       0,
+       0
+      ]
+     ]
+    }
+   ]
+  ]
+ }
+]

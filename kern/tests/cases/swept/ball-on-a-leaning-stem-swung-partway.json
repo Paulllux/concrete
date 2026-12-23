@@ -1,0 +1,75 @@
+[
+ {
+  "name": "BB:swept/ball-on-a-leaning-stem-swung-partway",
+  "group": "brepbench swept",
+  "parameters": {},
+  "ops": [
+   [
+    "swept",
+    {
+     "tool": [
+      "union",
+      [
+       "sphere",
+       [
+        10,
+        0,
+        0
+       ],
+       0.8
+      ],
+      [
+       "cylinder",
+       [
+        10,
+        0,
+        0
+       ],
+       [
+        10,
+        1.0260604299770062,
+        2.8190778623577253
+       ],
+       0.4
+      ]
+     ],
+     "motion": [
+      "rotate",
+      {
+       "axis": [
+        [
+         0,
+         0,
+         0
+        ],
+        [
+         0,
+         0,
+         1
+        ]
+       ],
+       "from": -140,
+       "to": 30
+      }
+     ],
+     "workpiece": [
+      "ring_sector",
+      [
+       8,
+       12
+      ],
+      [
+       -1,
+       1
+      ],
+      [
+       0,
+       60
+      ]
+     ],
+     "operation": "difference"
+    }
+   ]
+  ]
+ }
+]

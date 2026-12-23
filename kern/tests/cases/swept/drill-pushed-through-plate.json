@@ -1,0 +1,67 @@
+[
+ {
+  "name": "BB:swept/drill-pushed-through-plate",
+  "group": "brepbench swept",
+  "ops": [
+   [
+    "swept",
+    {
+     "tool": [
+      "union",
+      [
+       "cone",
+       [
+        10,
+        0,
+        6
+       ],
+       [
+        10,
+        0,
+        7.2017212380551205
+       ],
+       0,
+       2
+      ],
+      [
+       "cylinder",
+       [
+        10,
+        0,
+        7.2017212380551205
+       ],
+       [
+        10,
+        0,
+        14
+       ],
+       2
+      ]
+     ],
+     "motion": [
+      "translate",
+      [
+       0,
+       0,
+       -20
+      ]
+     ],
+     "workpiece": [
+      "cuboid",
+      [
+       0,
+       -5,
+       0
+      ],
+      [
+       20,
+       5,
+       4
+      ]
+     ],
+     "operation": "difference"
+    }
+   ]
+  ]
+ }
+]

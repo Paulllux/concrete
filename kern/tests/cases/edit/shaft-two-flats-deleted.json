@@ -1,0 +1,56 @@
+[
+ {
+  "name": "BB:edit/shaft-two-flats-deleted",
+  "group": "brepbench edit",
+  "ops": [
+   [
+    "base",
+    [
+     "cyl",
+     [
+      0,
+      0,
+      0
+     ],
+     5,
+     20,
+     "z"
+    ]
+   ],
+   [
+    "intersect",
+    [
+     "box",
+     [
+      -4,
+      -6,
+      -1
+     ],
+     [
+      8,
+      12,
+      22
+     ]
+    ]
+   ],
+   [
+    "delete_faces",
+    {
+     "kind": "faces",
+     "points": [
+      [
+       -4,
+       0,
+       10
+      ],
+      [
+       4,
+       0,
+       10
+      ]
+     ]
+    }
+   ]
+  ]
+ }
+]

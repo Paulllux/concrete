@@ -1,0 +1,58 @@
+[
+ {
+  "name": "BB:shell/frustum-bottom-rounded-shelled-open-past-its-round",
+  "group": "brepbench shell",
+  "ops": [
+   [
+    "base",
+    [
+     "cone",
+     [
+      0,
+      0,
+      0
+     ],
+     6,
+     3,
+     6,
+     "z"
+    ]
+   ],
+   [
+    "fillet",
+    {
+     "kind": "edges",
+     "list": [
+      [
+       [
+        -6.0,
+        -6.0,
+        0.0
+       ],
+       [
+        6.0,
+        6.0,
+        0.0
+       ]
+      ]
+     ]
+    },
+    1.5
+   ],
+   [
+    "shell",
+    {
+     "kind": "faces",
+     "points": [
+      [
+       0.8660254037844387,
+       0.49999999999999994,
+       6.0
+      ]
+     ]
+    },
+    2
+   ]
+  ]
+ }
+]

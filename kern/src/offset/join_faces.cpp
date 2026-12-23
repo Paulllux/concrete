@@ -18,20 +18,6 @@ using free11::dot;
 using free11::cross;
 using free11::norm;
 
-bool same_carrier(const Surface& a,const Surface& b,double tol) {
-    if (a.kind!=b.kind || a.kind==Surface::spline) return false;
-    const P d=b.o-a.o;
-    if (a.kind==Surface::sphere) return norm(d)<=tol && std::abs(a.r-b.r)<=tol;
-    if (!(norm(cross(a.z,b.z))<=1e-9)) return false;
-    const double height=dot(d,a.z);
-    if (a.kind==Surface::plane) return std::abs(height)<=tol;
-    if (!(norm(d-a.z*height)<=tol)) return false;
-    if (a.kind==Surface::torus) return std::abs(height)<=tol && std::abs(a.r-b.r)<=tol && std::abs(a.R-b.R)<=tol;
-    if (a.kind==Surface::cylinder) return std::abs(a.r-b.r)<=tol;
-    const double turn=dot(a.z,b.z)>0?1:-1;
-    return std::abs(a.angle-turn*b.angle)<=1e-9 && std::abs(a.r+height*dmath::tan(a.angle)-b.r)<=tol;
-}
-
 // The loops go on past a removed edge along the loop on its other side.
 Hull joined(const Hull& r,Join join,std::vector<int>& face,const std::vector<char>& with) {
     const std::size_t nf=r.faces.size(),ne=r.edges.size();

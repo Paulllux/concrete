@@ -1,0 +1,40 @@
+[
+ {
+  "name": "BB:thicken/cone-frustum",
+  "group": "brepbench thicken",
+  "ops": [
+   [
+    "base",
+    [
+     "cone",
+     [
+      0,
+      0,
+      0
+     ],
+     6,
+     3,
+     4,
+     "z"
+    ]
+   ],
+   [
+    "thicken",
+    {
+     "kind": "faces",
+     "points": [
+      [
+       3.897114317029974,
+       2.2499999999999996,
+       2.0
+      ]
+     ]
+    },
+    1,
+    {
+     "side": "outside"
+    }
+   ]
+  ]
+ }
+]
