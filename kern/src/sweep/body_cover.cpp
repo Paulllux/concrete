@@ -11,9 +11,9 @@
 namespace wkern::body_sweep {
 namespace {
 using Corners=std::array<std::array<double,2>,3>;
-struct Flat { std::vector<std::array<P,3>> list; std::vector<std::pair<int,Corners>> origin; double deviation=0; };
+struct Flat { std::vector<std::array<P,3>> list; std::vector<std::pair<int,Corners>> origin; double deviation=0; std::vector<double> each; };
 // The patches as triangles with their corners on them, at most `flat` away from them. origin: patch, and a and b of the corners;
-// deviation: twice the largest distance measured.
+// deviation: twice the largest distance measured; each: the same per patch.
 Flat triangles(const std::vector<ContactPatch>& patches,double flat) {
     std::vector<Flat> per(patches.size());
     threads::for_all(patches.size(),[&](std::size_t i) {
@@ -55,6 +55,7 @@ Flat triangles(const std::vector<ContactPatch>& patches,double flat) {
         r.list.insert(r.list.end(),q.list.begin(),q.list.end());
         r.origin.insert(r.origin.end(),q.origin.begin(),q.origin.end());
         r.deviation=std::max(r.deviation,q.deviation);
+        r.each.push_back(q.deviation);
     }
     return r;
 }
@@ -151,6 +152,7 @@ BodyCover::BodyCover(const ContactComplex& c,double flat,double finest,int count
     Flat list=triangles(patches_,flat);
     for (const auto& [patch,corner]:list.origin) origin_.push_back({patch,corner});
     deviation_=list.deviation+1e-6;
+    deviations_=std::move(list.each);
     field_=std::make_unique<const DistanceField>(std::move(list.list),deviation_,finest);
     from_=c.motion.from; step_=(c.motion.until-from_)/count;
     poses_.resize(std::size_t(count)+1);
@@ -373,15 +375,15 @@ double BodyCover::distance(P p,int& near,P* up) const {
     std::vector<std::pair<int,double>> close;
     close.reserve(64);
     field_->distance(p,near,2*deviation_,close);
-    struct Best { int patch,triangle; double d; };
+    struct Best { int patch,triangle; double d; };     // by patch; of triangles just as near the first one
     std::vector<Best> list;
     for (const auto& [i,e]:close) {
         const int patch=origin_[std::size_t(i)].patch;
-        const auto it=std::find_if(list.begin(),list.end(),[&](const Best& b) { return b.patch==patch; });
-        if (it==list.end()) list.push_back({patch,i,e});
-        else if (e<it->d) { it->triangle=i; it->d=e; }
+        const auto it=std::lower_bound(list.begin(),list.end(),patch,[](const Best& b,int q) { return b.patch<q; });
+        if (it==list.end() || it->patch!=patch) list.insert(it,{patch,i,e});
+        else if (e<it->d || (e==it->d && i<it->triangle)) { it->triangle=i; it->d=e; }
     }
-    struct Foot { P x,n; double d,a,b; };
+    struct Foot { P x,n; double d=1e300,a=0,b=0; };
     auto on=[&](int patch,P to,double a,double b) {
         const ContactPatch& q=patches_[std::size_t(patch)];
         Foot f;
@@ -390,25 +392,34 @@ double BodyCover::distance(P p,int& near,P* up) const {
         f.a=a; f.b=b;
         return f;
     };
-    std::vector<Foot> feet;
-    std::size_t best=0;
-    for (const Best& w:list) {
+    // First on the patch of the nearest triangle. One that its triangles keep farther away than the nearest foot, by more than the nearest
+    // points of two patches may differ, says nothing: its foot stays away.
+    std::vector<Foot> feet(list.size());
+    constexpr double same=1e-6;
+    double least=1e300;
+    const auto land=[&](std::size_t i) {
+        const Best& w=list[i];
         const auto& c=origin_[std::size_t(w.triangle)].corner;
         const auto [v,u]=field_->place(p,w.triangle);
-        feet.push_back(on(w.patch,p,std::clamp(c[0][0]+v*(c[1][0]-c[0][0])+u*(c[2][0]-c[0][0]),0.,1.),std::clamp(c[0][1]+v*(c[1][1]-c[0][1])+u*(c[2][1]-c[0][1]),0.,1.)));
-        const Foot& f=feet.back();
-        if (f.d<feet[best].d) best=feet.size()-1;
-    }
+        feet[i]=on(w.patch,p,std::clamp(c[0][0]+v*(c[1][0]-c[0][0])+u*(c[2][0]-c[0][0]),0.,1.),std::clamp(c[0][1]+v*(c[1][1]-c[0][1])+u*(c[2][1]-c[0][1]),0.,1.));
+        least=std::min(least,feet[i].d);
+    };
+    const auto by=[](const auto& a,const auto& b) { return a.d<b.d; };
+    const auto first=std::size_t(std::min_element(list.begin(),list.end(),by)-list.begin());
+    land(first);
+    for (std::size_t i=0;i<list.size();++i) if (i!=first && list[i].d-deviations_[std::size_t(list[i].patch)]<=least+2*same) land(i);
+    const auto best=std::size_t(std::min_element(feet.begin(),feet.end(),by)-feet.begin());
     const Foot& f=feet.at(best);
     P n;
     const bool side=f.a==0 || f.a==1 || f.b==0 || f.b==1;
     for (std::size_t i=0;i<feet.size();++i) {
         const Foot& g=feet[i];
-        if (norm(g.x-f.x)<1e-6) { n=n+g.n; continue; }
+        if (g.d>f.d+same) continue;
+        if (norm(g.x-f.x)<same) { n=n+g.n; continue; }
         // The foot on the patch beside it may have left the common side already; what counts is its normal in the nearest point.
-        if (!side || g.d>f.d+1e-6) continue;
+        if (!side) continue;
         const Foot there=on(list[i].patch,f.x,g.a,g.b);
-        if (there.d<1e-6) n=n+there.n;
+        if (there.d<same) n=n+there.n;
     }
     const bool inside=dot(p-f.x,n)<0;
     if (up) *up=f.d>1e-7?(p-f.x)*((inside?-1:1)/f.d):n/std::max(norm(n),1e-300);

@@ -18,7 +18,7 @@ Coord uv_size(const Face&,int,V3);
 Coord uv_size(const Face&,int,V3,int);
 void uv_size_forget();
 bool uv_size_adaptive(const Face&,V3,double,Coord&);
-void uv_mesh(const Face&,const std::vector<std::vector<Id>>&,Gauze&);
+void uv_mesh(const Face&,const std::vector<std::vector<Id>>&,Gauze&,bool rough);
 namespace {
 template<class F> V3 derivative(F f,double t) {
     // The Gauss nodes lie in the interior of the interval.
@@ -294,8 +294,28 @@ struct Part {
     Gauze g;
     double seconds=0;
 };
-// All trimmed faces, each on its own. Added to the whole one by one they give the same numbers for any number of threads.
-std::vector<Part> trimmed_parts(const Shell& s,const Rows& r,const Gauze& whole) {
+// Can a rough mesh of a trimmed face not pass over one of the places? Its points and those of the face lie in their common box, well within
+// that box and its own diagonal around it.
+bool clear_of(const Face& v,const std::vector<V3>& edges,const std::vector<V3>& places) {
+    V3 lo=edges.front(),hi=lo;
+    const auto take=[&](const V3& p) { for(size_t k=0;k<3;++k) {lo[k]=std::min(lo[k],p[k]);hi[k]=std::max(hi[k],p[k]);} };
+    for(const V3& p:edges) take(p);
+    V2 from=v.uv[0][0](0),to=from;
+    for(auto& l:v.uv) for(auto& k:l) for(double t:{0.,.5}) {
+        const V2 q=k(t);
+        for(size_t d=0;d<2;++d) {from[d]=std::min(from[d],q[d]);to[d]=std::max(to[d],q[d]);}
+    }
+    constexpr int n=4;
+    for(int i=0;i<=n;++i) for(int j=0;j<=n;++j) take(v.f(from[0]+(to[0]-from[0])*i/n,from[1]+(to[1]-from[1])*j/n));
+    const double around=norm(hi-lo);
+    return std::none_of(places.begin(),places.end(),[&](const V3& p) {
+        for(size_t k=0;k<3;++k) if(p[k]<lo[k]-around || p[k]>hi[k]+around) return false;
+        return true;
+    });
+}
+// All trimmed faces, each on its own. Added to the whole one by one they give the same numbers for any number of threads. places: optional,
+// where the mesh has to be fine.
+std::vector<Part> trimmed_parts(const Shell& s,const Rows& r,const Gauze& whole,const std::vector<V3>* places) {
     constexpr size_t block=32;                         // of faces that share one list of rows
     std::vector<Part> part(s.faces.size());
     threads::for_all((part.size()+block-1)/block,[&](size_t b) {
@@ -316,7 +336,7 @@ std::vector<Part> trimmed_parts(const Shell& s,const Rows& r,const Gauze& whole)
                 auto& ids=row[instr::abs(k)-1]=r[instr::abs(k)-1];
                 for(Id& id:ids) id=Id(std::lower_bound(shared.begin(),shared.end(),id)-shared.begin());
             }
-            uv_mesh(v,row,g);
+            uv_mesh(v,row,g,places && clear_of(v,g.p,*places));
             seconds=std::chrono::duration<double>(std::chrono::steady_clock::now()-t0).count();
         }
     });
@@ -329,18 +349,15 @@ void add(Part& part,Gauze& g) {
     for(const auto& t:part.g.t) g.three(number(t[0]),number(t[1]),number(t[2]));
     part={};
 }
-}
-
-Mesh mesh(const Shell& s) {
-    Gauze g;
-    g.p=s.points;
+// The samples of every edge, once for both its faces, added to g. n: into how many parts edge i - 1 is divided.
+Rows edge_rows(const Shell& s,Gauze& g,std::vector<int>& n) {
     Rows r(s.edges.size());
-    std::vector<int> n(r.size()+1,1);
+    n.assign(r.size()+1,1);
     // Divide a curved edge once for both neighbors. Opposite sides of a parameter region get the same number of
     // intervals.
-    for(size_t i=0;i<r.size();++i) {
+    threads::for_all(r.size(),[&](size_t i) {
         auto& f=s.edges[i].f;
-        if(straight(f)) continue;
+        if(straight(f)) return;
         double angle=0;
         V3 prior=f(1./32)-f(0);
         for(int j=2;j<=32;++j) {
@@ -349,30 +366,32 @@ Mesh mesh(const Shell& s) {
             prior=d;
         }
         n[i+1]=std::clamp(int(angle*16)+1,12,256);
-    }
+    });
     // Edges of trimmed free faces get, even when straight, a sample distance of at most a fortieth of the shell: the
     // inner mesh halves only inner edges.
     {
         V3 lo=s.points.front(),hi=lo;
         for(auto p:s.points) for(int k=0;k<3;++k) {lo[k]=std::min(lo[k],p[k]);hi[k]=std::max(hi[k],p[k]);}
         double h=norm(hi-lo)/40;
-        for(auto& v:s.faces) if(v.f && !v.uv.empty()) for(auto& l:v.loops) for(int k:l) {
-            int i=instr::abs(k)-1;
+        std::vector<char> trimmed(r.size(),0);
+        for(auto& v:s.faces) if(v.f && !v.uv.empty()) for(auto& l:v.loops) for(int k:l) trimmed[size_t(instr::abs(k)-1)]=1;
+        if(h>0) threads::for_all(r.size(),[&](size_t i) {
+            if(!trimmed[i]) return;
             auto& f=s.edges[i].f;
             double length=0;
             for(int j=0;j<8;++j) length+=norm(f((j+1)/8.)-f(j/8.));
-            if(h>0) n[i+1]=std::max(n[i+1],std::min(256,int(std::ceil(length/h))));
-        }
+            n[i+1]=std::max(n[i+1],std::min(256,int(std::ceil(length/h))));
+        });
     }
     // A very short edge can zigzag after rounding. Make two consecutive samples lie several float steps apart, even if
     // the opposite edge is much longer.
     auto limit=n;
-    for(size_t i=0;i<r.size();++i) {
+    threads::for_all(r.size(),[&](size_t i) {
         const auto& f=s.edges[i].f;
         double step=8*std::numeric_limits<float>::epsilon()*std::max(norm(f(0)),norm(f(1)));
         double length=norm(f(.5)-f(0))+norm(f(1)-f(.5));
         limit[i+1]=step>0?int(std::clamp(length/step,2.,256.)):256;
-    }
+    });
     bool modify=true;
     while(modify) {
         modify=false;
@@ -388,12 +407,20 @@ Mesh mesh(const Shell& s) {
         }
     }
     for(size_t i=1;i<n.size();++i) n[i]=std::min(n[i],limit[i]);
+    std::vector<std::vector<V3>> inner(r.size());
+    threads::for_all(r.size(),[&](size_t i) { for(int j=1;j<n[i+1];++j) inner[i].push_back(s.edges[i].f(double(j)/n[i+1])); });
     for(size_t i=0;i<r.size();++i) {
-        auto& e=s.edges[i];
-        r[i].push_back(Id(e.a));
-        for(int j=1;j<n[i+1];++j) r[i].push_back(g.point(e.f(double(j)/n[i+1])));
-        r[i].push_back(Id(e.b));
+        r[i].push_back(Id(s.edges[i].a));
+        for(const V3& p:inner[i]) r[i].push_back(g.point(p));
+        r[i].push_back(Id(s.edges[i].b));
     }
+    return r;
+}
+Gauze gauze(const Shell& s,const std::vector<V3>* places) {
+    Gauze g;
+    g.p=s.points;
+    std::vector<int> n;
+    const Rows r=edge_rows(s,g,n);
     // A narrow cell at a pole or seam can flip after rounding of a vertex. Choose a diagonal that keeps the
     // orientation.
     auto stable=[&](Id a,Id b,Id c) {
@@ -404,7 +431,7 @@ Mesh mesh(const Shell& s) {
     };
     auto three=[&](Id a,Id b,Id c){if(a!=b && b!=c && a!=c) g.three(a,b,c);};
     const bool clock=std::getenv("WKERN_MEASURE_TRACE")!=nullptr;
-    auto part=trimmed_parts(s,r,g);
+    auto part=trimmed_parts(s,r,g,places);
     for(auto& v:s.faces) {
         if(v.f && !v.uv.empty()) {
             const size_t i=size_t(&v-&s.faces[0]);
@@ -455,7 +482,14 @@ Mesh mesh(const Shell& s) {
             a.swap(b);
         }
     }
+    return g;
+}
+}
+
+Mesh mesh(const Shell& s) {
+    Gauze g=gauze(s,nullptr);
     own_sides(g);
     return g.mesh();
 }
+Mesh rough_mesh(const Shell& s,const std::vector<V3>& places) { return gauze(s,&places).mesh(); }
 }

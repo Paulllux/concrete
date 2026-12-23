@@ -68,34 +68,6 @@ public:
         std::stable_sort(out.begin(),out.end());
         return out;
     }
-    // The nearest element to p: squared(i) is its squared distance, no less than that of its box. Elements at `least` (a squared distance)
-    // or farther are left out; -1 if none is nearer. `near`: an element to begin with, or -1.
-    template<class F> int nearest(P p,double& least,const F& squared,int near=-1) const {
-        return nearest(p,least,squared,near,[](double d) { return d; },[](int,double) {});
-    }
-    // The same, and seen(i, d) gets every element with a squared distance d of at most reach(least), and maybe others: as `least` still falls
-    // while they come by, the caller has to look again. reach(least) >= least, and grows with it.
-    template<class F,class R,class G> int nearest(P p,double& least,const F& squared,int near,const R& reach,const G& seen) const {
-        if (near>=0) { const double d=squared(std::size_t(near)); if (d<least) least=d; else near=-1; }
-        if (knots_.empty()) return near;
-        double limit=reach(least);
-        int stack[96],n=0;
-        stack[n++]=0;
-        while (n) {
-            const Node& k=knots_[std::size_t(stack[--n])];
-            if (k.sheet>=0) {
-                const double d=squared(std::size_t(k.sheet));
-                if (d<=limit) seen(k.sheet,d);
-                if (d<least) { least=d; near=k.sheet; limit=reach(least); }
-                continue;
-            }
-            const double a=away(knots_[std::size_t(k.a)].d,p),b=away(knots_[std::size_t(k.b)].d,p);
-            const bool first=a<=b;                     // the nearer one on top
-            if ((first?b:a)<=limit) stack[n++]=first?k.b:k.a;
-            if ((first?a:b)<=limit) stack[n++]=first?k.a:k.b;
-        }
-        return near;
-    }
     // Does a box of this tree touch a box of the other?
     bool touches(const Tree& b,double m) const {
         std::vector<std::pair<int,int>> stack;

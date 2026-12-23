@@ -6,12 +6,11 @@
 // The side of a cell center does not come from a normal but from connection: the segment between two centers does not meet the surface if
 // their distances to it add up to more than its length. Every connected group of centers then gets the winding number of its deepest one,
 // which small gaps between the triangles do not disturb. A center whose side stays unknown gives no bound.
-#include "nurbs/box_tree.h"
+#include "sweep/triangle_tree.h"
 #include <array>
 #include <vector>
 
 namespace wkern::body_sweep {
-using free11::P;
 // The solid angle of a triangle seen from the origin, positive if it turns its back (Van Oosterom and Strackee 1983).
 double solid_angle(P a,P b,P c);
 class DistanceField {
@@ -23,7 +22,7 @@ public:
     Bound at(P x) const;
     // Distance to the nearest triangle, exact; near: in, a triangle to begin with or -1; out, that triangle.
     double distance(P x,int& near) const;
-    // The same, and in `close` every triangle that lies at most `beyond` farther away, with its distance, by number.
+    // The same, and in `close` every triangle that lies at most `beyond` farther away, with its distance, in any order.
     double distance(P x,int& near,double beyond,std::vector<std::pair<int,double>>& close) const;
     // Where the point of a triangle nearest to x lies between its corners: (v, w) for t0 + v (t1 - t0) + w (t2 - t0).
     std::array<double,2> place(P x,int triangle) const;
@@ -41,7 +40,7 @@ private:
         Cell():nearest(0),side(0) {}
     };
     std::vector<std::array<P,3>> triangle_;
-    box_tree::Tree tree_;
+    TriangleTree tree_;
     std::vector<Cell> cells_;                          // first the grid of the coarsest cells
     P origin_;
     double size_=0,deviation_=0;

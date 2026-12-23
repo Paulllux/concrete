@@ -164,7 +164,9 @@ void no_void(const Shell& shell,const BodyCover& cover,EnvelopeCheck& r) {
     const auto free=pockets(g);
     r.pockets=free.size();
     if (free.empty()) return;
-    const Mesh m=mesh(shell);
+    std::vector<V3> places;
+    for (P x:free) places.push_back({x.x,x.y,x.z});
+    const Mesh m=rough_mesh(shell,places);
     for (P x:free) if (around(m,x)>.5) throw Unsupported("swept solid: the solid never comes near "+place(x)+", but the shell has no void there");
 }
 }

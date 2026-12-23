@@ -9,38 +9,15 @@
 
 namespace wkern::body_sweep {
 namespace {
-// Squared distance from p to a triangle (Ericson 2005, 5.1.5: the region of the plane in which its foot lies). place: optional, where that
-// foot lies between the corners: t0 + v (t1 - t0) + w (t2 - t0).
-double squared_distance(P p,const std::array<P,3>& t,std::array<double,2>* place=nullptr) {
-    const P ab=t[1]-t[0],ac=t[2]-t[0],ap=p-t[0];
-    auto to=[&](P q,double v,double w) { const P e=p-q; if (place) *place={v,w}; return dot(e,e); };
-    const double d1=dot(ab,ap),d2=dot(ac,ap);
-    if (d1<=0 && d2<=0) return to(t[0],0,0);
-    const P bp=p-t[1];
-    const double d3=dot(ab,bp),d4=dot(ac,bp);
-    if (d3>=0 && d4<=d3) return to(t[1],1,0);
-    const double vc=d1*d4-d3*d2;
-    if (vc<=0 && d1>=0 && d3<=0) return to(t[0]+ab*(d1/(d1-d3)),d1/(d1-d3),0);
-    const P cp=p-t[2];
-    const double d5=dot(ab,cp),d6=dot(ac,cp);
-    if (d6>=0 && d5<=d6) return to(t[2],0,1);
-    const double vb=d5*d2-d1*d6;
-    if (vb<=0 && d2>=0 && d6<=0) return to(t[0]+ac*(d2/(d2-d6)),0,d2/(d2-d6));
-    const double va=d3*d6-d5*d4;
-    if (va<=0 && d4>=d3 && d5>=d6) { const double w=(d4-d3)/((d4-d3)+(d5-d6)); return to(t[1]+(t[2]-t[1])*w,1-w,w); }
-    const double s=va+vb+vc;
-    return to(t[0]+ab*(vb/s)+ac*(vc/s),vb/s,vc/s);
-}
 constexpr double half_diagonal=.86602540378443864676;
 constexpr int depth=3;                                 // halvings of the coarsest cells
 }
 
 DistanceField::DistanceField(std::vector<std::array<P,3>> triangles,double deviation,double finest)
     :triangle_(std::move(triangles)),size_(finest*(1<<depth)),deviation_(deviation) {
-    std::vector<box_tree::Box> boxes(triangle_.size());
     box_tree::Box all;
-    for (std::size_t i=0;i<triangle_.size();++i) { for (P p:triangle_[i]) boxes[i].take(p); all.take(boxes[i]); }
-    tree_=box_tree::Tree(std::move(boxes));
+    for (const Triangle& q:triangle_) for (P p:q) all.take(p);
+    tree_=TriangleTree(triangle_);
     lo=all.lo; hi=all.hi;
     origin_=lo-P{size_,size_,size_};
     const P e=hi-origin_;
@@ -94,17 +71,17 @@ DistanceField::DistanceField(std::vector<std::array<P,3>> triangles,double devia
 }
 double DistanceField::distance(P x,int& near) const {
     double least=1e300;
-    near=tree_.nearest(x,least,[&](std::size_t i) { return squared_distance(x,triangle_[i]); },near);
+    if (near>=0) least=squared_distance(x,triangle_[std::size_t(near)]);
+    near=tree_.nearest(x,least,near);
     return instr::sqrt(least);
 }
 double DistanceField::distance(P x,int& near,double beyond,std::vector<std::pair<int,double>>& close) const {
-    auto reach=[&](double squared) { const double r=instr::sqrt(squared)+beyond; return r*r; };
     double least=1e300;
+    if (near>=0) least=squared_distance(x,triangle_[std::size_t(near)]);
     close.clear();
-    near=tree_.nearest(x,least,[&](std::size_t i) { return squared_distance(x,triangle_[i]); },near,reach,[&](int i,double d) { close.push_back({i,d}); });
-    const double limit=reach(least);
+    near=tree_.nearest(x,least,near,beyond,&close);
+    const double r=instr::sqrt(least)+beyond,limit=r*r;
     close.erase(std::remove_if(close.begin(),close.end(),[&](const auto& c) { return !(c.second<=limit); }),close.end());
-    std::sort(close.begin(),close.end());              // no two with the same number, and no memory of its own
     for (auto& c:close) c.second=instr::sqrt(c.second);
     return instr::sqrt(least);
 }

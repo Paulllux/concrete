@@ -266,9 +266,9 @@ struct Angles {
 }
 
 // Triangles of the region in the parameters, then refined by halving and flipping interior edges: the boundary edges
-// stay shared with the neighbors. Local nodes: a pole occurs with each of its parameter points, with the same point in
+// stay shared with the neighbors. rough: without refining. Local nodes: a pole occurs with each of its parameter points, with the same point in
 // space.
-void uv_mesh(const Face& v,const std::vector<std::vector<Id>>& r,Gauze& g) {
+void uv_mesh(const Face& v,const std::vector<std::vector<Id>>& r,Gauze& g,bool rough) {
     struct Node {V2 q;Id id;};
     std::vector<Node> kn;
     std::vector<std::vector<std::pair<V2,Id>>> loops;
@@ -381,6 +381,10 @@ void uv_mesh(const Face& v,const std::vector<std::vector<Id>>& r,Gauze& g) {
         }
     }
     auto t=triangulate(loops);
+    if(rough) {
+        for(auto& T:t) g.three(kn[T[0]].id,kn[T[1]].id,kn[T[2]].id);
+        return;
+    }
     const Id nedge=Id(kn.size());
     // boundary nodes in the tip of a swallowtail
     std::vector<bool> apex(kn.size(),false);

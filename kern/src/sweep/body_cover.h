@@ -57,7 +57,8 @@ private:
     std::vector<ContactPatch> patches_;                // of the solid, in its own frame
     struct Origin { int patch; std::array<std::array<double,2>,3> corner; };   // of a triangle: its corners in the parameters of its patch
     std::vector<Origin> origin_;
-    double deviation_=0;
+    double deviation_=0;                               // of the triangles from the solid, at most
+    std::vector<double> deviations_;                   // the same per patch
     std::unique_ptr<const DistanceField> field_;
     std::vector<Pose> poses_;
     double from_=0,step_=0,turn_=0,shift_=0;           // highest angular speed and highest speed of the origin

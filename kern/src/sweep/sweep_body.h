@@ -121,6 +121,9 @@ V3 area_vector(const Face&,double u,double v,V3& point);
 // A flat face as a trimmed free one: its plane over a rectangle around its loops, with every edge in the parameters of it.
 Face charted(const Shell&,const Face&);
 Mesh mesh(const Shell&);
+// Closed too, but fine only near the places: as the mesh, it goes around each of them as often as the shell does. For that alone; its sides may
+// occur more than twice.
+Mesh rough_mesh(const Shell&,const std::vector<V3>& places);
 Shell sweep(const Json& command);
 void unite(Shell&,const Json&);
 void intersecting(Shell&,const Json&);
