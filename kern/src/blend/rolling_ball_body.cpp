@@ -7,6 +7,7 @@
 #include <map>
 #include <memory>
 #include <cstdio>
+#include <cstdint>
 #include <cstring>
 #include "core/libm.h"
 #include "exact/orientation.h"
@@ -364,8 +365,22 @@ int closest_grid_point(const Surface::Grid& r,P q) {
 
 namespace {
 bool same_q(P a,P b) { return std::memcmp(&a,&b,sizeof a)==0; }
+std::size_t slot(P q,std::size_t count) {
+    std::uint64_t h=0;
+    for (double x:{q.x,q.y,q.z}) { std::uint64_t b; std::memcpy(&b,&x,sizeof b); h=(h^b)*0x9E3779B97F4A7C15u; }
+    return std::size_t(h>>32)%count;
 }
-P Surface::foot(P q,P& n,P hint) const {
+}
+std::optional<Surface::Grid::Foot> Surface::Grid::known(P q) const {
+    const auto& f=last[slot(q,last.size())];
+    const std::lock_guard<std::mutex> hold(lock);
+    return f && same_q(f->q,q)?f:std::nullopt;
+}
+void Surface::Grid::keep(const Foot& f) const {
+    const std::lock_guard<std::mutex> hold(lock);
+    last[slot(f.q,last.size())]=f;
+}
+P Surface::foot(P q,P& n,P hint,std::array<double,2>* place) const {
     P d=q-o;
     auto radial=[&](P v,double& h) {
         h=dot(v,z);
@@ -418,6 +433,8 @@ P Surface::foot(P q,P& n,P hint) const {
             if (same) checked=grid.get();
             return same;
         };
+        auto answer=[&](const Grid::Foot& f) { n=f.n; if (place) *place={f.u,f.v}; return f.s; };
+        auto found=[&](P s,double u,double v) { const Grid::Foot f{q,s,n,u,v}; grid->keep(f); return answer(f); };
         if (bezier) {
             auto bern=[](int g,double t,double* b,double* d) {
                 // Bernstein of degree g and their derivatives (from those of degree g - 1), also outside [0, 1].
@@ -458,7 +475,7 @@ P Surface::foot(P q,P& n,P hint) const {
                 checked=grid.get();
             }
             const Grid& ro=*grid;
-            if (ro.has && same_q(ro.vq,q)) { n=ro.vn; return ro.vs; }
+            if (const auto f=ro.known(q)) return answer(*f);
             const int k=closest_grid_point(*grid,q);
             double bu=(k/17)/16.,bv=(k%17)/16.;
             P s,su,sv;
@@ -486,8 +503,7 @@ P Surface::foot(P q,P& n,P hint) const {
             }
             evaluate(bu,bv,s,su,sv);
             n=one(pole?normal_of(patch,bu,bv):cross(su,sv));
-            ro.has=true; ro.vq=q; ro.vs=s; ro.vn=n; ro.vu=bu; ro.vv=bv;
-            return s;
+            return found(s,bu,bv);
         }
         if (!same_grid()) {
             auto created=std::make_shared<Grid>();
@@ -510,7 +526,7 @@ P Surface::foot(P q,P& n,P hint) const {
             checked=grid.get();
         }
         const Grid& ro=*grid;
-        if (ro.has && same_q(ro.vq,q)) { n=ro.vn; return ro.vs; }
+        if (const auto f=ro.known(q)) return answer(*f);
         const int k=closest_grid_point(*grid,q);
         double bu=(k/17)/16.,bv=(k%17)/16.;
         bool rest=false;
@@ -572,14 +588,12 @@ P Surface::foot(P q,P& n,P hint) const {
             if (done && far>1e-12 && au>=ro.lo_u && au<=ro.hi_u && av>=ro.lo_v && av<=ro.hi_v) {
                 auto jt=nurbs::continued_patch(patch,au,av);
                 n=one(cross(jt.du,jt.dv));
-                ro.has=true; ro.vq=q; ro.vs=jt.p; ro.vn=n; ro.vu=au; ro.vv=av;
-                return jt.p;
+                return found(jt.p,au,av);
             }
         }
         auto jt=patch(bu,bv);
         n=one(normal_of(patch,bu,bv));
-        ro.has=true; ro.vq=q; ro.vs=jt.p; ro.vn=n; ro.vu=bu; ro.vv=bv;
-        return jt.p;
+        return found(jt.p,bu,bv);
     }
     }
     return q;
@@ -590,8 +604,9 @@ Surface Surface::reaching(const std::vector<P>& q) const {
     double u0=0,u1=1,v0=0,v1=1;
     for (P p:q) {
         P n;
-        foot(p,n,p);
-        u0=std::min(u0,grid->vu); u1=std::max(u1,grid->vu); v0=std::min(v0,grid->vv); v1=std::max(v1,grid->vv);
+        std::array<double,2> x{};
+        foot(p,n,p,&x);
+        u0=std::min(u0,x[0]); u1=std::max(u1,x[0]); v0=std::min(v0,x[1]); v1=std::max(v1,x[1]);
     }
     const double least=5e-4; // so much past its sides a patch answers by itself (nurbs::outer_patch)
     if (std::max({-u0,u1-1,-v0,v1-1})<=least) return *this;

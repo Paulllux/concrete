@@ -152,6 +152,24 @@ void choose_sphere_axis(rolling_ball::Surface& d,const std::vector<nurbs::Loop>&
     d.x=d.x/norm(d.x);
 }
 
+// The first place in a quarter turn from where the circles at all four quarters stay clear of the planes to avoid. at(a,t): the point
+// at t (radians) on the circle at a.
+template<class At> double free_quarters(const std::vector<std::pair<P,P>>& avoid,double size,const At& at) {
+    constexpr double quarter=pi_d/2;
+    constexpr int places=16;
+    auto near=[&](double a) {
+        return std::any_of(avoid.begin(),avoid.end(),[&](const std::pair<P,P>& x) {
+            auto off=[&](double t) { return std::abs(dot(at(a,t)-x.first,x.second)); };
+            return std::max({off(0),off(2),off(4)})<=.02*size;
+        });
+    };
+    for (int i=1;i<places;i+=2) {
+        const double a=quarter*i/places;
+        if (!near(a) && !near(a+quarter) && !near(a+2*quarter) && !near(a+3*quarter)) return a;
+    }
+    throw Unsupported("a whole sphere or torus: the other solid has planes along every place for its seams");
+}
+
 // A whole torus has seams only, a parallel and a meridian through one point: put in the hull anew, through a point of which no quarter
 // turn, about the axis or round the tube, runs near a plane to avoid (rolling_ball::solid divides it by quarters from there).
 void whole_torus(rolling_ball::Hull& hull,rolling_ball::Face& w,const std::vector<std::pair<P,P>>& avoid) {
@@ -159,23 +177,7 @@ void whole_torus(rolling_ball::Hull& hull,rolling_ball::Face& w,const std::vecto
     const P y=cross(d.z,d.x);
     auto out=[&](double u) { return d.x*dmath::cos(u)+y*dmath::sin(u); };
     auto at=[&](double u,double v) { return d.o+out(u)*(d.R+d.r*dmath::cos(v))+d.z*(d.r*dmath::sin(v)); };
-    auto near=[&](P a,P b,P e) {
-        return std::any_of(avoid.begin(),avoid.end(),[&](const std::pair<P,P>& x) {
-            return std::max({std::abs(dot(a-x.first,x.second)),std::abs(dot(b-x.first,x.second)),std::abs(dot(e-x.first,x.second))})<=.02*(d.R+d.r);
-        });
-    };
-    constexpr double quarter=pi_d/2;
-    constexpr int places=16;
-    auto choose=[&](const auto& circle_near) { // the first place in a quarter whose four circles are free
-        for (int i=1;i<places;i+=2) {
-            const double a=quarter*i/places;
-            bool free=true;
-            for (int k=0;k<4;++k) free=free && !circle_near(a+k*quarter);
-            if (free) return a;
-        }
-        throw Unsupported("a whole torus: the other solid has planes along every place for its seams");
-    };
-    const double u=choose([&](double a) { return near(at(a,0),at(a,2),at(a,4)); }),v=choose([&](double a) { return near(at(0,a),at(2,a),at(4,a)); });
+    const double u=free_quarters(avoid,d.R+d.r,at),v=free_quarters(avoid,d.R+d.r,[&](double a,double t) { return at(t,a); });
     const P q=at(u,v);
     const int point=int(hull.points.size()),parallel=int(hull.edges.size())+1,meridian=parallel+1;
     hull.points.push_back(q);
@@ -183,6 +185,23 @@ void whole_torus(rolling_ball::Hull& hull,rolling_ball::Face& w,const std::vecto
     hull.edges.push_back({point,point,rolling_ball::arc(d.o+out(u)*d.R,cross(out(u),d.z),q,q)});
     if (w.sense) w.loops={{parallel,meridian,-parallel,-meridian}};
     else w.loops={{meridian,parallel,-meridian,-parallel}};
+}
+
+// A whole sphere has seams only too: from pole to pole along a meridian, with the poles and every quarter turn from that meridian clear
+// of the planes to avoid.
+void whole_sphere(rolling_ball::Hull& hull,rolling_ball::Face w,const std::vector<std::pair<P,P>>& avoid) {
+    choose_sphere_axis(w.d,{},avoid);
+    const auto& d=w.d;
+    const P y=cross(d.z,d.x);
+    auto out=[&](double u) { return d.x*dmath::cos(u)+y*dmath::sin(u); };
+    const double u=free_quarters(avoid,d.r,[&](double a,double t) { return d.o+out(a)*(d.r*dmath::cos(t))+d.z*(d.r*dmath::sin(t)); });
+    const P low=d.o-d.z*d.r,high=d.o+d.z*d.r;
+    const int pole=int(hull.points.size()),seam=int(hull.edges.size())+1;
+    hull.points.push_back(low);
+    hull.points.push_back(high);
+    hull.edges.push_back({pole,pole+1,rolling_ball::arc(d.o,cross(out(u),d.z),low,high)});
+    w.loops={{seam,-seam}};
+    rolling_ball::add_face(hull,std::move(w));
 }
 
 // The faces of g as a body, with the faces on the same surface of revolution merged across their seams, and
@@ -246,6 +265,7 @@ Solid redistribute(const Solid& g,const Seams& nd,const std::vector<std::pair<P,
                     w.loops.push_back(loop);
                     curves.push_back(kl);
                 }
+        if (w.loops.empty() && w.d.kind==rolling_ball::Surface::sphere) { whole_sphere(hull,std::move(w),avoid); continue; }
         if (w.loops.empty() && w.d.kind==rolling_ball::Surface::torus) whole_torus(hull,w,avoid);
         require(!w.loops.empty(),"moving seams: face without loop");
         if (w.d.kind==rolling_ball::Surface::sphere) choose_sphere_axis(w.d,curves,avoid);

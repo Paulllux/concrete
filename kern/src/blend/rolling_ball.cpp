@@ -13,6 +13,7 @@
 #include <set>
 #include "filter.h"
 #include "core/libm.h"
+#include "core/threads.h"
 #include "nurbs/box_tree.h"
 
 // Filleting with a rolling ball (see blend/rolling_ball.h).
@@ -1874,8 +1875,15 @@ Hull edit(const Hull& r0,const std::vector<Choice>& choices,double size_in,bool 
     }
 
     std::set<std::pair<int,int>> end_open;
+    // The work per fillet goes to several threads.
+    std::vector<std::pair<const int,Blend>*> rolls;
+    for (auto& one_roll:roll_of) rolls.push_back(&one_roll);
+    for (const auto* w:rolls) for (const Face* F:{w->second.A,w->second.B,w->second.A0,w->second.B0,&r.faces[left[w->first]],&r.faces[right[w->first]]}) if (F) F->d.prepare();
+    const auto each_roll=[&](const std::function<void(std::size_t)>& f) { threads::for_all_when(!trace && rolls.size()>1,rolls.size(),f); };
     // Spine: warm samples and the bounds at the vertices.
-    for (auto& [i,a]:roll_of) {
+    each_roll([&](std::size_t task) {
+        const int i=rolls[task]->first;
+        Blend& a=rolls[task]->second;
         auto& e=r.edges[i];
         int span=0;
         for (std::size_t j=1;j<e.k.k.size();++j) if (e.k.k[j]>e.k.k[j-1]) ++span;
@@ -1900,6 +1908,9 @@ Hull edit(const Hull& r0,const std::vector<Choice>& choices,double size_in,bool 
             a.warm.push_back({t,c});
         }
         require(!a.warm.empty(),"fillet: no ball that touches both faces");
+    });
+    for (auto& [i,a]:roll_of) {
+        auto& e=r.edges[i];
         for (int z=0;z<2;++z) {
             int v=z==0?e.a:e.b;
             auto& h=angles[v];
@@ -2573,7 +2584,10 @@ Hull edit(const Hull& r0,const std::vector<Choice>& choices,double size_in,bool 
     }
 
     // Rolling-ball faces and contact curves.
-    for (auto& [i,a]:roll_of) {
+    std::vector<double> off(rolls.size(),0);
+    each_roll([&](std::size_t task) {
+        const int i=rolls[task]->first;
+        Blend& a=rolls[task]->second;
         auto& e=r.edges[i];
         a.Ta=std::min({a.T[0],a.tz[0][0],a.tz[0][1]});
         a.Tb=std::max({a.T[1],a.tz[1][0],a.tz[1][1]});
@@ -2592,7 +2606,7 @@ Hull edit(const Hull& r0,const std::vector<Choice>& choices,double size_in,bool 
             c.push_back(x); q[0].push_back(qL); q[1].push_back(qR);
         }
         for (int z=0;z<2;++z) {
-            auto& h=angles[z==0?e.a:e.b];
+            const auto& h=angles.at(z==0?e.a:e.b);
             if (!direct && h.kind==2 && a.T[z]==(z==0?a.Ta:a.Tb)) (z==0?c.front():c.back())=h.c;
         }
         double vt=1e-9*std::max(1.,size);
@@ -2713,13 +2727,12 @@ Hull edit(const Hull& r0,const std::vector<Choice>& choices,double size_in,bool 
                 for (int s=0;s<2;++s) {
                     const Face& F=r.faces[s?a.R:a.L];
                     if (F.d.kind!=Surface::spline) continue;
-                    for (double u:node_crossings(F.d.patch,[&](double u) {
+                    const std::function<P(double)> contact=[&](double u) {
                         P x,qL,qR;
                         a.row(a.Ta+(a.Tb-a.Ta)*u,x,qL,qR);
                         return s?qR:qL;
-                    })) if (u>1e-6 && u<1-1e-6) b3.push_back(u);
-                    for (double u:node_crossings(F.d.patch,[&](double u) { return a.g->point(a.Ta+(a.Tb-a.Ta)*u); }))
-                        if (u>1e-6 && u<1-1e-6) b3.push_back(u);
+                    },guide=[&](double u) { return a.g->point(a.Ta+(a.Tb-a.Ta)*u); };
+                    for (const auto* k:{&contact,&guide}) for (double u:node_crossings(F.d.patch,*k)) if (u>1e-6 && u<1-1e-6) b3.push_back(u);
                 }
                 std::stable_sort(b3.begin(),b3.end());
                 std::vector<double> b4;
@@ -2758,7 +2771,7 @@ Hull edit(const Hull& r0,const std::vector<Choice>& choices,double size_in,bool 
                 std::fprintf(stderr,"rolling-ball face edge %d not approximated: error %g, L %d (kind %d) R %d (kind %d), T %g..%g, guide chord %d smooth %d\n",i,pv.error,
                              a.L,int(r.faces[a.L].d.kind),a.R,int(r.faces[a.R].d.kind),a.Ta,a.Tb,int(a.g->chord_guide),int(!a.g->smooth.p.empty()));
             if (!(pv.error<=bound)) throw Unsupported("fillet: rolling-ball face not approximated within the bound ("+number(pv.error)+" mm)");
-            deviation=std::max(deviation,pv.error);
+            off[task]=pv.error;
             Patch patch;
             patch.gu=pv.g; patch.gv=2; patch.ku=pv.knots; patch.kv={0,0,0,1,1,1};
             for (auto& h:pv.poles) {
@@ -2799,7 +2812,8 @@ Hull edit(const Hull& r0,const std::vector<Choice>& choices,double size_in,bool 
         }
         if (trace) std::fprintf(stderr,"fillet edge %d kind %d sigma %g T %g..%g range %g..%g L %d R %d c0 (%g,%g,%g)\n",i,spine.kind,a.sigma,
                                 a.T[0],a.T[1],a.Ta,a.Tb,a.L,a.R,c.front().x,c.front().y,c.front().z);
-    }
+    });
+    for (double d:off) deviation=std::max(deviation,d);
 
     // Pinch faces.
     auto pinch_id=[&](int i) { return nf+nr+int(r.points.size())+i; };

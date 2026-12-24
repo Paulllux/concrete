@@ -837,11 +837,29 @@ struct FlatPattern {
     std::string key;  // names and resolved operations up to and including this step
     std::string recipe;   // resolved operations up to and including this step (without names)
     W op;                 // resolved operation
+    std::shared_ptr<FlatPattern> before; // the previous step
+    std::vector<int> chosen;             // edges of that step's shell an edge operation works on
+    bool general=false;                  // built by apply_step: the exact kernel refused this step or an earlier one
     std::shared_ptr<const History> hist; // up to and including this step
     std::shared_ptr<const State> state;
     std::shared_ptr<const Naming> names;
     std::uint64_t used=0;
 };
+// One step on the solid before it, by the operations of Solid. They go on with the general B-rep where the exact kernel
+// has no form for the whole recipe (a cone in a chamfered block). Null: an operation Solid does not have in this form.
+std::shared_ptr<const State> apply_step(const FlatPattern& u,const std::shared_ptr<const State>& before) {
+    const Solid solid(before);
+    Solid out;
+    if (shape_op(u.kind) && u.kind!="base") {
+        const Solid tool(build_recipe("["+text(w_text("base"))+","+text(u.op.a.at(1))+"]"));
+        out=u.kind=="add"?solid.fuse(tool):u.kind=="subtract"?solid.difference(tool):solid.intersection(tool);
+    } else if (edge_op(u.kind) && !u.chosen.empty() && u.op.a.size()==3 && u.op.a[2].kind=='#') {
+        const double size=num(u.op.a[2]);
+        out=u.kind=="chamfer"?solid.chamfered(u.chosen,size):solid.filleted(u.chosen,size);
+    } else return nullptr;
+    require(!out.empty(),"nothing left after the operation");
+    return out.state();
+}
 // Shared by copies of a model. A result depends only on its key; the lock makes computing with two copies at
 // once (in two threads) safe, and the outcome is the same as one after the other.
 struct Cache {
@@ -946,8 +964,17 @@ struct Model::Inner {
         std::lock_guard<std::recursive_mutex> slot(cache->slot);
         if (u.state) return;
         const auto t0=std::chrono::steady_clock::now();
-        try { u.state=build_recipe(u.recipe); }
-        catch (const std::exception& e) { throw Error(u.name+": "+e.what()); }
+        std::string reason;
+        if (!u.before || !u.before->general)
+            try { u.state=build_recipe(u.recipe); }
+            catch (const std::exception& e) { reason=e.what(); }
+        if (!u.state && u.before) {
+            certain_built(*u.before); // its own refusal names the step it comes from
+            try { u.state=apply_step(u,u.before->state); }
+            catch (const std::exception& e) { reason+=(reason.empty()?"":"; ")+std::string(e.what()); }
+            u.general=bool(u.state);
+        }
+        if (!u.state) throw Error(u.name+": "+(reason.empty()?"no such operation on a general B-rep":reason));
         measurement.ms_build+=ms_since(t0);
         ++measurement.built;
     }
@@ -1055,7 +1082,7 @@ const std::vector<std::shared_ptr<FlatPattern>>& Model::Inner::compute() const {
         require(op.kind=='[' && !op.a.empty() && op.a[0].kind=='"',sd.name+": operation expected");
         const std::string kind=op.a[0].s;
         std::vector<Source::EdgeRef> edges;
-        std::vector<int> faces;
+        std::vector<int> faces,chosen_edges;
         if (!sd.references.empty() && (edge_op(kind) || face_op(kind))) {
             require(previous!=nullptr,sd.name+": reference without a solid before it");
             require(op.a.size()>=2,sd.name+": missing choice");
@@ -1074,6 +1101,7 @@ const std::vector<std::shared_ptr<FlatPattern>>& Model::Inner::compute() const {
                 // Connected pieces with the same pair of faces (a circle in four arcs) are one edge of the
                 // kernel: one envelope, one edge for the names.
                 const std::vector<int> row(chosen.begin(),chosen.end());
+                chosen_edges=row;
                 auto pairing=[&](int i){ std::string x=without(nm.faces.at(nm.neighbors[i][0]),'#'),y=without(nm.faces.at(nm.neighbors[i][1]),'#');
                                      if (y<x) std::swap(x,y); return x+"|"+y; };
                 std::vector<int> parent(row.size());
@@ -1139,6 +1167,7 @@ const std::vector<std::shared_ptr<FlatPattern>>& Model::Inner::compute() const {
                             }
                             if (best<0 || bd>1e-3*std::max(1.,norm(hi-lo))) continue;
                             const auto x=nm.neighbors[best];
+                            chosen_edges.push_back(best);
                             edges.push_back({nm.edges[best],x[0]>=0?nm.faces[x[0]]:"",x[1]>=0?nm.faces[x[1]]:"",
                                               sample_mesh(g.edges[best].curve,.5)});
                         }
@@ -1177,6 +1206,7 @@ const std::vector<std::shared_ptr<FlatPattern>>& Model::Inner::compute() const {
         else {
             u=std::make_shared<FlatPattern>();
             u->name=sd.name; u->kind=kind; u->key=key; u->recipe=recipe; u->op=op;
+            u->before=previous; u->chosen=std::move(chosen_edges);
             auto h=std::make_shared<History>(previous?*previous->hist:History{});
             try {
                 if (shape_op(kind)) for (auto& d:operation_surfaces(op,sd.name,int(k))) h->surfaces.push_back(d);

@@ -264,6 +264,35 @@ std::pair<Solid,Solid> cut_with_plane(const Solid&,P point,P normal);
 // first the parts behind the faces (against their normal), then those in front.
 std::vector<Solid> cut_with_sheet(const Solid&,const Solid& faces);
 
+// ---------------------------------------------------------------- drawings
+// A view of solids along a direction, in the axes of the drawing: x along `right`, y along `up`, through `origin`; the viewer
+// looks from the side of right x up.
+struct View {
+    P origin{0,0,0},right{1,0,0},up{0,0,1};
+    bool section=false;  // the plane of the drawing cuts the solids: what lies on the side of the viewer is taken away
+    double crease=1;     // degrees: faces that meet at a smaller angle run on into each other, without a line
+    bool inner_outlines=false; // also the outlines that only their own solid hides, such as the sides of a hole in a wall; a
+                               // drawing usually leaves those out and shows the ends of the hole
+    bool areas=false;    // also which face is seen where, for a shaded view
+};
+struct ViewLine {
+    enum Kind { line, arc, polyline } kind=line;       // arc: a circle seen along its axis; polyline: any other curve, chord 0.02 mm
+    enum Source { edge, outline, section } source=edge; // outline: where a curved face turns away; section: an edge of a cut face
+    bool visible=true;
+    int solid=0,id=-1;                                 // the edge, or for an outline the face, in that solid
+    std::vector<std::array<double,2>> points;          // from begin to end
+    std::array<double,2> center{};                     // arc: counterclockwise from angle begin to angle end (radians)
+    double radius=0,begin=0,end=0;
+};
+struct CutFace { int solid=0,face=-1; std::vector<std::vector<std::array<double,2>>> loops; }; // the outer loop, then the holes
+// What the drawing shows of one face without a visible line through it: the outer loop, then the holes; normal: out of the solid, at
+// a point inside.
+struct ViewArea { int solid=0,face=-1; P normal; std::vector<std::vector<std::array<double,2>>> loops; };
+struct Drawing { std::vector<ViewLine> lines; std::vector<CutFace> cuts; std::vector<ViewArea> areas; };
+// Lines that coincide in the drawing come once, visible before hidden. The solids may touch; where they overlap, a line that
+// enters another solid halfway keeps one visibility. Edge and face numbers of a section are those of the solid that was cut.
+Drawing drawing(const std::vector<Solid>& solids,const View& view);
+
 // ---------------------------------------------------------------- face operations
 // ImprintProfileOnFaces: the profile imprinted on the chosen faces perpendicular to its plane (or along
 // direction); the faces are split, the shape stays. new_faces: the faces that came from the chosen ones.

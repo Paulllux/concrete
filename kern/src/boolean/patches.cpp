@@ -1561,21 +1561,23 @@ Solid boolean(const Solid& A0,const Solid& B0,char kind,const Options& options) 
     }
     // Coincident planar faces with opposite normals: one lies inside the other. With the same normal in a
     // union: partners (see below). A face can have several planar partners (a face of one solid that coincides
-    // with two planar strips of the other), like the curved ones (lateral); all pairs of one face are of the
-    // same kind.
+    // with two planar strips of the other), like the curved ones (lateral).
     std::vector<std::vector<std::size_t>> partners(vl.size());
     // General coincident pair (not the classic union with the same normal): both faces are split along each
     // other's edge; the piece of A that covers B stays or drops by the operation and the sense (same: on the
     // same side; otherwise facing each other), the piece of B there always drops (A carries it).
-    std::vector<char> general(vl.size(),0),same_sense(vl.size(),0);
+    // The sense is that of the pair: a cutting plane may run along faces that look forward and faces that look back.
+    std::vector<char> general(vl.size(),0);
+    std::map<std::pair<std::size_t,std::size_t>,char> planar_sense; // (i, j), i in A: 1 same sense, 0 opposite
     auto couple=[&](std::size_t i,std::size_t j,char alg,char same) {
         for (std::size_t x:{i,j})
-            if (!partners[x].empty() && (general[x]!=alg || same_sense[x]!=same))
+            if (!partners[x].empty() && general[x]!=alg)
                 throw Unsupported("face with coincident planar faces of different kinds");
         partners[i].push_back(j); partners[j].push_back(i);
         general[i]=general[j]=alg;
-        same_sense[i]=same_sense[j]=same;
+        planar_sense[{i,j}]=same;
     };
+    auto same_sense=[&](std::size_t x,std::size_t y) { return planar_sense.at({std::min(x,y),std::max(x,y)})!=0; };
     // The last pair of planar faces that only rounding keeps apart (two end faces rotated separately): the cause if a face
     // cannot be divided, because their edges then cut each other's faces along themselves.
     std::string nearly_coplanar;
@@ -2924,6 +2926,15 @@ Solid boolean(const Solid& A0,const Solid& B0,char kind,const Options& options) 
             const std::size_t gi=vl[i].o.face?i:j,fi=vl[i].o.face?j:i;
             auto conics=sections_of(fi,gi);
             std::vector<std::vector<std::pair<double,P>>> on(conics.size()); // per conic its edge points
+            // Does a point of the conic lie in both faces? Also on the patch itself: from the far side of a sphere the nearest point of
+            // the patch is one on its edge, and that counts as inside.
+            auto in_both=[&](P q) {
+                for (std::size_t f:{i,j}) {
+                    double u=.5,v=.5;
+                    if (!(project_certain(vl[f].o,q,u,v)<=1e-7*scale) || !vl[f].inner(u,v,1e-9)) return false;
+                }
+                return true;
+            };
             for (auto& x:distinct) {
                 bool found=false;
                 for (std::size_t c=0;c<conics.size() && !found;++c) {
@@ -2941,18 +2952,15 @@ Solid boolean(const Solid& A0,const Solid& B0,char kind,const Options& options) 
             if (ts.empty()) {
                 // A closed conic without an edge point: it lies entirely inside both faces or entirely outside.
                 // Inside: two arcs between t = 0 and t = pi (exact), with those points as vertices.
-                const P a=K->point(0),b=K->point(wkern::pi_d),mid=K->point(wkern::pi_d/2);
-                double u=.5,v=.5,su=.5,sv=.5;
-                project_certain(vl[i].o,mid,u,v);
-                project_certain(vl[j].o,mid,su,sv);
-                if (vl[i].inner(u,v,1e-9) && vl[j].inner(su,sv,1e-9)) {
+                const P a=K->point(0),b=K->point(wkern::pi_d);
+                if (in_both(K->point(wkern::pi_d/2))) {
                     for (int h=0;h<2;++h) {
                         Curve piece=K->arc(h*wkern::pi_d,(h+1)*wkern::pi_d);
                         piece.p.front()=h?b:a; piece.p.back()=h?a:b;
                         Line ln;
                         ln.fa=i; ln.fb=j; ln.k=piece;
                         const int n=std::max(16,8*cells(piece));
-                        u=v=su=sv=.5;
+                        double u=.5,v=.5,su=.5,sv=.5;
                         for (int q=0;q<=n;++q) {
                             auto [x,dx]=piece.touch(double(q)/n);
                             if (q==0) { x=piece.p.front(); start_point(vl[i].o,x,u,v); start_point(vl[j].o,x,su,sv); }
@@ -2978,13 +2986,7 @@ Solid boolean(const Solid& A0,const Solid& B0,char kind,const Options& options) 
             if (ts.size()==1) {
                 const double t2=ts[0].first+wkern::pi_d;
                 bool in[2];
-                for (int h=0;h<2;++h) {
-                    const P mid=K->point(ts[0].first+(2*h+1)*wkern::pi_d/2);
-                    double u=.5,v=.5,su=.5,sv=.5;
-                    project_certain(vl[i].o,mid,u,v);
-                    project_certain(vl[j].o,mid,su,sv);
-                    in[h]=vl[i].inner(u,v,1e-9) && vl[j].inner(su,sv,1e-9);
-                }
+                for (int h=0;h<2;++h) in[h]=in_both(K->point(ts[0].first+(2*h+1)*wkern::pi_d/2));
                 if (in[0]!=in[1]) throw Unsupported("conic touches the edge of a face at one point, position undecided");
                 if (!in[0]) {
                     if (trace) std::fprintf(stderr,"boolean: pair %zu %zu conic touches the edge at one point, outside the faces\n",i,j-nA);
@@ -2999,18 +3001,14 @@ Solid boolean(const Solid& A0,const Solid& B0,char kind,const Options& options) 
                     const double t0=ts[m].first,t1=round?ts.front().first+2*wkern::pi_d:ts[m+1].first;
                     if (!(t1>t0)) continue;
                     const P mid=K->point((t0+t1)/2);
-                    if (along_edge_in_plane(mid)) continue;
-                    double u=.5,v=.5,su=.5,sv=.5;
-                    project_certain(vl[i].o,mid,u,v);
-                    project_certain(vl[j].o,mid,su,sv);
-                    if (!vl[i].inner(u,v,1e-9) || !vl[j].inner(su,sv,1e-9)) continue;
+                    if (along_edge_in_plane(mid) || !in_both(mid)) continue;
                     Curve piece=K->arc(t0,t1);
                     piece.p.front()=ts[m].second;
                     piece.p.back()=round?ts.front().second:ts[m+1].second;
                     Line ln;
                     ln.fa=i; ln.fb=j; ln.k=piece;
                     const int n=std::max(16,8*cells(piece));
-                    u=v=su=sv=.5;
+                    double u=.5,v=.5,su=.5,sv=.5;
                     for (int q=0;q<=n;++q) {
                         auto [x,dx]=piece.touch(double(q)/n);
                         if (q==0) { x=piece.p.front(); start_point(vl[i].o,x,u,v); start_point(vl[j].o,x,su,sv); }
@@ -3525,14 +3523,18 @@ Solid boolean(const Solid& A0,const Solid& B0,char kind,const Options& options) 
         }
         std::vector<std::vector<std::size_t>> from(regions.size());
         for (std::size_t j=0;j<holes.size();++j) {
-            // Test point left of the hole edge (outside the hole, in the enclosing region).
-            const auto& q=(*h)[holes[j].h.front()].q;
-            const std::size_t m=q.size()/2;
-            const Q2 a=q[m>0?m-1:0],b=q[std::min(m+1,q.size()-1)];
-            double lo0=1e300,hi0=-1e300,lo1=1e300,hi1=-1e300;
-            for (Q2 x:holes[j].poly) { lo0=std::min(lo0,x[0]); hi0=std::max(hi0,x[0]); lo1=std::min(lo1,x[1]); hi1=std::max(hi1,x[1]); }
-            const double l=dmath::hypot(b[0]-a[0],b[1]-a[1]),e=1e-4*std::max(hi0-lo0,hi1-lo1);
-            const Q2 test=l>0?Q2{q[m][0]-(b[1]-a[1])/l*e,q[m][1]+(b[0]-a[0])/l*e}:q[m];
+            // Test point left of the hole edge (outside the hole, in the enclosing region): halfway its longest chord, away from
+            // every corner, and as close to it as rounding allows, because a cut may run right beside the hole.
+            const auto& q=holes[j].poly;
+            double l=0;
+            Q2 a=q[0],b=a;
+            for (std::size_t k=0;k<q.size();++k) {
+                const Q2 c=q[k],d=q[(k+1)%q.size()];
+                if (const double x=dmath::hypot(d[0]-c[0],d[1]-c[1]);x>l) { l=x; a=c; b=d; }
+            }
+            const double e=1e-8*l+1e-12*(f.o.face?f.size:1);
+            const Q2 middle={(a[0]+b[0])/2,(a[1]+b[1])/2};
+            const Q2 test=l>0?Q2{middle[0]-(b[1]-a[1])/l*e,middle[1]+(b[0]-a[0])/l*e}:middle;
             std::size_t best=regions.size();
             for (std::size_t i=0;i<regions.size();++i)
                 if (in_polygon({regions[i].poly},test,0) &&
@@ -3578,11 +3580,12 @@ Solid boolean(const Solid& A0,const Solid& B0,char kind,const Options& options) 
     // follows the winding number.
     for (auto& gb:regions_all) if (!options.imprint && !partners[gb.fi].empty()) {
         const Vl& f=vl[gb.fi];
-        // In (strictly) or in or on one of the coincident faces.
-        auto in_one=[&](P q,bool strict) {
-            for (std::size_t pj:partners[gb.fi]) if (in_face(vl[pj],q,strict)) return true;
-            return false;
+        // The coincident face that q lies in (strictly), or in or on.
+        auto partner_at=[&](P q,bool strict)->std::optional<std::size_t> {
+            for (std::size_t pj:partners[gb.fi]) if (in_face(vl[pj],q,strict)) return pj;
+            return std::nullopt;
         };
+        auto in_one=[&](P q,bool strict) { return bool(partner_at(q,strict)); };
         std::vector<std::array<int,3>> stays;
         for (auto& k:gb.keys) if (!in_one(parts.at({k[0],k[1]})[std::size_t(k[2])].k(.5),false)) stays.push_back(k);
         gb.keys=std::move(stays);
@@ -3592,9 +3595,9 @@ Solid boolean(const Solid& A0,const Solid& B0,char kind,const Options& options) 
             // In the overlap: only the piece of A can stay (same sense for union and intersection, facing each
             // other for the difference). Outside the overlap: the winding number (the point does not lie on the
             // other shell).
-            if (in_one(*p,true)) {
+            if (const auto pj=partner_at(*p,true)) {
                 gb.together=true;
-                const bool stay=f.s==0 && (same_sense[gb.fi]?kind!='-':kind=='-');
+                const bool stay=f.s==0 && (same_sense(gb.fi,*pj)?kind!='-':kind=='-');
                 // position 0 = outside, see hold below
                 bool b=stay;
                 if (kind=='*' || (kind=='-' && f.s==1)) b=!stay;
@@ -3687,14 +3690,21 @@ Solid boolean(const Solid& A0,const Solid& B0,char kind,const Options& options) 
                      gb.fi,vl[gb.fi].s,gb.outer.size(),gb.holes.size(),gb.location,m.x,m.y,m.z);
     }
 
-    // Kept regions of coincident faces: per group of coincident faces (connected over the partners) together in
-    // one face (below), under the smallest face of the group.
+    // Kept regions of coincident faces: per group of coincident faces (connected over the partners) that look the same way
+    // together in one face (below), under the smallest of those.
     std::vector<std::size_t> group(vl.size());
     for (std::size_t i=0;i<vl.size();++i) group[i]=i;
     auto root=[&](std::size_t x) { while (group[x]!=x) x=group[x]=group[group[x]]; return x; };
     for (std::size_t i=0;i<vl.size();++i) for (std::size_t j:partners[i]) {
         const std::size_t a=root(i),b=root(j);
         if (a!=b) group[std::max(a,b)]=std::min(a,b);
+    }
+    auto outward=[&](std::size_t i) { return cross(vl[i].o.x,vl[i].o.y); };
+    std::vector<std::size_t> joined(vl.size());
+    for (std::size_t i=0;i<vl.size();++i) {
+        joined[i]=i;
+        if (!partners[i].empty()) for (std::size_t x=0;x<i;++x)
+            if (!partners[x].empty() && root(x)==root(i) && dot(outward(x),outward(i))>0) { joined[i]=x; break; }
     }
     // The solid of the regions that stay for operation op: union the outer ones of both, intersection the inner ones, difference the
     // outer ones of A and the inner ones of B (reversed).
@@ -3754,9 +3764,16 @@ Solid boolean(const Solid& A0,const Solid& B0,char kind,const Options& options) 
                 g.fields.back().analytic=invert?a:v.analytic;
             }
         };
-        // A coincident face of the other solid became a hole here (extra); does one of its edges lie on the outer edge?
+        // A coincident face of the other solid became a hole here (extra); does one of its edges lie on the outer edge or on that of
+        // another hole?
         auto hole_on_edge=[&](const Region& gb) {
-            for (auto& l:gb.holes) for (auto& k:l) for (auto& e:gb.outer) if (same_reversed(k,e)) return true;
+            struct Edge { double x; const Curve* k; std::size_t loop; };
+            std::vector<Edge> row;
+            for (auto& k:gb.outer) row.push_back({k(.5).x,&k,0});
+            for (std::size_t i=0;i<gb.holes.size();++i) for (auto& k:gb.holes[i]) row.push_back({k(.5).x,&k,i+1});
+            std::stable_sort(row.begin(),row.end(),[](const Edge& a,const Edge& b) { return a.x<b.x; });
+            for (std::size_t i=0;i<row.size();++i) for (std::size_t j=i+1;j<row.size() && row[j].x-row[i].x<=1e-6*scale;++j)
+                if (row[i].loop!=row[j].loop && same_reversed(*row[i].k,*row[j].k)) return true;
             return false;
         };
         for (auto& gb:regions_all) {
@@ -3764,8 +3781,10 @@ Solid boolean(const Solid& A0,const Solid& B0,char kind,const Options& options) 
             if (!hold(f.s,gb.location==0)) continue;
             // Merge into one face only for the same normal: in the general case with opposite sense every face keeps its own kept
             // pieces. In a difference a kept piece of B is turned round, so it never joins the face of A in the same plane.
-            if (!partners[gb.fi].empty() && (!general[gb.fi] || (same_sense[gb.fi] && op!='-') || f.s==0)) {
-                together_face[root(gb.fi)].push_back(&gb); continue;
+            const auto& others=partners[gb.fi];
+            const bool alike=std::any_of(others.begin(),others.end(),[&](std::size_t x) { return same_sense(gb.fi,x); });
+            if (!others.empty() && (!general[gb.fi] || (alike && op!='-') || f.s==0)) {
+                together_face[joined[gb.fi]].push_back(&gb); continue;
             }
             const Field& v=source[f.s]->fields[f.i];
             const bool invert=op=='-' && f.s==1;

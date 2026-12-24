@@ -123,6 +123,19 @@ template<class F> double minimize(const nurbs::Curve& k,F cost) {
 }
 } // namespace
 
+namespace parity {
+P face_normal(const nurbs::Solid& g,int face,P near) {
+    const Surface d(g.fields[std::size_t(face)],near);
+    const auto ab=d.foot(near,near);
+    return d.normal(ab[0],ab[1]);
+}
+P face_foot(const nurbs::Solid& g,int face,P near) {
+    const Surface d(g.fields[std::size_t(face)],near);
+    const auto ab=d.foot(near,near);
+    return cp(d.op(ab[0],ab[1]).p);
+}
+} // namespace parity
+
 FootPoint closest_point(const Solid& l,P q) {
     require(!l.empty(),"closest point: empty solid");
     return capture("closest point",[&]{

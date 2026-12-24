@@ -3,6 +3,7 @@
 // planar chart per face (N::Chart), a constrained triangulation (chart_mesh) and interior points
 // (refine_chart). Sampled here on a chord in mm instead of a fixed number per edge.
 #include "concrete_internal.h"
+#include "../src/core/threads.h"
 #include "../src/solids/chart_mesh.h"
 #include <algorithm>
 #include <cmath>
@@ -34,13 +35,14 @@ bool straight(const N::Curve& k) {
     for (auto& q:k.p) if (distance_until_line(q,a,b)>1e-9*l) return false;
     return true;
 }
-void part(const N::Curve& k,double t0,NP p0,double t1,NP p1,double tol,int depth,int min_depth,std::vector<NP>& out) {
+void part(const N::Curve& k,double t0,NP p0,double t1,NP p1,double tol,int depth,int min_depth,std::vector<NP>& out,std::vector<double>* at) {
     const double tm=(t0+t1)/2;
     const NP pm=k(tm);
     if (depth<min_depth || (depth<14 && norm(pm-(p0+p1)/2)>tol)) {
-        part(k,t0,p0,tm,pm,tol,depth+1,min_depth,out);
+        part(k,t0,p0,tm,pm,tol,depth+1,min_depth,out,at);
         out.push_back(pm);
-        part(k,tm,pm,t1,p1,tol,depth+1,min_depth,out);
+        if (at) at->push_back(tm);
+        part(k,tm,pm,t1,p1,tol,depth+1,min_depth,out,at);
     }
 }
 FaceKind kind(const N::Field& v) {
@@ -72,8 +74,9 @@ std::vector<Pole> poles(const N::Patch& l) {
 }
 }
 
-std::vector<NP> sample_mesh(const N::Curve& k,double tol) {
+std::vector<NP> sample_mesh(const N::Curve& k,double tol,std::vector<double>* at) {
     std::vector<NP> out{k.p.front()};
+    if (at) *at={0};
     if (!straight(k)) {
         std::vector<double> fraction{0};
         for (double t:k.k) if (t>fraction.back() && t<1) fraction.push_back(t);
@@ -81,11 +84,12 @@ std::vector<NP> sample_mesh(const N::Curve& k,double tol) {
         for (std::size_t i=1;i<fraction.size();++i) {
             const double a=fraction[i-1],b=fraction[i];
             const NP pa=i==1?k.p.front():k(a),pb=i+1==fraction.size()?k.p.back():k(b);
-            part(k,a,pa,b,pb,tol,0,k.g>1?1:0,out);
-            if (i+1<fraction.size()) out.push_back(pb);
+            part(k,a,pa,b,pb,tol,0,k.g>1?1:0,out,at);
+            if (i+1<fraction.size()) { out.push_back(pb); if (at) at->push_back(b); }
         }
     }
     out.push_back(k.p.back());
+    if (at) at->push_back(1);
     return out;
 }
 
@@ -138,11 +142,12 @@ Display remesh(const N::Solid& g,double chord) {
         w.edges.push_back(std::move(r));
     }
 
-    for (std::size_t f=0;f<g.fields.size();++f) {
+    // Every face by itself, on the samples that it shares with its neighbors; then all of them after each other.
+    struct Part { std::vector<NP> space,normal; std::vector<std::array<Id,3>> three; NP inner{}; };
+    std::vector<Part> parts(g.fields.size());
+    wkern::threads::for_all(parts.size(),[&](std::size_t f) {
         const N::Field& v=g.fields[f];
-        std::vector<NP> space,normal;
-        std::vector<std::array<Id,3>> three;
-        NP inner{};
+        auto& [space,normal,three,inner]=parts[f];
         if (v.complete) {
             // Full patch (also with poles): a grid on [0,1]², fine enough for the chord.
             auto n_along=[&](int axis) {
@@ -330,7 +335,13 @@ Display remesh(const N::Solid& g,double chord) {
         const double sign=once<0?-1:1;
         for (std::size_t i=0;i<normal.size();++i)
             normal[i]=norm(normal[i])>0?normal[i]*sign:unit(sum[i]);
-        Display::Face vl{int(f),kind(v),std::uint32_t(w.triangles.size()/3),std::uint32_t(three.size()),
+    });
+    std::size_t points=0,triangles=0;
+    for (auto& x:parts) { points+=x.space.size(); triangles+=x.three.size(); }
+    w.points.reserve(3*points); w.normals.reserve(3*points); w.triangles.reserve(3*triangles);
+    for (std::size_t f=0;f<parts.size();++f) {
+        auto& [space,normal,three,inner]=parts[f];
+        Display::Face vl{int(f),kind(g.fields[f]),std::uint32_t(w.triangles.size()/3),std::uint32_t(three.size()),
                           {inner.x,inner.y,inner.z}};
         const auto base=std::uint32_t(w.points.size()/3);
         for (std::size_t i=0;i<space.size();++i) {
@@ -339,6 +350,7 @@ Display remesh(const N::Solid& g,double chord) {
         }
         for (auto& t:three) for (Id i:t) w.triangles.push_back(base+i);
         w.faces.push_back(vl);
+        parts[f]={};
     }
     return w;
 }

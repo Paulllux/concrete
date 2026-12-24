@@ -106,11 +106,54 @@ concrete::Builder builder(const W& a) {
 }
 
 void away(PyObject* c) { delete static_cast<Solid*>(PyCapsule_GetPointer(c,CAPSULE)); }
+} // namespace
+
 // The empty solid (an intersection of touching solids, a difference with itself) is None.
 PyObject* capsule(Solid l) {
     if (l.empty()) Py_RETURN_NONE;
     return PyCapsule_New(new Solid(std::move(l)),CAPSULE,away);
 }
+
+// A drawing as JSON: [origin, right, up, section, inner outlines, areas] (concrete::View; the last two may be left out).
+std::string view(const W& a,const std::vector<Solid>& solids) {
+    auto yes=[&](std::size_t i) { return a.a.size()>i && num(a.a[i])!=0; };
+    concrete::View v;
+    v.origin=pnt(arg(a,0,"drawing")); v.right=pnt(arg(a,1,"drawing")); v.up=pnt(arg(a,2,"drawing"));
+    v.section=yes(3); v.inner_outlines=yes(4); v.areas=yes(5);
+    const auto d=concrete::drawing(solids,v);
+    using Row=std::vector<std::array<double,2>>;
+    auto points=[](const Row& q) {
+        std::string u="[";
+        for (std::size_t i=0;i<q.size();++i) u+=std::string(i?",":"")+"["+number(q[i][0])+","+number(q[i][1])+"]";
+        return u+"]";
+    };
+    auto loops=[&](const std::vector<Row>& l) {
+        std::string u="\"loops\":[";
+        for (std::size_t k=0;k<l.size();++k) u+=(k?",":"")+points(l[k]);
+        return u+"]";
+    };
+    static const char* kinds[]={"line","arc","polyline"};
+    static const char* sources[]={"edge","outline","section"};
+    std::string u="{\"lines\":[";
+    for (std::size_t i=0;i<d.lines.size();++i) {
+        const auto& l=d.lines[i];
+        u+=std::string(i?",":"")+"{\"kind\":\""+kinds[l.kind]+"\",\"source\":\""+sources[l.source]+"\",\"visible\":"+
+           (l.visible?"true":"false")+",\"solid\":"+std::to_string(l.solid)+",\"id\":"+std::to_string(l.id)+",\"points\":"+points(l.points);
+        if (l.kind==concrete::ViewLine::arc) u+=",\"center\":"+points({l.center})+",\"radius\":"+number(l.radius)+
+                                               ",\"begin\":"+number(l.begin)+",\"end\":"+number(l.end);
+        u+="}";
+    }
+    u+="],\"cuts\":[";
+    for (std::size_t i=0;i<d.cuts.size();++i)
+        u+=std::string(i?",":"")+"{\"solid\":"+std::to_string(d.cuts[i].solid)+",\"face\":"+std::to_string(d.cuts[i].face)+","+loops(d.cuts[i].loops)+"}";
+    u+="],\"areas\":[";
+    for (std::size_t i=0;i<d.areas.size();++i)
+        u+=std::string(i?",":"")+"{\"solid\":"+std::to_string(d.areas[i].solid)+",\"face\":"+std::to_string(d.areas[i].face)+",\"normal\":"+
+           point(d.areas[i].normal)+","+loops(d.areas[i].loops)+"}";
+    return u+"]}";
+}
+
+namespace {
 PyObject* capsules(const std::vector<Solid>& s) {
     PyObject* t=PyTuple_New(Py_ssize_t(s.size()));
     for (std::size_t i=0;i<s.size();++i) PyTuple_SetItem(t,Py_ssize_t(i),capsule(s[i]));
@@ -251,6 +294,11 @@ PyObject* execute(const std::string& m,const W& a,const std::vector<const Solid*
     if (m=="bounds") {
         const auto d=concrete::bounds(one());
         return json("["+point(d.low)+","+point(d.high)+"]");
+    }
+    if (m=="drawing") {
+        std::vector<Solid> all;
+        for (auto* s:l) all.push_back(*s);
+        return json(view(a,all));
     }
     if (m=="empty") return json(one().empty()?"true":"false");
     if (m=="route") return json("\""+one().route()+"\"");

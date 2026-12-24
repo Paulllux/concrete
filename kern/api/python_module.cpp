@@ -17,6 +17,8 @@
 
 namespace concrete_python {   // api/python_body.cpp: concrete::Solid directly
 PyObject* py_solid(PyObject*,PyObject* args);
+PyObject* capsule(concrete::Solid);
+std::string view(const wkern::parameters::W& a,const std::vector<concrete::Solid>&);
 void set_error(PyObject* kind);
 }
 
@@ -138,6 +140,7 @@ std::string call(Model& m,const std::string& method,const W& a) {
         return "{\"volume\":"+number(x.volume)+",\"area\":"+number(x.area)+",\"centroid\":"+
                point(x.centroid)+",\"exact\":"+(x.exact?"true":"false")+"}";
     }
+    if (f=="drawing") return concrete_python::view(a,{m.solid()});
     if (f=="write_step") { m.solid().write_step(str(arg(0))); return "null"; }
     if (f=="write_stl") { m.solid().write_stl(str(arg(0))); return "null"; }
     if (f=="push") { m.push(str(arg(0)),num(arg(1))); return "null"; }
@@ -204,9 +207,19 @@ PyObject* py_call(PyObject*,PyObject* args) {
     } catch (const std::exception& e) { return error(e); }
 }
 
+PyObject* py_body(PyObject*,PyObject* args) {
+    PyObject* c=nullptr;
+    if (!PyArg_ParseTuple(args,"O",&c)) return nullptr;
+    auto* m=static_cast<Model*>(PyCapsule_GetPointer(c,CAPSULE));
+    if (!m) return nullptr;
+    try { return concrete_python::capsule(m->solid()); }
+    catch (const std::exception& e) { return error(e); }
+}
+
 PyMethodDef methods[]={
     {"read",py_read,METH_VARARGS,"read(json) -> model"},
     {"copy",py_copy,METH_VARARGS,"copy(model) -> model (shares the cache)"},
+    {"body",py_body,METH_VARARGS,"body(model) -> solid, for solid()"},
     {"call",py_call,METH_VARARGS,"call(model, method, arguments_json) -> json"},
     {"solid",concrete_python::py_solid,METH_VARARGS,
      "solid(method, arguments_json, *solids) -> solid, tuple or json (api/python_body.cpp)"},

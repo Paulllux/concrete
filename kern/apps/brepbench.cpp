@@ -328,7 +328,7 @@ const char* type(const BRep& b,const Face& f) {
 int run_main(int argc,const std::vector<std::string>& argv) {
     using namespace wkern;
     if (argc==2 && argv[1]=="--version") {
-        std::cout<<KERNEL_NAME " 14.2 (brep-bench 1.23)\n";
+        std::cout<<KERNEL_NAME " 14.3 (brep-bench 1.23)\n";
         return 0;
     }
     std::cout<<std::setprecision(17);

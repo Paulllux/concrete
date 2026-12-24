@@ -6,13 +6,19 @@
 //      the same verdicts on touching and overlapping (with and without chamfers);
 //   4. an oblique row (30 degrees, shared frame): end to end is free (touching), half a mm inside overlaps;
 //   5. threads::for_all: every task exactly once, an error comes back with the smallest index, tasks that ask for
-//      parallel work themselves, never more threads than asked, and the pool starts again after stop().
+//      parallel work themselves, never more threads than asked, and the pool starts again after stop();
+//   6. drawings: lines, cut faces and areas of views and sections with 1, 2 and 8 threads bit for bit equal; their fingerprint is
+//      the same on every platform;
+//   7. half a ball out of and on every side of a general block, against the closed formulas.
 //   wkern_project_proef        exits with code 1 on a deviation
 #include "project.h"
 #include "stress_project.h"
+#include "blend/rolling_ball.h"
+#include "core/recipe_json.h"
 #include "core/threads.h"
 
 #include <atomic>
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <exception>
@@ -99,6 +105,44 @@ std::string culvert_on_place(double ox,double oy,double oz,bool slanted) {
            "\"tree\":[{\"name\":\"culvert\"},{\"name\":\"opening\"}"+
            std::string(slanted?",{\"name\":\"haunches\",\"references\":[\"opening/*|opening/*\"]},"
                               "{\"name\":\"rim\",\"references\":[\"culvert/left|culvert/top\",\"culvert/right|culvert/top\"]}":"")+"]}";
+}
+
+// Round, oblique and blended shapes beside and behind each other: straight views, a section and a view along a diagonal.
+std::uint64_t drawings(int threads) {
+    wkern::threads::set(threads);
+    const Solid block=Solid::block({0,0,0},{100,60,40});
+    const std::vector<Solid> solids={
+        block.filleted({block.edge_at({50,0,40})},10)-Solid::cylinder({70,0,15},{0,1,0},10,60)-Solid::block({10,10,20},{30,40,30}),
+        Solid::sphere({25,-40,20},15),
+        Solid::torus({150,30,10},{0,0,1},25,10),
+        Solid::cone({150,30,20},{0,0,1},14,6,35),
+        Solid::cylinder({110,-50,5},{1,2,2},5,50)};
+    Printout a;
+    for (const View& basis:{View{{0,0,0},{1,0,0},{0,0,1}},View{{0,0,0},{1,0,0},{0,1,0}},View{{0,30,0},{1,0,0},{0,0,1},true},
+                            View{{0,0,0},{1,-1,0},{-1,-1,2}}}) {
+        View v=basis;
+        v.areas=true;
+        const Drawing d=drawing(solids,v);
+        auto points=[&](const std::vector<std::array<double,2>>& row) { a.row(row); };
+        for (auto& l:d.lines) {
+            for (int x:{int(l.kind),int(l.source),int(l.visible),l.solid,l.id}) a.number(x);
+            points(l.points);
+            for (double x:{l.center[0],l.center[1],l.radius,l.begin,l.end}) a.number(x);
+        }
+        for (auto& c:d.cuts) { a.number(c.solid); a.number(c.face); for (auto& l:c.loops) points(l); }
+        for (auto& x:d.areas) { a.number(x.solid); a.number(x.face); a.point(x.normal); for (auto& l:x.loops) points(l); }
+    }
+    return a.h;
+}
+
+// A block with a rounded edge and half a ball (radius 3) taken out of it or put on it, by the general boolean.
+bool half_ball(const char* op,double sign,const char* at) {
+    const double pi=3.14159265358979323846,volume=3840-20*(4-pi)+sign*18*pi,area=1416+31*pi;
+    const auto body=wkern::rolling_ball::build_route(wkern::parameters::Reader{
+        std::string(R"([["round",{"solid":[["base",["box",[0,0,0],[20,16,12]]]]}],)")+
+        R"(["fillet",{"kind":"edges","list":[[[0,0,12],[20,0,12]]]},2],[")"+op+R"(",{"solid":[["base",["sphere",)"+at+",3]]]}]]"}.value());
+    const auto b=body.measure_and_triangulate(false);
+    return std::abs(b.m.v-volume)<=1e-12*volume && std::abs(b.m.a-area)<=1e-12*area;
 }
 
 const char* verdict(Project::Verdict o) {
@@ -206,6 +250,15 @@ int main() {
             });
         } catch (const std::exception& e) { caught=e.what(); }
         report(caught=="1/3","error out of nested work: "+caught);
+
+        std::printf("6. drawings\n");
+        const std::uint64_t alone=drawings(1);
+        report(alone==drawings(2) && alone==drawings(8),"1, 2 and 8 threads bit for bit equal");
+
+        std::printf("7. half a ball in every side of a block\n");
+        for (const char* at:{"[0,8,6]","[20,8,6]","[10,0,6]","[10,16,6]","[10,8,0]","[10,8,12]"})
+            report(half_ball("subtract",-1,at) && half_ball("add",1,at),std::string("out of and on the side at ")+at);
+        std::printf("fingerprints: project %llu, drawings %llu\n",static_cast<unsigned long long>(one),static_cast<unsigned long long>(alone));
     } catch (const std::exception& e) {
         std::printf("ERROR: %s\n",e.what());
         return 1;

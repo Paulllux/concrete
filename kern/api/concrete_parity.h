@@ -32,6 +32,9 @@ template<class F> auto capture(const std::string& what,F f) -> decltype(f()) {
     catch (const std::exception& e) { throw Error(what+": "+e.what()); }
 }
 
+// The outward normal of the surface of a face where it is closest to a point near it, and that closest point (concrete_queries.cpp).
+P face_normal(const nurbs::Solid&,int face,P near);
+P face_foot(const nurbs::Solid&,int face,P near);
 nurbs::Curve kernel(const Curve&);
 wkern::rolling_ball::Surface kernel(const SurfaceShape&,const std::string& what);
 std::vector<nurbs::Curve> kernel(const Path&);

@@ -62,7 +62,8 @@ RecipeOutcome build_ops(const std::string& ops);
 // Mesh for the viewport (api/concrete_mesh.cpp).
 Display remesh(const wkern::nurbs::Solid&,double chord);
 // Points along an edge within the chord (both ends included).
-std::vector<wkern::nurbs::P> sample_mesh(const wkern::nurbs::Curve&,double chord);
+// The polyline of a curve within a chord; at: its parameters.
+std::vector<wkern::nurbs::P> sample_mesh(const wkern::nurbs::Curve&,double chord,std::vector<double>* at=nullptr);
 
 // The kernel's reasons that code tests for.
 inline bool is_empty_solid(const std::string& reason) { return reason=="empty solid"; }

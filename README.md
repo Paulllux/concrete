@@ -66,7 +66,8 @@ A body is an immutable value. Every operation returns a new body:
 - a face-by-face builder.
 
 From a body you get its mass properties, a triangle mesh with a fixed id per face and edge, and STEP or STL
-output.
+output. `drawing` gives views and sections of one or more bodies: visible and hidden lines from the exact shape, cut
+faces, and which face is seen where, for a shaded view.
 
 ### Python, with build123d names
 

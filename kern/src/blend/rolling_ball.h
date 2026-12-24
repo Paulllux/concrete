@@ -3,6 +3,7 @@
 #include <array>
 #include <functional>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <string>
 #include <vector>
@@ -47,23 +48,28 @@ struct Surface {
     Patch patch;       // B-spline
     // Grid of patch points where the foot point search starts: computed once per patch, shared by copies and made anew
     // if the patch changes. p: 17 x 17 patch points; tree and axis: a k-d tree over them for the closest point. With
-    // it the last foot point (q, foot point, normal): a fillet asks for it at the same center several times (roll,
-    // row, touch). It belongs to the grid, so to exactly this patch.
+    // it the last foot points: a fillet asks for the same one several times (roll, row, touch), and several threads at once.
+    // They belong to the grid, so to exactly this patch.
     struct Grid {
         Patch patch; std::vector<P> p; std::vector<int> tree; std::vector<unsigned char> axis;
         bool closed_u=false,closed_v=false; // closed patch: the boundary rows u = 0 and 1 (v = 0 and 1) coincide
         double lo_u=-.25,hi_u=1.25,lo_v=-.25,hi_v=1.25; // where a foot point may lie: beyond a side the patch continues
-        mutable bool has=false;
-        mutable P vq,vs,vn;
-        mutable double vu=0,vv=0; // the parameters of vs, also past the sides
+        struct Foot { P q,s,n; double u=0,v=0; }; // of q: the point, the normal and the parameters, also past the sides
+        std::optional<Foot> known(P q) const;
+        void keep(const Foot&) const;
+    private:
+        mutable std::mutex lock;
+        mutable std::array<std::optional<Foot>,8> last;
     };
     mutable std::shared_ptr<const Grid> grid;
     // The grid already compared with this patch (a copy inherits it: same patch). Whoever replaces the patch resets
     // grid and checked (only when making a surface).
     mutable const Grid* checked=nullptr;
     // Foot point on the unbounded surface and the natural unit normal there. The hint chooses the direction where the
-    // projection is undetermined (on the axis).
-    P foot(P q,P& n,P hint) const;
+    // projection is undetermined (on the axis). place: of a patch the parameters there, also past its sides.
+    P foot(P q,P& n,P hint,std::array<double,2>* place=nullptr) const;
+    // Makes the grid; after that several threads may ask for foot points.
+    void prepare() const { P n; if (kind==spline) foot(o,n,o); }
     // A patch continued as far as the foot points of q lie past its sides; any other surface, or one that reaches them, as it is.
     Surface reaching(const std::vector<P>& q) const;
 };

@@ -27,7 +27,8 @@ jobs:
       - name: 1 against 8 threads, and the fingerprint of Windows
         run: |
           set -o pipefail
-          bin/project_test | tail -1
+          out=$(bin/project_test | tail -2); echo "$out"
+          echo "$out" | grep -q "project 5333350067441015152, drawings 12774299408976282726"
           out=$(bin/stress_test --n 1000 --check 8 | tail -1); echo "$out"
           echo "$out" | grep -q "bit for bit equal (6374149e66aba3dc)"
 
@@ -70,18 +71,19 @@ jobs:
           cmake -S kern -B build -DCMAKE_BUILD_TYPE=RelWithDebInfo -DCMAKE_CXX_COMPILER=clang++ $RUNNER_OPTIONS \
             -DCMAKE_CXX_FLAGS="-fsanitize=thread -fno-omit-frame-pointer" -DCMAKE_EXE_LINKER_FLAGS="-fsanitize=thread" \
             -DCMAKE_RUNTIME_OUTPUT_DIRECTORY="$PWD/bin"
-          cmake --build build -j 4 --target stress_test brepbench
+          cmake --build build -j 4 --target stress_test project_test brepbench
       - name: 1 against 8 threads
         run: |
           set -o pipefail
           export TSAN_OPTIONS="halt_on_error=1:second_deadlock_stack=1"
           out=$(bin/stress_test --n 200 --check 8 | tail -1); echo "$out"
           echo "$out" | grep -q "bit for bit equal"
-      - name: Swept solids, 8 threads
+          bin/project_test | tail -2
+      - name: Swept solids and fillets, 8 threads
         run: |
           export TSAN_OPTIONS="halt_on_error=1:second_deadlock_stack=1:log_path=$PWD/tsan" WKERN_THREADS=8
           python3 -I kern/tools/platform_test.py bin/brep-bench-concrete --cases kern/tests/cases --compare kern/tests/outcomes.json --jobs 1 \
-            --filter '^swept/(tumbling-cube|tumbling-torus-crossed-difference|hypoid|tapered)' || { cat tsan.* | head -200; exit 1; }
+            --filter '^(swept/(tumbling-cube|tumbling-torus-crossed-difference|hypoid|tapered)|integration/benchy$)' || { cat tsan.* | head -200; exit 1; }
 
   clang-tidy:
     runs-on: ubuntu-latest
