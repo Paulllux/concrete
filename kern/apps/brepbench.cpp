@@ -23,6 +23,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iomanip>
+#include <cstdint>
 #include <cstdlib>
 #include <cstring>
 #include <iostream>
@@ -33,6 +34,8 @@
 #define NOMINMAX
 #ifdef _WIN32
 #include <windows.h>
+#elif defined(__APPLE__)
+#include <mach-o/dyld.h>
 #endif
 
 namespace {
@@ -61,6 +64,14 @@ Path runner_path() {
     const auto n=GetModuleFileNameW(nullptr,path,32768);
     if (!n || n>=32768) throw Unsupported("path of the runner not found");
     return Path(path);
+#elif defined(__APPLE__)
+    std::string path(32768,'\0');
+    auto size=std::uint32_t(path.size());
+    std::error_code error;
+    if (_NSGetExecutablePath(path.data(),&size)) throw Unsupported("path of the runner not found");
+    const auto real=std::filesystem::canonical(path.c_str(),error);
+    if (error) throw Unsupported("path of the runner not found");
+    return real;
 #else
     std::error_code error;
     auto path=std::filesystem::read_symlink("/proc/self/exe",error);
