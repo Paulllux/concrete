@@ -11,6 +11,7 @@
 #include "../src/core/libm.h"
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <map>
 #include <set>
 

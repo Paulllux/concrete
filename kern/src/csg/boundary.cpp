@@ -1,6 +1,7 @@
 // Boundary of the mold: join intersection branches into a B-rep, and its check.
 #include "csg/csg.h"
 #include <algorithm>
+#include <cstdlib>
 
 namespace wkern::mold {
 namespace {

@@ -1,6 +1,7 @@
 // Intersection lines in the mold: faces, laterals and triple intersections with exact points.
 #include "csg/csg.h"
 #include <algorithm>
+#include <cstdlib>
 #include <set>
 #include <unordered_map>
 #include "core/libm.h"

@@ -2,6 +2,7 @@
 #include "route/recipe.h"
 #include "features/feature_model.h"
 #include "features/profile_sweep.h"
+#include "core/read_double.h"
 #include "nurbs/spline.h"
 
 #include <algorithm>
@@ -1084,7 +1085,7 @@ void fill(Case& g, const Value& w, bool phase5) {
     if (ref && ref->kind != 'n') {
         const char* begin = ref->text.data();
         const char* ending = begin + ref->text.size();
-        if (ref->kind != '#' || std::from_chars(begin, ending, g.ref.emplace()).ec != std::errc{})
+        if (ref->kind != '#' || read_double(begin, ending, g.ref.emplace()).ec != std::errc{})
             throw std::runtime_error("invalid reference");
     }
     const auto* exact = w.field("exact");
@@ -1198,7 +1199,7 @@ static std::optional<spline11::Command> size_rows(std::string_view bank,std::str
             for (const auto& g:field.members) {
                 double x=0;
                 const auto* end=g.text.data()+g.text.size();
-                auto p=std::from_chars(g.text.data(),end,x);
+                auto p=read_double(g.text.data(),end,x);
                 require(g.kind=='#' && p.ec==std::errc{} && p.ptr==end && std::abs(x)<=1e5,
                     "invalid number in spline command");
                 row.push_back(x);

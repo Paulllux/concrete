@@ -1,8 +1,8 @@
 // Checks on the input and on narrow gaps, and the construction of a solid for export.
 #include "route/input_check.h"
 #include "solids/cut_cell.h"
+#include "core/read_double.h"
 #include <algorithm>
-#include <charconv>
 #include <cmath>
 
 namespace wkern {
@@ -54,7 +54,7 @@ void placement(const Placement& rotate) {
         const auto& s = rotate.numbers[j];
         const auto end = s.data()+s.size();
         double x;
-        auto r = std::from_chars(s.data(),end,x);
+        auto r = read_double(s.data(),end,x);
         if (r.ec != std::errc{} || r.ptr != end || !std::isfinite(x))
             throw Unsupported("invalid placement");
         if (j < 3 && x != 0) axis = true;

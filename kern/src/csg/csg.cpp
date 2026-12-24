@@ -1,6 +1,7 @@
 // Mold: an operation sequence as a model of parts, supports and conditions, for the exact boundary.
 #include "csg/csg.h"
 #include <algorithm>
+#include <cstdlib>
 #include <numeric>
 
 namespace wkern {
