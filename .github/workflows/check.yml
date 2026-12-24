@@ -33,7 +33,7 @@ jobs:
           echo "$out" | grep -q "bit for bit equal (6374149e66aba3dc)"
 
   mac:
-    runs-on: macos-15 # Apple silicon
+    runs-on: macos-latest # Apple silicon
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
