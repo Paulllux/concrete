@@ -13,16 +13,14 @@
 //     sense) gets its name. The other faces come from edge and shell operations: their name follows from
 //     their neighbors (the two faces of the filleted edge) or from an offset surface.
 #include "model.h"
-#include "concrete_internal.h"
+#include "recipe_shapes.h"
 #include "../src/route/input_check.h"
 #include "../src/features/feature_model.h"
 #include "../src/features/profile_sweep.h"
 #include "../src/core/libm.h"
 #include "../src/route/recipe.h"
-#include "../src/core/recipe_json.h"
 #include <algorithm>
 #include <cctype>
-#include <charconv>
 #include <chrono>
 #include <cmath>
 #include <map>
@@ -31,53 +29,13 @@
 
 namespace concrete {
 namespace {
+using namespace recipe;
 namespace N=wkern::nurbs;
 namespace prm=wkern::parameters;
-using NP=wkern::free11::P;
-using W=prm::W;
 using wkern::free11::dot;
 using wkern::free11::cross;
 using wkern::free11::norm;
 
-void require(bool ok,const std::string& reason) { if (!ok) throw Error(reason); }
-
-// ---------------------------------------------------------------- JSON
-W read_w(const std::string& t) {
-    prm::Reader l{t};
-    W w=l.value();
-    return w;
-}
-std::string text(const W& w) {
-    std::string u;
-    prm::write(w,u);
-    return u;
-}
-std::string number(double x) {
-    require(std::isfinite(x),"size is not a finite number");
-    if (x==0) return "0";
-    char b[40];
-    auto r=std::to_chars(b,b+sizeof b,x);
-    return std::string(b,r.ptr);
-}
-W w_number(double x) { W w; w.kind='#'; w.s=number(x); return w; }
-W w_text(const std::string& s) { W w; w.kind='"'; w.s=s; return w; }
-W w_list() { W w; w.kind='['; return w; }
-W w_point(NP p) { W w=w_list(); w.a={w_number(p.x),w_number(p.y),w_number(p.z)}; return w; }
-double num(const W& w) {
-    require(w.kind=='#',"number expected, found: "+text(w));
-    double x=0;
-    auto r=std::from_chars(w.s.data(),w.s.data()+w.s.size(),x);
-    require(r.ec==std::errc(),"unreadable number "+w.s);
-    return x;
-}
-NP point3(const W& w) {
-    require(w.kind=='[' && w.a.size()==3,"point expected, found: "+text(w));
-    return {num(w.a[0]),num(w.a[1]),num(w.a[2])};
-}
-NP np(P p) { return {p.x,p.y,p.z}; }
-P cp(NP p) { return {p.x,p.y,p.z}; }
-NP unit(NP p) { const double l=norm(p); return l>0?p/l:NP{}; }
-bool is_expression(const W& w) { return w.kind=='"' && !w.s.empty() && w.s[0]=='='; }
 std::string trim(std::string s) {
     while (!s.empty() && s.front()==' ') s.erase(s.begin());
     while (!s.empty() && s.back()==' ') s.pop_back();
@@ -141,6 +99,8 @@ struct Surface {
     std::string name,element;
     int step=-1;
     int source=-1; // index of the surface this one was moved from (direct operation), otherwise -1
+    int part=-1;       // a surface of a part: its step in the tree of that part, ...
+    std::string inner; // ... and its name there
 };
 double distance(const Surface& d,NP p) {
     const NP q=p-d.o;
@@ -182,59 +142,65 @@ Surface shifted(Surface d,double s) {
 }
 Surface plane_surface(NP o,NP n,const std::string& el) { Surface d; d.kind=0; d.o=o; d.z=unit(n); d.element=el; return d; }
 
-NP axis_of(const W& w) {
-    if (w.kind=='"') {
-        require(w.s.size()==1 && w.s[0]>='x' && w.s[0]<='z',"unknown axis "+w.s);
-        NP a; (w.s[0]=='x'?a.x:w.s[0]=='y'?a.y:a.z)=1;
-        return a;
-    }
-    return unit(point3(w));
-}
-
-// Surfaces of a profile (closed polygon in (u, v)) along axis k or about the z axis.
-void profile_surfaces(const std::vector<std::array<double,2>>& pr,std::vector<Surface>& out,
-                    int axis,double begin,double length,NP base,bool rev) {
+// The sides of a prism along axis k, or of a revolution about the z axis, from their profile.
+void profile_surfaces(const std::vector<Corner>& pr,std::vector<Surface>& out,int axis,double begin,NP base,bool rev) {
     const std::size_t n=pr.size();
-    double area=0;
-    for (std::size_t i=0;i<n;++i) { const auto& a=pr[i]; const auto& b=pr[(i+1)%n]; area+=a[0]*b[1]-b[0]*a[1]; }
-    const double sense=area>0?1:-1; // counter-clockwise: material on the left, outward normal on the right
+    const double sense=signed_area(pr)>0?1:-1; // counter-clockwise: material on the left, outward normal on the right
     const int u=axis==0?1:0,v=axis==2?1:2;
     auto e=[](int k){ NP p; (k==0?p.x:k==1?p.y:p.z)=1; return p; };
     for (std::size_t i=0;i<n;++i) {
         const auto& a=pr[i]; const auto& b=pr[(i+1)%n];
-        const double da=b[0]-a[0],db=b[1]-a[1];
+        const double da=b.x-a.x,db=b.y-a.y;
         if (da==0 && db==0) continue;
         const double after=db*sense,nb=-da*sense; // outward normal in the profile plane
         const std::string el="side"+std::to_string(i+1);
+        Surface d;
+        d.element=el;
         if (!rev) {
-            NP p=e(u)*a[0]+e(v)*a[1]+e(axis)*begin;
-            out.push_back(plane_surface(p,e(u)*after+e(v)*nb,el));
+            if (a.r!=0) {
+                const auto m=center_of(a,b);
+                d.kind=1; d.o=e(u)*m[0]+e(v)*m[1]+e(axis)*begin; d.z=e(axis); d.r=std::abs(a.r); d.sign=a.r>0?sense:-sense;
+            } else d=plane_surface(e(u)*a.x+e(v)*a.y+e(axis)*begin,e(u)*after+e(v)*nb,el);
+            out.push_back(d);
             continue;
         }
         // Revolution: (r, z) about the z axis through base.
-        if (a[0]==0 && b[0]==0) continue; // on the axis
-        Surface d;
-        d.element=el;
+        require(a.r==0,"revolved: an arc in the profile");
+        if (a.x==0 && b.x==0) continue; // on the axis
         d.z={0,0,1};
-        if (db==0) { d=plane_surface(base+NP{0,0,a[1]},{0,0,nb},el); }
-        else if (da==0) { d.kind=1; d.o=base; d.r=a[0]; d.sign=after>0?1:-1; }
-        else { d.kind=2; d.o=base+NP{0,0,a[1]}; d.r=a[0]; d.k=da/db; d.sign=after>0?1:-1; }
+        if (db==0) { d=plane_surface(base+NP{0,0,a.y},{0,0,nb},el); }
+        else if (da==0) { d.kind=1; d.o=base; d.r=a.x; d.sign=after>0?1:-1; }
+        else { d.kind=2; d.o=base+NP{0,0,a.y}; d.r=a.x; d.k=da/db; d.sign=after>0?1:-1; }
         out.push_back(d);
     }
-    if (!rev) {
-        out.push_back(plane_surface(e(axis)*begin,e(axis)*-1.,"begin"));
-        out.push_back(plane_surface(e(axis)*(begin+length),e(axis),"end"));
-    }
 }
-
-std::vector<std::array<double,2>> profile_of(const W& w) {
-    require(w.kind=='[',"profile expected");
-    std::vector<std::array<double,2>> p;
-    for (auto& q:w.a) {
-        require(q.kind=='[' && q.a.size()==2,"profile point [a, b] expected");
-        p.push_back({num(q.a[0]),num(q.a[1])});
+void end_surfaces(std::vector<Surface>& out,int axis,double begin,double length,const char* low,const char* high) {
+    NP e;
+    (axis==0?e.x:axis==1?e.y:e.z)=1;
+    out.push_back(plane_surface(e*begin,e*-1.,low));
+    out.push_back(plane_surface(e*(begin+length),e,high));
+}
+// Of a wall: "left1", "right1" along the pieces of its line, "start" and "finish" at its ends, "bottom" and "top".
+void wall_surfaces(const W& w,std::vector<Surface>& out) {
+    const auto o=outline(w);
+    const int axis=w.a[0].s.back()-'x';
+    const double begin=num(w.a[5]);
+    std::vector<Surface> d;
+    profile_surfaces(o.outer,d,axis,begin,{},false);
+    const std::size_t n=o.inner.empty()?o.outer.size()/2:o.outer.size();
+    auto number=[](const char* s,std::size_t i) { return s+std::to_string(i); };
+    for (std::size_t i=1;i<=d.size();++i) {
+        auto& e=d[i-1].element;
+        if (!o.inner.empty()) e=number(o.left_outside?"left":"right",i);
+        else e=i<n?number("left",i):i==n?"finish":i<2*n?number("right",2*n-i):"start";
     }
-    return p;
+    if (!o.inner.empty()) {
+        const auto outer=d.size();
+        profile_surfaces(o.inner,d,axis,begin,{},false);
+        for (std::size_t i=outer;i<d.size();++i) { d[i].sign*=-1; d[i].element=number(o.left_outside?"right":"left",i-outer+1); }
+    }
+    end_surfaces(d,axis,begin,num(w.a[6]),"bottom","top");
+    out.insert(out.end(),d.begin(),d.end());
 }
 
 // Surfaces of a filled-in shape, placed with b.
@@ -278,9 +244,12 @@ void shape_surfaces(const W& v,const Motion& b,std::vector<Surface>& out) {
             d.push_back(plane_surface(c,{-wkern::dmath::sin(b1),wkern::dmath::cos(b1),0},"end"));
         }
     } else if (s=="revolved" && a.size()==3) {
-        profile_surfaces(profile_of(a[1]),d,2,0,0,point3(a[2]),true);
-    } else if ((s=="prism_x" || s=="prism_y" || s=="prism_z") && a.size()==4) {
-        profile_surfaces(profile_of(a[1]),d,s.back()-'x',num(a[2]),num(a[3]),{},false);
+        profile_surfaces(profile_of(a[1]),d,2,0,point3(a[2]),true);
+    } else if (is_prism(s) && a.size()==4) {
+        profile_surfaces(profile_of(a[1]),d,s.back()-'x',num(a[2]),{},false);
+        end_surfaces(d,s.back()-'x',num(a[2]),num(a[3]),"begin","end");
+    } else if (is_wall(s)) {
+        wall_surfaces(v,d);
     } else return; // unknown shape: no surfaces (faces get a name from their neighbors or "unknown")
     for (auto& x:d) out.push_back(apply_motion(x,b));
 }
@@ -357,14 +326,49 @@ struct Source {
     int step=-1;
     std::string name,kind; // chamfer, fillet, shell, thicken, offset
     double size=0;
-    struct EdgeRef { std::string name,a,b; std::vector<NP> samples; };
+    struct EdgeRef { std::string name,a,b; std::vector<NP> samples; std::string inner; }; // inner: the face of this edge in a part
     std::vector<EdgeRef> edges;     // edge operation: the chosen edges in the solid before it
     std::vector<double> distances; // shell, thicken, offset: offsets of the surfaces
+    int part=-1;                   // of a part: the step in its tree
 };
 struct History {
     std::vector<Surface> surfaces;
     std::vector<Source> sources;
 };
+
+// Everything reflected in the plane through the origin square to n. The names stay with what they named.
+void reflect(History& h,NP n) {
+    auto m=[&](NP p) { return p-n*(2*dot(n,p)); };
+    for (auto& d:h.surfaces) { d.o=m(d.o); d.z=m(d.z); }
+    for (auto& s:h.sources) for (auto& e:s.edges) for (auto& p:e.samples) p=m(p);
+}
+
+// A part: a whole model as the tool of a shape operation, ["part", model, axis, degrees, translation], turned about the origin
+// and then moved. It keeps its own tree; a change of one of its faces goes into that tree.
+bool is_part(const W& op) { return op.a.size()>1 && op.a[1].kind=='[' && op.a[1].a.size()==5 && op.a[1].a[0].s=="part"; }
+// The history of a part as that of step `step` of the model it is a tool in: every name after the name of that step.
+void add_part(History& h,const History& part,const W& op,const std::string& name,int step) {
+    const auto& v=op.a[1].a;
+    const Motion b=translation(point3(v[4])).after(rotation({},point3(v[2]),num(v[3])));
+    const double sign=op.a[0].s=="subtract"?-1:1;
+    for (auto d:part.surfaces) {
+        d=apply_motion(d,b);
+        d.sign*=sign; d.part=d.step; d.step=step; d.source=-1;
+        d.inner=d.name; d.name=name+"/"+d.name;
+        h.surfaces.push_back(std::move(d));
+    }
+    for (auto s:part.sources) {
+        for (auto& r:s.edges) {
+            r.inner=s.name+"["+r.name+"]";
+            const auto again=outer_hooks(r.name,'~',true);
+            const std::string repeated=again==std::string::npos?"":r.name.substr(again);
+            r.a=name+"/"+r.a; r.b=name+"/"+r.b; r.name=r.a+"|"+r.b+repeated;
+            for (auto& p:r.samples) p=b(p);
+        }
+        s.part=s.step; s.step=step; s.name=name+"/"+s.name;
+        h.sources.push_back(std::move(s));
+    }
+}
 
 struct Naming {
     std::vector<std::string> faces,edges;
@@ -467,7 +471,8 @@ Naming label(const N::Solid& g,const Display& w,const History& h) {
         int best=-1;
         for (std::size_t i=0;i<h.surfaces.size();++i) {
             if (!on_surface(f,h.surfaces[i],true)) continue;
-            if (best<0 || h.surfaces[i].step<h.surfaces[best].step) best=int(i);
+            const auto turn=[&](int j) { return std::pair(h.surfaces[j].step,h.surfaces[j].part); };
+            if (best<0 || turn(int(i))<turn(best)) best=int(i);
         }
         if (best>=0) { b.surface[f]=best; base[f]=h.surfaces[best].name; kind[f]=1; }
     }
@@ -524,7 +529,7 @@ Naming label(const N::Solid& g,const Display& w,const History& h) {
                 const auto& source=h.sources[j];
                 for (double s:source.distances) {
                     for (std::size_t i=0;i<h.surfaces.size() && !kind[f];++i) {
-                        if (h.surfaces[i].step>=source.step) continue;
+                        if (std::pair(h.surfaces[i].step,h.surfaces[i].part)>=std::pair(source.step,source.part)) continue;
                         const Surface d=shifted(h.surfaces[i],s);
                         if (on_surface(f,d,true) || on_surface(f,d,false)) {
                             b.source[f]=int(j); kind[f]=4; source_name[f]=h.surfaces[i].name;
@@ -575,7 +580,7 @@ Naming label(const N::Solid& g,const Display& w,const History& h) {
             if (d.source>=0) x.operation=d.name.substr(0,i);
         } else if (kind[f]) {
             const auto& br=h.sources[b.source[f]];
-            x.operation=br.name;
+            x.operation=br.name.substr(0,br.name.find('/'));
             x.element="["+source_name[f]+"]";
             x.kind=kind[f]==2?"edge":kind[f]==3?"corner":"derived";
         } else x.kind="unknown";
@@ -732,8 +737,12 @@ void shape_params(const W& v,std::vector<int> before,std::vector<ParamPath>& out
         p("center",{1},true,"point"); p("major_radius",{2}); p("tube_radius",{3}); p("begin",{4}); p("end",{5});
     } else if (s=="revolved") {
         p("profile",{1},true,"list"); p("base",{2},true,"point");
-    } else if (s=="prism_x" || s=="prism_y" || s=="prism_z") {
+    } else if (is_prism(s)) {
         p("profile",{1},true,"list"); p("begin",{2}); p("length",{3});
+    } else if (is_wall(s)) {
+        p("line",{1},true,"list"); p("left",{2}); p("right",{3}); p("closed",{4},true,"text"); p("begin",{5}); p("height",{6});
+    } else if (s=="part") {
+        p("rotation_axis",{2},true,"point"); p("degrees",{3}); p("translation",{4},true,"point");
     }
 }
 std::vector<ParamPath> params_of(const W& op0) {
@@ -753,6 +762,7 @@ std::vector<ParamPath> params_of(const W& op0) {
     else if (s=="delete_faces") p("faces",{1},"choice");
     else if (s=="move_faces") { p("faces",{1},"choice"); p("translation",{2},"point"); }
     else if (s=="offset_faces") { p("faces",{1},"choice"); p("distance",{2}); }
+    else if (s=="mirror") p("axis",{1},"text");
     if (before) out.insert(out.begin(),{"condition",{1},true,"number"});
     return out;
 }
@@ -798,7 +808,9 @@ std::string base_name(const W& op0) {
         if (f=="sphere") return "sphere";
         if (f=="torus") return "torus";
         if (f=="revolved") return "revolution";
-        if (f.rfind("prism",0)==0) return "prism";
+        if (is_prism(f)) return "prism";
+        if (is_wall(f)) return "wall";
+        if (f=="part") return s=="subtract"?"cutout":"part";
         return "shape";
     }
     if (s=="chamfer") return "chamfer";
@@ -835,24 +847,82 @@ struct StepData { std::string name; W op; std::vector<std::string> references; }
 struct FlatPattern {
     std::string name,kind;
     std::string key;  // names and resolved operations up to and including this step
-    std::string recipe;   // resolved operations up to and including this step (without names)
+    std::vector<W> ops;   // resolved operations up to and including this step, as the exact kernel takes them (see kernel_ops)
     W op;                 // resolved operation
     std::shared_ptr<FlatPattern> before; // the previous step
     std::vector<int> chosen;             // edges of that step's shell an edge operation works on
     bool general=false;                  // built by apply_step: the exact kernel refused this step or an earlier one
+    std::shared_ptr<const Model> part;   // the tool, when it is a model of its own
+    bool parts=false;                    // this step or an earlier one has such a tool, or no other form there: no recipe for it
     std::shared_ptr<const History> hist; // up to and including this step
     std::shared_ptr<const State> state;
     std::shared_ptr<const Naming> names;
     std::uint64_t used=0;
 };
-// One step on the solid before it, by the operations of Solid. They go on with the general B-rep where the exact kernel
-// has no form for the whole recipe (a cone in a chamfered block). Null: an operation Solid does not have in this form.
+std::string text_of(const std::vector<W>& ops) {
+    std::string t;
+    for (auto& op:ops) t+=(t.empty()?"":",")+text(op);
+    return t;
+}
+// Takes one resolved operation into those for the exact kernel: a wall as prisms, a mirror as everything before it reflected.
+// False when it has no such form.
+bool take_in(std::vector<W>& ops,const W& op) {
+    const std::string& kind=op.a[0].s;
+    if (kind=="mirror") {
+        require(op.a.size()==2 && op.a[1].kind=='"',"mirror: an axis expected");
+        const int k=axis_of(op.a[1]).x!=0?0:axis_of(op.a[1]).y!=0?1:2;
+        for (auto& before:ops) {
+            auto m=mirrored_operation(before,k);
+            if (!m) return false;
+            before=std::move(*m);
+        }
+        return true;
+    }
+    if (!shape_op(kind) || is_part(op)) { ops.push_back(op); return !shape_op(kind); }
+    const auto shapes=without_walls(op.a.at(1));
+    if (shapes.size()>1 && kind!="base") return false;
+    for (std::size_t i=0;i<shapes.size();++i) {
+        W x=w_list();
+        x.a={w_text(i?"subtract":kind),shapes[i]};
+        ops.push_back(std::move(x));
+    }
+    return true;
+}
+// The solid of one shape. A turned shape the exact kernel does not know (a prism at any angle) is made upright and then turned, a
+// prism with arcs is an extruded sketch, and a closed wall is one prism out of another.
+Solid solid_of(const W& shape) {
+    const auto prisms=without_walls(shape);
+    if (prisms.size()==2) return solid_of(prisms[0]).difference(solid_of(prisms[1]));
+    const W& only=prisms.front();
+    const auto& v=only.a;
+    if (is_prism(v.at(0).s)) if (const auto p=profile_of(v.at(1));has_arcs(p)) {
+        const int k=v[0].s.back()-'x';
+        const double begin=num(v.at(2)),length=num(v.at(3));
+        // An extrusion goes against u x v: from the far end, except along y, where x and z have that sense already.
+        Sketch s;
+        (k==0?s.o.x:k==1?s.o.y:s.o.z)=k==1?begin:begin+length;
+        s.u=k==0?P{0,1,0}:P{1,0,0};
+        s.v=k==2?P{0,1,0}:P{0,0,1};
+        for (auto& c:signed_area(p)<0?backwards(p):p) s.nodes.push_back({c.x,c.y,c.r,c.large});
+        return Solid::extrusion(s,length);
+    }
+    try { return Solid(build_recipe("["+text(w_text("base"))+","+text(only)+"]")); }
+    catch (const std::exception&) { if (v[0].s!="rotate" || v.size()!=6) throw; }
+    return solid_of(v[1]).rotated(cp(point3(v[4])),cp(point3(v[2])),num(v[3])).translated(cp(point3(v[5])));
+}
+// One step on the solid before it (none for the base), by the operations of Solid. They go on with the general B-rep where the
+// exact kernel has no form for the whole recipe (a cone in a chamfered block). Null: an operation Solid does not have in this form.
 std::shared_ptr<const State> apply_step(const FlatPattern& u,const std::shared_ptr<const State>& before) {
     const Solid solid(before);
     Solid out;
-    if (shape_op(u.kind) && u.kind!="base") {
-        const Solid tool(build_recipe("["+text(w_text("base"))+","+text(u.op.a.at(1))+"]"));
-        out=u.kind=="add"?solid.fuse(tool):u.kind=="subtract"?solid.difference(tool):solid.intersection(tool);
+    if (shape_op(u.kind)) {
+        const auto& v=u.op.a.at(1).a;
+        const Solid tool=u.part?u.part->solid().rotated({0,0,0},cp(point3(v.at(2))),num(v.at(3))).translated(cp(point3(v.at(4))))
+                               :solid_of(u.op.a.at(1));
+        out=u.kind=="base"?tool:u.kind=="add"?solid.fuse(tool):u.kind=="subtract"?solid.difference(tool):solid.intersection(tool);
+    } else if (u.kind=="mirror") {
+        const NP n=axis_of(u.op.a.at(1));
+        out=mirrored(solid,{0,0,0},cp(n));
     } else if (edge_op(u.kind) && !u.chosen.empty() && u.op.a.size()==3 && u.op.a[2].kind=='#') {
         const double size=num(u.op.a[2]);
         out=u.kind=="chamfer"?solid.chamfered(u.chosen,size):solid.filleted(u.chosen,size);
@@ -955,9 +1025,12 @@ struct Model::Inner {
         return m;
     }
     static W filled_in(const W& op,const std::map<std::string,double>& w) {
-        W x=op;
+        W x=op,part;
+        const bool own=is_part(kernel_op(x)); // the expressions of a part are about its own variables
+        if (own) std::swap(part,kernel_op(x).a[1].a[1]);
         prm::Calculator r{{w}};
         prm::fill(x,r);
+        if (own) std::swap(part,kernel_op(x).a[1].a[1]);
         return x;
     }
     void certain_built(FlatPattern& u) const {
@@ -965,12 +1038,12 @@ struct Model::Inner {
         if (u.state) return;
         const auto t0=std::chrono::steady_clock::now();
         std::string reason;
-        if (!u.before || !u.before->general)
-            try { u.state=build_recipe(u.recipe); }
+        if (!u.parts && (!u.before || !u.before->general))
+            try { u.state=build_recipe(text_of(u.ops)); }
             catch (const std::exception& e) { reason=e.what(); }
-        if (!u.state && u.before) {
-            certain_built(*u.before); // its own refusal names the step it comes from
-            try { u.state=apply_step(u,u.before->state); }
+        if (!u.state) {
+            if (u.before) certain_built(*u.before); // its own refusal names the step it comes from
+            try { u.state=apply_step(u,u.before?u.before->state:nullptr); }
             catch (const std::exception& e) { reason+=(reason.empty()?"":"; ")+std::string(e.what()); }
             u.general=bool(u.state);
         }
@@ -1044,6 +1117,12 @@ struct Model::Inner {
     // Change a number in the tree by d: a number directly, a variable ("=H") via the variable, an expression in
     // one variable via that variable (linear), otherwise the expression becomes a number.
     void increase(int k,const std::vector<int>& path,double d);
+    // A direction in the axes of the result, seen from step k: back through every mirror after it.
+    NP seen_from(int k,NP d) const {
+        for (std::size_t i=steps.size();i-->std::size_t(k)+1;)
+            if (kernel_op(steps[i].op).a[0].s=="mirror") { const NP n=axis_of(kernel_op(steps[i].op).a.at(1)); d=d-n*(2*dot(n,d)); }
+        return d;
+    }
     void set_number(int k,const std::vector<int>& path,double x) {
         W* n=node(steps[k].op,path);
         require(n!=nullptr,"unknown parameter");
@@ -1052,9 +1131,18 @@ struct Model::Inner {
         else *n=w_number(x);
     }
     std::vector<std::pair<std::vector<int>,double>> shape_delta(int k,const Surface& d,double dt) const;
+    std::vector<int> size_path(const Surface& d) const;
     void push_shape(int k,const Surface& d,double dt);
     void remove_step(int k,std::string& message);
     std::string add_direct(const std::string& kind,const std::string& face,const W& extra);
+    // A change of the part that is the tool of step k.
+    template<class F> void change_part(int k,F f) {
+        W& model=kernel_op(steps[k].op).a[1].a[1];
+        Model part=Model::read(text(model));
+        f(part);
+        model=read_w(part.json());
+        message=steps[k].name+": "+part.message();
+    }
 };
 
 const std::vector<std::shared_ptr<FlatPattern>>& Model::Inner::compute() const {
@@ -1068,7 +1156,7 @@ const std::vector<std::shared_ptr<FlatPattern>>& Model::Inner::compute() const {
     ++c.rounded;
     auto row=std::make_shared<std::vector<std::shared_ptr<FlatPattern>>>();
     std::shared_ptr<FlatPattern> previous;
-    std::string key,recipe;
+    std::string key;
     for (std::size_t k=0;k<steps.size();++k) {
         const auto& sd=steps[k];
         W op;
@@ -1198,18 +1286,27 @@ const std::vector<std::shared_ptr<FlatPattern>>& Model::Inner::compute() const {
                 for (int f:chosen) v.a.push_back(exact_point(g.fields[f],nm.inner[f],nm.normal[f]));
             }
         }
-        const std::string opj=text(op);
-        recipe+=(recipe.empty()?"":",")+opj;
-        key+=sd.name+"="+opj+";";
+        key+=sd.name+"="+text(op)+";";
         std::shared_ptr<FlatPattern> u;
         if (auto it=c.m.find(key);it!=c.m.end()) { u=it->second; ++measurement.reused; }
         else {
             u=std::make_shared<FlatPattern>();
-            u->name=sd.name; u->kind=kind; u->key=key; u->recipe=recipe; u->op=op;
+            u->name=sd.name; u->kind=kind; u->key=key; u->op=op;
             u->before=previous; u->chosen=std::move(chosen_edges);
+            if (previous) u->ops=previous->ops;
+            try { u->parts=!take_in(u->ops,op) || (previous && previous->parts); }
+            catch (const std::exception& e) { throw Error(sd.name+": "+e.what()); }
             auto h=std::make_shared<History>(previous?*previous->hist:History{});
             try {
-                if (shape_op(kind)) for (auto& d:operation_surfaces(op,sd.name,int(k))) h->surfaces.push_back(d);
+                if (shape_op(kind) && is_part(op)) {
+                    require(previous!=nullptr,"a part works on the solid before it");
+                    const Model part=Model::read(text(op.a[1].a[1]));
+                    add_part(*h,*part.b_->last().hist,op,sd.name,int(k));
+                    u->part=std::make_shared<const Model>(part);
+                } else if (kind=="mirror") {
+                    require(previous!=nullptr,"mirror: nothing before it");
+                    reflect(*h,axis_of(op.a.at(1)));
+                } else if (shape_op(kind)) for (auto& d:operation_surfaces(op,sd.name,int(k))) h->surfaces.push_back(d);
                 else if (edge_op(kind) || kind=="shell" || kind=="thicken" || kind=="offset") {
                     Source b;
                     b.step=int(k); b.name=sd.name; b.kind=kind; b.edges=std::move(edges);
@@ -1340,37 +1437,50 @@ std::vector<std::pair<std::vector<int>,double>> Model::Inner::shape_delta(int k,
         }
     } else if (s=="sphere") p({2},dt);
     else if (s=="torus" && e=="wall") p({3},dt);
-    else if ((s=="revolved" || s.rfind("prism_",0)==0) && e.rfind("side",0)==0) {
-        const auto pr=profile_of(v->a[1]);
-        const std::size_t n=pr.size(),i=std::stoul(e.substr(4))-1;
-        double area=0;
-        for (std::size_t j=0;j<n;++j) { const auto& a=pr[j]; const auto& b=pr[(j+1)%n]; area+=a[0]*b[1]-b[0]*a[1]; }
-        const double sense=area>0?1:-1;
-        const auto& a=pr[i];
-        const auto& a1=pr[(i+1)%n];
-        const double ux=a1[0]-a[0],uy=a1[1]-a[1],lu=wkern::dmath::hypot(ux,uy);
-        const std::array<double,2> m{uy*sense/lu,-ux*sense/lu};
-        const std::array<double,2> a2{a[0]+m[0]*dt,a[1]+m[1]*dt};
-        // Intersection of the offset line i with neighbor line j; parallel: the end point q shifts along.
-        auto cut=[&](std::size_t j,std::size_t q)->std::array<double,2> {
-            const auto& c=pr[j];
-            const auto& c2=pr[(j+1)%n];
-            const double wx=c2[0]-c[0],wy=c2[1]-c[1];
-            const double det=ux*wy-uy*wx;
-            if (std::abs(det)<=1e-12*lu*wkern::dmath::hypot(wx,wy)) return {pr[q][0]+m[0]*dt,pr[q][1]+m[1]*dt};
-            const double t=((c[0]-a2[0])*wy-(c[1]-a2[1])*wx)/det;
-            return {a2[0]+ux*t,a2[1]+uy*t};
-        };
-        const auto pi=cut((i+n-1)%n,i),pj=cut((i+1)%n,(i+1)%n);
-        p({1,int(i),0},pi[0]-a[0]); p({1,int(i),1},pi[1]-a[1]);
-        p({1,int((i+1)%n),0},pj[0]-a1[0]); p({1,int((i+1)%n),1},pj[1]-a1[1]);
-    } else if (s.rfind("prism_",0)==0 && (e=="begin" || e=="end")) {
+    else if ((s=="revolved" || is_prism(s)) && e.rfind("side",0)==0) {
+        const auto before=profile_of(v->a[1]);
+        const std::size_t i=std::stoul(e.substr(4))-1;
+        const auto after=side_moved(before,i,signed_area(before)>0?-dt:dt);
+        for (std::size_t j=0;j<before.size();++j) {
+            p({1,int(j),0},after[j].x-before[j].x);
+            p({1,int(j),1},after[j].y-before[j].y);
+            p({1,int(j),2},after[j].r-before[j].r);
+            require(after[j].large==before[j].large,"push: an arc beside this side would pass half a circle");
+        }
+    } else if (is_wall(s)) {
+        // Its sides set the thickness, its ends lengthen the line.
+        if (e=="bottom") { p({5},-dt); p({6},dt); }
+        else if (e=="top") p({6},dt);
+        else if (e.rfind("left",0)==0) p({2},dt);
+        else if (e.rfind("right",0)==0) p({3},dt);
+        else {
+            const auto line=profile_of(v->a[1]);
+            const std::size_t j=e=="start"?0:line.size()-1;
+            const auto& a=line[j];
+            const auto& b=line[e=="start"?1:j-1];
+            require(line[e=="start"?0:j-1].r==0,"push: the end of a wall with an arc; change its line instead");
+            const double x=a.x-b.x,y=a.y-b.y,l=wkern::dmath::hypot(x,y);
+            p({1,int(j),0},x*dt/l); p({1,int(j),1},y*dt/l);
+        }
+    } else if (is_prism(s) && (e=="begin" || e=="end")) {
         if (e=="begin") { p({2},-dt); p({3},dt); } else p({3},dt);
     }
     // Pattern or rotation: the paths point to the innermost shape (same shape, same size).
     std::vector<std::pair<std::vector<int>,double>> real;
     for (auto& x:out) if (x.second!=0) real.push_back(x);
     return real;
+}
+
+// The size a push on this side of a shape changes one to one. A side where the shape begins moves that beginning along.
+std::vector<int> Model::Inner::size_path(const Surface& d) const {
+    const auto delta=shape_delta(d.step,d,1);
+    if (delta.size()==1 && param_name(d.step,delta[0].first).find(".line.")==std::string::npos) return delta[0].first;
+    for (auto& [path,x]:delta) {
+        const auto name=param_name(d.step,path);
+        const auto size=name.substr(name.rfind('.')+1);
+        if (x==1 && (size=="length" || size=="width" || size=="height")) return path;
+    }
+    return {};
 }
 
 void Model::Inner::push_shape(int k,const Surface& d,double dt) {
@@ -1533,10 +1643,9 @@ std::string Model::json() const {
     return u+"\n}\n";
 }
 std::string Model::recipe() const {
-    const auto& r=b_->compute();
     std::string u="{\"name\": \""+b_->name+"\", \"ops\": [";
     bool first=true;
-    for (auto& x:r) if (x) { u+=(first?"\n  ":",\n  ")+text(x->op); first=false; }
+    for (auto& op:b_->last().ops) { u+=(first?"\n  ":",\n  ")+text(op); first=false; }
     return u+"\n]}\n";
 }
 
@@ -1567,6 +1676,64 @@ std::string Model::add(const std::string& j,const std::string& name,const std::v
     b.message="operation "+n+" added";
     return n;
 }
+namespace {
+bool has_expression(const W& w) { return is_expression(w) || std::any_of(w.a.begin(),w.a.end(),has_expression); }
+}
+std::vector<std::string> Model::combine(const std::string& kind,const Model& tool,P axis,double degrees,P translation) {
+    require(kind=="add" || kind=="subtract" || kind=="intersect","combine: add, subtract or intersect");
+    const auto& t=*tool.b_;
+    require(!t.steps.empty(),"combine: empty tool");
+    const NP d=np(translation);
+    const auto step=Step::of(axis,degrees,d);
+    // A union as a tool is the row of its shapes; for an intersection it has to be one shape.
+    bool plain=t.parameters.empty() && (kind!="intersect" || t.steps.size()==1);
+    std::vector<W> shapes;
+    for (auto& s:t.steps) {
+        const auto& k=s.op.a.at(0).s;
+        if (!plain || (k!="base" && k!="add")) { plain=false; break; }
+        const W& shape=s.op.a.at(1);
+        if (step) if (auto v=placed(shape,*step)) { shapes.push_back(std::move(*v)); continue; }
+        if (is_part(s.op) || shape.a.at(0).s=="pattern") { plain=false; break; }
+        W v=w_list();
+        v.a={w_text("rotate"),shape,w_point(np(axis)),w_number(degrees),w_point({}),w_point(d)};
+        shapes.push_back(std::move(v));
+    }
+    if (!plain) {
+        W v=w_list();
+        v.a={w_text("part"),read_w(tool.json()),w_point(np(axis)),w_number(std::fmod(degrees,360)),w_point(d)};
+        shapes.assign(1,std::move(v));
+    }
+    std::vector<std::string> names;
+    for (auto& v:shapes) {
+        W op=w_list();
+        op.a={w_text(kind),std::move(v)};
+        names.push_back(add(text(op)));
+    }
+    own().message=kind+" "+t.name;
+    return names;
+}
+// A row of plain shapes is reflected itself: nothing in it refers to a name. Otherwise it is a step, and the names stay.
+void Model::mirror(char axis) {
+    require(axis>='x' && axis<='z',"mirror: axis x, y or z");
+    auto& b=own();
+    const std::string name(1,axis);
+    require(!b.steps.empty(),"mirror: empty model");
+    if (const W& last=b.steps.back().op; last.a.at(0).s=="mirror" && last.a.at(1).s==name) {
+        b.steps.pop_back();
+        b.message="mirrored back";
+        return;
+    }
+    std::vector<W> ops;
+    for (auto& s:b.steps) {
+        if (!shape_op(s.op.a.at(0).s) || has_expression(s.op)) break;
+        auto m=mirrored_operation(s.op,axis-'x');
+        if (!m) break;
+        ops.push_back(std::move(*m));
+    }
+    if (ops.size()==b.steps.size()) for (std::size_t i=0;i<ops.size();++i) b.steps[i].op=std::move(ops[i]);
+    else add("[\"mirror\",\""+name+"\"]");
+    own().message="mirrored in "+name;
+}
 void Model::remove_operation(const std::string& n) {
     auto& b=own();
     const int k=b.required(n);
@@ -1588,6 +1755,18 @@ ModelOperation Model::operation(int i) const {
     bool filled=false;
     try { fill=b.filled_in(s.op,b.values()); filled=true; } catch (const std::exception&) {}
     if (filled && &kernel_op(s.op)!=&s.op) m.active=fill.a.at(1).kind=='#' && num(fill.a[1])!=0;
+    if (filled && is_wall(m.shape)) {
+        auto derived=[&](const std::string& name,double value) {
+            ModelParameter x;
+            x.name=name; x.kind="number"; x.number=value; x.text=number(value);
+            m.parameters.push_back(std::move(x));
+        };
+        auto given=[&](const char* name) { return *node(fill,find_path(s.op,name)); };
+        const auto line=profile_of(given("line"));
+        if (num(given("closed"))==0) for (std::size_t j=0;j+1<line.size();++j) if (line[j].r==0)
+            derived(line.size()==2?"length":"length"+std::to_string(j+1),wkern::dmath::hypot(line[j+1].x-line[j].x,line[j+1].y-line[j].y));
+        derived("thickness",num(given("left"))+num(given("right")));
+    }
     for (auto& p:params_of(s.op)) {
         if (!p.run_main) continue;
         ModelParameter x;
@@ -1611,6 +1790,29 @@ void Model::set_parameter(const std::string& op,const std::string& p,double x) {
     if (op.empty()) { set_variable(p,x); return; }
     auto& b=own();
     const int k=b.required(op);
+    if (p=="thickness" && is_wall(shape_name(b.steps[k].op))) { // its line keeps its share on both sides
+        require(x>0,"a wall needs a thickness");
+        const auto left=find_path(b.steps[k].op,"left"),right=find_path(b.steps[k].op,"right");
+        const double l=b.filled_in_value(k,left),r=b.filled_in_value(k,right),to=um(l*x/(l+r));
+        b.set_number(k,left,to);
+        b.set_number(k,right,um(x-to));
+        b.message="parameter "+op+".thickness = "+number(x);
+        return;
+    }
+    if (p.rfind("length",0)==0 && is_wall(shape_name(b.steps[k].op))) { // of one piece: what comes after it moves along
+        const auto path=find_path(b.steps[k].op,"line");
+        const auto line=profile_of(*node(b.filled_in(b.steps[k].op,b.values()),path));
+        const std::size_t i=p=="length"?0:std::size_t(std::atoi(p.c_str()+6))-1;
+        require(i+1<line.size() && line[i].r==0 && x>0,op+": no such length");
+        const double dx=line[i+1].x-line[i].x,dy=line[i+1].y-line[i].y,by=x/wkern::dmath::hypot(dx,dy)-1;
+        for (std::size_t j=i+1;j<line.size();++j) for (const int c:{0,1}) {
+            auto q=path;
+            q.insert(q.end(),{int(j),c});
+            b.increase(k,q,(c?dy:dx)*by);
+        }
+        b.message="parameter "+op+"."+p+" = "+number(x);
+        return;
+    }
     const auto path=find_path(b.steps[k].op,p);
     b.set_number(k,path,x);
     b.message="parameter "+op+"."+p+" = "+number(x);
@@ -1701,6 +1903,14 @@ const Source::EdgeRef* edge_of(const Chosen& g) {
     for (auto& r:br.edges) if ("["+r.name+"]"==e) return &r;
     return nullptr;
 }
+// The step of the part this face belongs to and its name in there, or -1.
+std::pair<int,std::string> in_part(const Chosen& g) {
+    if (g.nm->surface[g.f]>=0) {
+        const auto& d=g.h->surfaces[g.nm->surface[g.f]];
+        if (!d.inner.empty()) return {d.step,d.inner};
+    } else if (const auto* r=edge_of(g); r && !r->inner.empty()) return {g.h->sources[g.nm->source[g.f]].step,r->inner};
+    return {-1,{}};
+}
 NP normal_of(const Chosen& g,const std::string& name) {
     for (std::size_t i=0;i<g.nm->faces.size();++i) if (without(g.nm->faces[i],'#')==without(name,'#')) return g.nm->normal[i];
     throw Error("face "+name+" no longer in the solid");
@@ -1712,15 +1922,16 @@ Provenance Model::provenance(const std::string& face) const {
     const auto g=choose(b,face,"provenance");
     Provenance x=g.nm->provenance[g.f];
     try {
-        if (g.nm->surface[g.f]>=0) {
+        if (const auto [k,face_in]=in_part(g);k>=0) {
+            const auto y=Model::read(text(kernel_op(b.steps[k].op).a[1].a[1])).provenance(face_in);
+            if (!y.grip.empty()) { x.grip=b.steps[k].name+"/"+y.grip; x.value=y.value; }
+        } else if (g.nm->surface[g.f]>=0) {
             const auto& d=g.h->surfaces[g.nm->surface[g.f]];
             if (d.source<0) {
-                const auto delta=b.shape_delta(d.step,d,1);
-                if (delta.size()==1) {
-                    const W* n=node(b.steps[d.step].op,delta[0].first);
-                    const auto v=b.bare_variable(*n);
-                    x.grip=v.empty()?b.param_name(d.step,delta[0].first):v;
-                    x.value=b.filled_in_value(d.step,delta[0].first);
+                if (const auto path=b.size_path(d);!path.empty()) {
+                    const auto v=b.bare_variable(*node(b.steps[d.step].op,path));
+                    x.grip=v.empty()?b.param_name(d.step,path):v;
+                    x.value=b.filled_in_value(d.step,path);
                 }
             } else if (kernel_op(b.steps[d.step].op).a.at(0).s=="offset_faces") {
                 x.grip=b.steps[d.step].name+".distance";
@@ -1750,7 +1961,13 @@ void Model::push(const std::string& face,double s) {
     const Source::EdgeRef rk=edge?*edge:Source::EdgeRef{};
     NP after,nb;
     if (edge) { after=normal_of(g,rk.a); nb=normal_of(g,rk.b); }
+    const auto part=in_part(g);
     auto& b=own();
+    if (part.first>=0) {
+        const double sense=kernel_op(b.steps[part.first].op).a[0].s=="subtract"?-1:1;
+        b.change_part(part.first,[&](Model& m) { m.push(part.second,sense*s); });
+        return;
+    }
     if (nm.surface[f]>=0) {
         const auto& d=h.surfaces[nm.surface[f]];
         const int k=d.step;
@@ -1819,7 +2036,7 @@ void Model::displace(const std::string& face,P v) {
                 if (x->a[0].s=="rotate") tr=tr.after(rotation({},point3(x->a[2]),num(x->a[3])));
                 x=&x->a[1]; path.push_back(1);
             }
-            NP l=tr.inverse().rotate(d);
+            NP l=tr.inverse().rotate(b.seen_from(k,d));
             const std::string s=x->a.at(0).s;
             if (s=="cyl" || s=="cone") { const NP u=axis_of(x->a.back()); l=l-u*dot(l,u); }
             if (s=="revolved") l.z=0;
@@ -1832,7 +2049,8 @@ void Model::displace(const std::string& face,P v) {
         const W& op=kernel_op(b.steps[k].op);
         if (op.a[0].s=="move_faces" && b.steps[k].references.size()==1) {
             const auto path=find_path(b.steps[k].op,"translation");
-            const double c[3]={d.x,d.y,d.z};
+            const NP seen=b.seen_from(k,d);
+            const double c[3]={seen.x,seen.y,seen.z};
             for (int i=0;i<3;++i) { auto q=path; q.push_back(i); b.increase(k,q,c[i]); }
             b.message="parameter "+b.steps[k].name+".translation";
             return;
@@ -1879,7 +2097,9 @@ void Model::rotate(const std::string& face,P point,P axis,double degrees) {
         W& op=kernel_op(b.steps[k].op);
         if (dr.source<0 && dr.kind!=0 && op.a.size()>1 && !(op.a[1].kind=='[' && op.a[1].a.at(0).s=="pattern")) {
             // A curved face of a shape: the shape rotates (the axis of the hole, the position of the notch).
-            const Motion created=rotation(c,a,degrees);
+            const NP axis_there=b.seen_from(k,a);
+            const bool reflected=dot(cross(b.seen_from(k,{1,0,0}),b.seen_from(k,{0,1,0})),b.seen_from(k,{0,0,1}))<0;
+            const Motion created=rotation(b.seen_from(k,c),axis_there,reflected?-degrees:degrees);
             W& v=op.a[1];
             // Rotating about an axis parallel to that of the shape (or a sphere) is translating: the shape
             // stays straight.
@@ -1889,7 +2109,7 @@ void Model::rotate(const std::string& face,P point,P axis,double degrees) {
                 const bool round=vs=="sphere" || vs=="torus" || vs=="revolved";
                 NP u{0,0,1};
                 if (vs=="cyl" || vs=="cone") u=axis_of(fill.a.back());
-                if ((vs=="cyl" || vs=="cone" || round) && (vs=="sphere" || std::abs(std::abs(dot(u,a))-1)<1e-12)) {
+                if ((vs=="cyl" || vs=="cone" || round) && (vs=="sphere" || std::abs(std::abs(dot(u,axis_there))-1)<1e-12)) {
                     const int place=vs=="revolved"?2:1;
                     const NP o=point3(fill.a.at(place)),d=created(o)-o;
                     std::vector<int> path;
@@ -1912,7 +2132,7 @@ void Model::rotate(const std::string& face,P point,P axis,double degrees) {
                 v.a[2]=w_point(axis2); v.a[3]=w_number(angle); v.a[4]=w_point(c0); v.a[5]=w_point(s);
             } else {
                 W x=w_list();
-                x.a={w_text("rotate"),v,w_point(a),w_number(degrees),w_point(c),w_point({})};
+                x.a={w_text("rotate"),v,w_point(axis_there),w_number(reflected?-degrees:degrees),w_point(b.seen_from(k,c)),w_point({})};
                 v=std::move(x);
             }
             b.message="parameter "+b.steps[k].name+".degrees";
@@ -1937,7 +2157,15 @@ void Model::remove(const std::string& face) {
     const int f=g.f;
     const Source::EdgeRef* edge=edge_of(g);
     const std::string edge_name=edge?edge->name:"";
+    const auto part=in_part(g);
     auto& b=own();
+    if (part.first>=0) {
+        // A face of its first shape stands for the whole part, any other for the operation it comes from.
+        const auto in=Model::read(text(kernel_op(b.steps[part.first].op).a[1].a[1]));
+        if (in.provenance(part.second).operation==in.operation(0).name) b.remove_step(part.first,b.message);
+        else b.change_part(part.first,[&](Model& m) { m.remove(part.second); });
+        return;
+    }
     if (nm.surface[f]>=0) {
         const auto& dr=h.surfaces[nm.surface[f]];
         const std::string s=kernel_op(b.steps[dr.step].op).a.at(0).s;
@@ -1965,7 +2193,9 @@ void Model::set_radius(const std::string& face,double r) {
     const Naming nm=*g.nm;
     const History h=*g.h;
     const int f=g.f;
+    const auto part=in_part(g);
     auto& b=own();
+    if (part.first>=0) { b.change_part(part.first,[&](Model& m) { m.set_radius(part.second,r); }); return; }
     if (nm.source[f]>=0) {
         const auto& br=h.sources[nm.source[f]];
         const int k=b.step(br.name);
@@ -1987,6 +2217,14 @@ void Model::set_radius(const std::string& face,double r) {
 void Model::set_size(const std::string& face,double x) {
     const auto h=provenance(face);
     if (h.grip.empty()) { push(face,x); return; }
+    if (const auto part=in_part(choose(*b_,face,"size"));part.first>=0) {
+        own().change_part(part.first,[&](Model& m) { m.set_size(part.second,x); });
+        return;
+    }
+    if (const auto g=choose(*b_,face,"size");g.nm->surface[g.f]>=0) {
+        const Surface d=g.h->surfaces[g.nm->surface[g.f]];
+        if (d.source<0 && b_->shape_delta(d.step,d,1).size()>1) { own().push_shape(d.step,d,x-h.value); return; }
+    }
     const auto i=h.grip.find('.');
     if (i==std::string::npos) { set_variable(h.grip,x); return; }
     set_parameter(h.grip.substr(0,i),h.grip.substr(i+1),x);
@@ -2072,7 +2310,7 @@ std::vector<Model::EdgeInfo> Model::edges_info() const {
             const double r=norm(p1-m);
             bool circle=r>0;
             for (auto& p:q) circle=circle && std::abs(norm(p-m)-r)<=1e-7*std::max(1.,r) && std::abs(dot(p-m,n))<=1e-7*std::max(1.,r)*std::sqrt(nn);
-            if (circle) { x.kind="circle"; x.radius=r; }
+            if (circle) { x.kind="circle"; x.radius=r; x.center=cp(m); }
         }
         out.push_back(x);
     }

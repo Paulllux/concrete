@@ -1,5 +1,6 @@
 // Sign determination for four points at once with AVX2, with a plain fallback.
 #include "solids/sign_block.h"
+#if defined(__x86_64__) || defined(_M_X64)
 #ifdef _MSC_VER
 #include <intrin.h>
 #endif
@@ -48,3 +49,10 @@ WK_AVX2 unsigned sign_block(const SignBlock& b,const double x[3],double face_bou
     return unsigned(_mm256_movemask_pd(plus)+16*_mm256_movemask_pd(min));
 }
 }
+#else
+#include <cstdlib>
+namespace wkern::freeform {
+bool has_avx2() { return false; }
+unsigned sign_block(const SignBlock&,const double[3],double,double) { std::abort(); } // never called without AVX2
+}
+#endif

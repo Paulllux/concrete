@@ -1,7 +1,7 @@
 #include "core/instr.h"
+#include "core/lanes.h"
 #include "nurbs/nurbs.h"
 #include "core/libm.h"
-#include <emmintrin.h>
 
 namespace wkern::free11 {
 namespace {
@@ -171,45 +171,34 @@ void Patch::check() const {
 //     t = k b[j], tv = k d[j];  z += t;  zv += tv;  r = r + q t;  rv = rv + q tv
 //     h += z a.b[i];  hu += z a.d[i];  hv += zv a.b[i];  s = s + r a.b[i];  su = su + r a.d[i];  sv = sv + rv a.b[i]
 //     s = s / h;  su = (su - s hu) / h;  sv = (sv - s hv) / h
-// but two numbers per SSE2 instruction: (x, y) and (z, weight), with 1 as fourth coordinate of the pole (1 t =
-// t exactly). IEEE 754 rounds every lane separately: bit for bit the same result.
+// but two numbers at a time: (x, y) and (z, weight), with 1 as fourth coordinate of the pole (1 t = t exactly). IEEE 754 rounds
+// every lane separately: bit for bit the same result.
 Jet Patch::operator()(double u,double v) const {
+    using lanes::Two;
+    struct Sum { Two xy,zh; };
     Base a(u,gu,ku,0),b(v,gv,kv,1);
-    const __m128d one=_mm_set_sd(1.0);
-    __m128d s_xy=_mm_setzero_pd(),s_zh=_mm_setzero_pd();
-    __m128d su_xy=_mm_setzero_pd(),su_zh=_mm_setzero_pd();
-    __m128d sv_xy=_mm_setzero_pd(),sv_zh=_mm_setzero_pd();
+    Sum s,su,sv;
+    const auto add=[](Sum& to,const Two& xy,const Two& zh,const Two& k) { to.xy=to.xy+xy*k; to.zh=to.zh+zh*k; };
     for (int i=0;i<=gu;++i) {
         const P* row=p[std::size_t(a.first+i)].data()+b.first;
         const double* wrij=w[std::size_t(a.first+i)].data()+b.first;
-        __m128d r_xy=_mm_setzero_pd(),r_zw=_mm_setzero_pd(),rv_xy=_mm_setzero_pd(),rv_zw=_mm_setzero_pd();
+        Sum r,rv;
         for (int j=0;j<=gv;++j) {
-            const __m128d q_xy=_mm_loadu_pd(&row[j].x);
-            const __m128d q_z1=_mm_unpacklo_pd(_mm_load_sd(&row[j].z),_mm_shuffle_pd(one,one,0));
-            const __m128d k=_mm_set1_pd(wrij[j]);
-            const __m128d ttv=_mm_mul_pd(k,_mm_set_pd(b.d[j],b.b[j]));   // (k b[j], k d[j])
-            const __m128d t=_mm_unpacklo_pd(ttv,ttv),tv=_mm_unpackhi_pd(ttv,ttv);
-            r_xy=_mm_add_pd(r_xy,_mm_mul_pd(q_xy,t));
-            r_zw=_mm_add_pd(r_zw,_mm_mul_pd(q_z1,t));
-            rv_xy=_mm_add_pd(rv_xy,_mm_mul_pd(q_xy,tv));
-            rv_zw=_mm_add_pd(rv_zw,_mm_mul_pd(q_z1,tv));
+            const Two q_xy=Two::load(&row[j].x),q_z1(row[j].z,1.0);
+            const Two both=Two(wrij[j])*Two(b.b[j],b.d[j]);
+            add(r,q_xy,q_z1,both.low());
+            add(rv,q_xy,q_z1,both.high());
         }
-        const __m128d ab=_mm_set1_pd(a.b[i]),ad=_mm_set1_pd(a.d[i]);
-        s_xy=_mm_add_pd(s_xy,_mm_mul_pd(r_xy,ab));   s_zh=_mm_add_pd(s_zh,_mm_mul_pd(r_zw,ab));
-        su_xy=_mm_add_pd(su_xy,_mm_mul_pd(r_xy,ad)); su_zh=_mm_add_pd(su_zh,_mm_mul_pd(r_zw,ad));
-        sv_xy=_mm_add_pd(sv_xy,_mm_mul_pd(rv_xy,ab)); sv_zh=_mm_add_pd(sv_zh,_mm_mul_pd(rv_zw,ab));
+        add(s,r.xy,r.zh,a.b[i]);
+        add(su,r.xy,r.zh,a.d[i]);
+        add(sv,rv.xy,rv.zh,a.b[i]);
     }
-    const __m128d h=_mm_unpackhi_pd(s_zh,s_zh),hu=_mm_unpackhi_pd(su_zh,su_zh),hv=_mm_unpackhi_pd(sv_zh,sv_zh);
-    s_xy=_mm_div_pd(s_xy,h); s_zh=_mm_div_pd(s_zh,h);
-    su_xy=_mm_div_pd(_mm_sub_pd(su_xy,_mm_mul_pd(s_xy,hu)),h);
-    su_zh=_mm_div_pd(_mm_sub_pd(su_zh,_mm_mul_pd(s_zh,hu)),h);
-    sv_xy=_mm_div_pd(_mm_sub_pd(sv_xy,_mm_mul_pd(s_xy,hv)),h);
-    sv_zh=_mm_div_pd(_mm_sub_pd(sv_zh,_mm_mul_pd(s_zh,hv)),h);
-    Jet j;
-    _mm_storeu_pd(&j.p.x,s_xy);   _mm_store_sd(&j.p.z,s_zh);
-    _mm_storeu_pd(&j.du.x,su_xy); _mm_store_sd(&j.du.z,su_zh);
-    _mm_storeu_pd(&j.dv.x,sv_xy); _mm_store_sd(&j.dv.z,sv_zh);
-    return j;
+    const Two h=s.zh.high(),hu=su.zh.high(),hv=sv.zh.high();
+    s={s.xy/h,s.zh/h};
+    su={(su.xy-s.xy*hu)/h,(su.zh-s.zh*hu)/h};
+    sv={(sv.xy-s.xy*hv)/h,(sv.zh-s.zh*hv)/h};
+    const auto point=[](const Sum& q) { return P{q.xy.low(),q.xy.high(),q.zh.low()}; };
+    return {point(s),point(su),point(sv)};
 }
 
 Patch part(const Patch& l,double umin,double vmin) {

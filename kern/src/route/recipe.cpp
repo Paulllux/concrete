@@ -232,6 +232,8 @@ Coord radius(const Value& w) {
     return r;
 }
 
+bool is_prism(const std::string& s) { return s == "prism_x" || s == "prism_y" || s == "prism_z"; }
+
 Operation operation(const Value& op) {
     const auto& row = op.members;
     if (op.kind != '[' || row.empty() || row[0].kind != '"')
@@ -300,12 +302,13 @@ Operation operation(const Value& op) {
         b.corner = point(shape[1]);
         b.radius = radius(shape[2]);
         b.length = b.sizes[b.axis] = micrometer(shape[3]);
-    } else if (shape[0].text == "prism_y") {
+    } else if (is_prism(shape[0].text)) {
         b.shape = Shape::prism;
         if (shape.size() != 4) throw std::runtime_error("invalid prism");
         profile(b, shape[1], 3);
-        b.corner[1] = micrometer(shape[2]);
-        b.sizes[1] = micrometer(shape[3]);
+        b.axis = shape[0].text.back() - 'x';
+        b.corner[b.axis] = micrometer(shape[2]);
+        b.sizes[b.axis] = micrometer(shape[3]);
     } else throw Unsupported("unknown shape " + shape[0].text);
     return b;
 }
@@ -453,7 +456,7 @@ void general(Case& g, const Value& ops) {
         if (op.members.empty()) return false;
         const auto& s=op.members[0].text;
         return s=="chamfer" || s=="fillet" || (op.members.size()==2 &&
-            !op.members[1].members.empty() && op.members[1].members[0].text=="prism_y");
+            !op.members[1].members.empty() && is_prism(op.members[1].members[0].text));
     };
     for (const auto& op : ops.members) {
         if (old(op)) { axis_placement=false; continue; }
@@ -774,7 +777,7 @@ void shape(Op& b,const Value& w){
             b.direction=axis(2);
         }
     } else if((s=="revolved" && a.size()==3) ||
-              ((s=="prism_x"||s=="prism_y"||s=="prism_z") && a.size()==4)){
+              (is_prism(s) && a.size()==4)){
         for(auto& p:list(a[1])){
             auto& v=list(p,2);
             b.profile.push_back({number(v[0]),number(v[1])});

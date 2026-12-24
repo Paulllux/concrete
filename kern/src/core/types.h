@@ -45,8 +45,8 @@ struct Operation {
     OpKind kind;
     Point corner, sizes;
     Coord radius = 0;
-    int axis = 1; // Cylinder from corner with height sizes[axis].
-    std::vector<std::array<Coord,2>> profile; // xz polygon or vertices along y.
+    int axis = 1; // Cylinder or prism from corner with height sizes[axis].
+    std::vector<std::array<Coord,2>> profile; // Polygon in the other two axes in xyz order, or vertices along y.
     bool upper = false; // Top edge at corner[2], otherwise length bound in sizes[1].
     Choice choice = Choice::standard;
     std::vector<std::array<Point,2>> edges;

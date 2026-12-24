@@ -1,6 +1,6 @@
 #include "blend/rolling_ball.h"
+#include "core/read_double.h"
 #include <cctype>
-#include <charconv>
 #include <cmath>
 #include <map>
 #include <string_view>
@@ -74,7 +74,7 @@ struct Reader {
         // Directly from the text (no copy): from_chars reads "1." and "1.E-9" like strtod, with the same value as
         // without the point.
         double n=0;
-        auto res=std::from_chars(t.data()+b,t.data()+i,n);
+        auto res=read_double(t.data()+b,t.data()+i,n);
         require(res.ec==std::errc() && i>b,"STEP: invalid number");
         return n;
     }

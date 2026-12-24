@@ -74,7 +74,7 @@ target_link_libraries(libm_row PRIVATE kernel)
 
 # The C++ API (api/concrete.h, model.h, project.h): bodies and operations for drawing programs.
 file(GLOB CONCRETE_SOURCES CONFIGURE_DEPENDS api/concrete*.cpp)
-add_library(concrete STATIC ${CONCRETE_SOURCES} api/model.cpp api/project.cpp)
+add_library(concrete STATIC ${CONCRETE_SOURCES} api/model.cpp api/project.cpp api/recipe_shapes.cpp)
 target_include_directories(concrete PUBLIC api)
 target_link_libraries(concrete PUBLIC kernel)
 

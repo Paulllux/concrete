@@ -1,6 +1,6 @@
 // Recipes for free faces: reading patches and operations, and the Coons combination.
 #include "nurbs/patch.h"
-#include <charconv>
+#include "core/read_double.h"
 
 namespace wkern::free11 {
 namespace {
@@ -44,7 +44,7 @@ std::vector<Text> list(Text s,char hook='[') {
 double number(Text s) {
     double x=0;
     auto end=s.data()+s.size();
-    auto r=std::from_chars(s.data(),end,x);
+    auto r=read_double(s.data(),end,x);
     require(r.ec==std::errc{} && r.ptr==end && std::isfinite(x),"invalid number in free recipe");
     return x;
 }

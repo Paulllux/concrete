@@ -1,10 +1,10 @@
 // See triangle_tree.h.
 #include "sweep/triangle_tree.h"
 #include <algorithm>
-#include <emmintrin.h>
 #include <limits>
 #include <numeric>
 #include "core/instr.h"
+#include "core/lanes.h"
 
 namespace wkern::body_sweep {
 // Ericson 2005, 5.1.5: the region of the plane in which the foot lies.
@@ -87,7 +87,8 @@ int TriangleTree::nearest(P p,double& least,int near,double beyond,std::vector<s
     };
     narrow();
     if (nodes_.empty()) return near;
-    const __m128 at[3]={_mm_set1_ps(float(p.x)),_mm_set1_ps(float(p.y)),_mm_set1_ps(float(p.z))};
+    using lanes::Four;
+    const Four at[3]={float(p.x),float(p.y),float(p.z)};
     struct Todo { float d; int child; };
     Todo stack[128];                                   // three more per level, and a level is a quarter of the one above
     int n=0;
@@ -103,13 +104,13 @@ int TriangleTree::nearest(P p,double& least,int near,double beyond,std::vector<s
             continue;
         }
         const Node& k=nodes_[std::size_t(w.child)];
-        __m128 sum=_mm_setzero_ps();
+        Four sum=0;
         for (int d=0;d<3;++d) {
-            const __m128 e=_mm_max_ps(_mm_max_ps(_mm_sub_ps(_mm_load_ps(k.lo[d]),at[d]),_mm_sub_ps(at[d],_mm_load_ps(k.hi[d]))),_mm_setzero_ps());
-            sum=_mm_add_ps(sum,_mm_mul_ps(e,e));
+            const Four e=larger(larger(Four::load(k.lo[d])-at[d],at[d]-Four::load(k.hi[d])),0);
+            sum=sum+e*e;
         }
         alignas(16) float away[4];
-        _mm_store_ps(away,sum);
+        sum.store(away);
         const int first=n;
         for (int c=0;c<4;++c) if (away[c]<=room) {     // the nearest one on top
             int i=n++;

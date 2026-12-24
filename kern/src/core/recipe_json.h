@@ -26,6 +26,7 @@
 #include <vector>
 #include "breuk.h"
 #include "core/libm.h"
+#include "core/read_double.h"
 
 namespace wkern::parameters {
 
@@ -281,7 +282,7 @@ inline algebra::Fraction fraction_from_text(std::string_view t, bool from_double
     if (from_double || significant_digits(t) > 15) {
         double x = 0;
         const auto begin = t.data() + (t.front() == '+');
-        const auto r = std::from_chars(begin,t.data() + t.size(),x);
+        const auto r = wkern::read_double(begin,t.data() + t.size(),x);
         if (r.ec != std::errc() || r.ptr != t.data() + t.size())
             throw std::runtime_error("parameters: not a number: " + std::string(t));
         int e = 0;

@@ -11,6 +11,8 @@
 // B, B with the box of A, A with B itself when B consists of primitives). Equal pairs (same shapes, same
 // relative position, e.g. a row of equal culverts) are decided once.
 #include "project.h"
+#include "../src/features/output.h"
+#include "../src/io/step.h"
 #include "concrete_internal.h"
 #include "../src/core/threads.h"
 #include "../src/core/libm.h"
@@ -159,15 +161,8 @@ Rotation rotation_of(const Placement& p) {
     // One form per rotation: the first component of the axis positive.
     const double first=a.x!=0?a.x:a.y!=0?a.y:a.z;
     if (first<0) { a={-a.x==0?0.:-a.x,-a.y==0?0.:-a.y,-a.z==0?0.:-a.z}; g=360-g; }
-    const int zero=(a.x==0)+(a.y==0)+(a.z==0);
-    if (zero==2 && (g==90 || g==180 || g==270)) {
-        const int k=a.x!=0?0:a.y!=0?1:2;
-        const int c=g==180?-1:0,s=g==90?1:g==270?-1:0;
-        const int i=(k+1)%3,j=(k+2)%3;
-        Mat q;
-        q.q[i][i]=c; q.q[i][j]=-s; q.q[j][i]=s; q.q[j][j]=c;
-        d.q=q;
-        for (int x=0;x<3;++x) for (int y=0;y<3;++y) d.r[x][y]=q.q[x][y];
+    if (const auto turn=cube_turn(a,g)) {
+        for (std::size_t x=0;x<3;++x) for (std::size_t y=0;y<3;++y) d.r[x][y]=d.q.q[x][y]=(*turn)[x][y];
         return d;
     }
     d.quarter=false;
@@ -243,7 +238,7 @@ bool shape_box(const W& v,Box64& d) {
     return true;
 }
 bool is_shape(const W& v) {
-    return v.kind=='[' && !v.a.empty() && v.a[0].kind=='"' && v.a[0].s!="edges" && v.a[0].s!="faces";
+    return v.kind=='[' && !v.a.empty() && v.a[0].kind=='"' && v.a[0].s!="edges" && v.a[0].s!="faces" && v.a[0].s!="part";
 }
 
 // ---------------------------------------------------------------- shapes and elements
@@ -749,6 +744,40 @@ std::pair<Project::Verdict,std::string> Project::Inner::compare(const Shape& A,c
 }
 
 // ---------------------------------------------------------------- Project
+Rigid rigid(const Placement& p) {
+    const Rotation d=rotation_of(p);
+    Rigid x;
+    std::copy(&d.r[0][0],&d.r[0][0]+9,&x.r[0][0]);
+    x.shift={um_of(p.translation.x)/1000.,um_of(p.translation.y)/1000.,um_of(p.translation.z)/1000.};
+    return x;
+}
+P Rigid::turn(P v) const {
+    return {r[0][0]*v.x+r[0][1]*v.y+r[0][2]*v.z,r[1][0]*v.x+r[1][1]*v.y+r[1][2]*v.z,r[2][0]*v.x+r[2][1]*v.y+r[2][2]*v.z};
+}
+P Rigid::back(P v) const {
+    return {r[0][0]*v.x+r[1][0]*v.y+r[2][0]*v.z,r[0][1]*v.x+r[1][1]*v.y+r[2][1]*v.z,r[0][2]*v.x+r[1][2]*v.y+r[2][2]*v.z};
+}
+
+void write_step(const std::vector<Part>& parts,const std::string& path,const std::string& assembly) {
+    require(!parts.empty(),"STEP: nothing to write");
+    wkern::StepAssembly file(assembly);
+    std::map<const State*,std::size_t> known;
+    for (const auto& p:parts) {
+        require(!p.solid.empty(),"STEP: "+p.name+" is empty");
+        const State& t=*p.solid.state();
+        require(!t.open,"STEP: "+p.name+" is an open sheet");
+        auto i=known.find(&t);
+        if (i==known.end()) {
+            const auto number=t.brep?file.part(p.name,*t.brep):t.model?file.part(p.name,wkern::feat::Skin(*t.model)):file.part(p.name,*t.shell);
+            i=known.emplace(&t,number).first;
+        }
+        const auto m=rigid(p.at);
+        const P o=m.world({}),z=m.turn({0,0,1}),x=m.turn({1,0,0});
+        file.use(i->second,p.name,{o.x,o.y,o.z},{z.x,z.y,z.z},{x.x,x.y,x.z});
+    }
+    file.write(path);
+}
+
 Project::Project():b_(std::make_shared<Inner>()) {}
 
 void Project::setting(const Setting& i) {

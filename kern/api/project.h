@@ -23,8 +23,9 @@
 // Placement: world = rotation(x + translation). The translation lies on the µm grid, the rotation (about the
 // origin) stays symbolic as in Solid::rotated. Elements with the same rotation (a row of culverts along an
 // oblique axis) stand in their shared frame at a grid translation from each other: there their relative
-// position is decided exactly, as if every element had been built in its place. Quarter turns about an axis (0,
-// 90, 180, 270 degrees about x, y or z) are exact and comparable with everything that stands straight.
+// position is decided exactly, as if every element had been built in its place. Turns that carry the
+// coordinate axes onto each other (quarter turns, one after the other about any of them) are exact and comparable with everything
+// that stands straight.
 #include "model.h"
 
 #include <cstdint>
@@ -39,6 +40,21 @@ struct Placement {
     P axis{0,0,1};     // rotation axis through the origin
     double degrees=0; // 0: no rotation
 };
+
+// A placement as numbers: world = turn (x + shift). Quarter turns are exact; the axis, the angle and the shift are on their grid.
+struct Rigid {
+    double r[3][3]={{1,0,0},{0,1,0},{0,0,1}};
+    P shift;
+    P turn(P v) const;    // a direction to world axes, ...
+    P back(P v) const;    // ... and back
+    P world(P x) const { return turn({x.x+shift.x,x.y+shift.y,x.z+shift.z}); }
+    P local(P w) const { const P v=back(w); return {v.x-shift.x,v.y-shift.y,v.z-shift.z}; }
+};
+Rigid rigid(const Placement&);
+
+// Solids in their place as an assembly in one STEP file: every part under its name, the solid of copies written once.
+struct Part { std::string name; Solid solid; Placement at; };
+void write_step(const std::vector<Part>&,const std::string& path,const std::string& assembly="Concrete");
 
 class Project {
 public:

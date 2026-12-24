@@ -16,6 +16,10 @@
 // resolved on the solid of the previous step; the resolved recipe is an ordinary recipe that the runner builds
 // too (recipe()).
 //
+// Two shapes and an operation exist only here, recipe() has them in other terms: ["wall_z", line, left, right, closed, begin, height]
+// is a wall along a line of corners, `left` and `right` thick on the sides of that line; a corner [x, y, r] of a wall or a prism begins
+// an arc of radius |r|, counter-clockwise when r > 0; ["mirror", "x"] reflects everything before it.
+//
 // Stable names: a face is named after the operation and the element that made it ("manhole/top", "hole1/wall",
 // "prism1/side3"); a face of an edge or shell operation after the edge or face it arose from
 // ("bevel[manhole/front|manhole/top]"); an edge after its two faces ("A|B"). A split face gets "#1", "#2" ..., a
@@ -40,8 +44,8 @@ struct ModelParameter {
 struct ModelOperation {
     std::string name;   // "hole1"
     std::string kind;  // base, subtract, add, intersect, chamfer, fillet, draft, shell, thicken, offset,
-                        // delete_faces, move_faces, offset_faces
-    std::string shape;   // box, cyl, cone, sphere, torus, revolved, prism_x/y/z ("" for another operation)
+                        // delete_faces, move_faces, offset_faces, mirror
+    std::string shape;   // box, cyl, cone, sphere, torus, revolved, prism_x/y/z, wall_x/y/z ("" for another operation)
     bool active=true;   // false: ["if", condition, ...] with condition 0
     std::vector<ModelParameter> parameters;
     std::vector<std::string> references;
@@ -53,7 +57,7 @@ struct Provenance {
     std::string operation;   // name of the operation that made it ("" unknown)
     std::string element;     // "top", "wall", "side3", "[manhole/top|manhole/front]", ...
     std::string kind;       // "shape", "edge", "corner", "derived", "displaced", "unknown"
-    std::string grip;       // parameter that push changes: "H", "hole1.radius", ... ("" = direct operation)
+    std::string grip;       // size that push changes: "H", "hole1.radius", ... ("" = none, a direct operation)
     double value=0;         // current value of that parameter
 };
 
@@ -77,13 +81,21 @@ public:
     // empty ({"kind": "edges", "list": []}): the references determine it. Returns the (unique) name.
     std::string add(const std::string& operation,const std::string& name={},
                          const std::vector<std::string>& references={});
+    // Another model as the tool of this one: "add", "subtract" or "intersect", turned about the origin and then moved (mm, in the
+    // axes of this model). Plain shapes without variables become operations of this tree; anything else comes in whole, with its
+    // own tree. Returns the names of the operations.
+    std::vector<std::string> combine(const std::string& kind,const Model& tool,P axis={0,0,1},double degrees=0,P translation={});
+    // Reflected in the plane through the origin square to an axis, 'x', 'y' or 'z'. Twice is as before. Every size stays editable;
+    // where the names of faces are in use the reflection is an operation of its own, and they stay with the faces they named.
+    void mirror(char axis);
     void remove_operation(const std::string& name);
     int num_operations() const;
     int index(const std::string& name) const; // -1 when unknown
     ModelOperation operation(int i) const;
     ModelOperation operation(const std::string& name) const;
     // Parameter by name ("height", "base", "base.z", "sizes.2", "profile.3", ...). A parameter that only
-    // refers to a variable ("=H") changes the variable. Operation "" = variable.
+    // refers to a variable ("=H") changes the variable. Operation "" = variable. A wall also has a
+    // "thickness", both its sides, and a "length", or "length1", "length2", ... for the straight pieces of an open one.
     void set_parameter(const std::string& operation,const std::string& parameter,double value);
     void set_parameter(const std::string& operation,const std::string& parameter,P value);
     void set_parameter(const std::string& operation,const std::string& parameter,const std::string& text);
@@ -108,7 +120,7 @@ public:
     void rotate(const std::string& face,P point,P axis,double degrees);
     void remove(const std::string& face);            // with healing
     void set_radius(const std::string& face,double radius);
-    // Typing a size: the parameter of provenance(face).grip gets this value; without a grip a push.
+    // Typing a size: the parameter of provenance(face).grip gets this value, and this face moves; without a grip a push.
     void set_size(const std::string& face,double value);
     std::string message() const; // what the last operation did
 
@@ -131,6 +143,7 @@ public:
     struct EdgeInfo {
         std::string name,kind; // "line", "circle" of "curve"
         P begin,end,middle;    // middle: centroid of the edge
+        P center;              // of a circle
         double length=0,radius=0;
     };
     std::vector<FaceInfo> faces_info() const;

@@ -258,6 +258,42 @@ std::pair<P,double> to_axis(P axis) {
     return {k*(1/s),wkern::dmath::atan2(s,axis.z)*180/wkern::pi_d};
 }
 
+}
+
+// R = c I + s [u] + (1 - c) u u', with u = a / |a| for an axis a of zeros and ones; only these angles give whole numbers.
+std::optional<CubeTurn> cube_turn(P axis,double degrees) {
+    const double largest=std::max({std::abs(axis.x),std::abs(axis.y),std::abs(axis.z)});
+    double g=std::fmod(degrees,360.);
+    if (g<0) g+=360;
+    g=std::nearbyint(g*1e9)/1e9;
+    CubeTurn r{};
+    if (g==0 || g==360) {
+        for (std::size_t i=0;i<3;++i) r[i][i]=1;
+        return r;
+    }
+    if (!(largest>0) || !std::isfinite(largest)) return {};
+    std::array<int,3> a{};
+    int n=0;
+    for (std::size_t i=0;i<3;++i) {
+        const double x=std::nearbyint((i==0?axis.x:i==1?axis.y:axis.z)/largest*1e12)/1e12;
+        if (x!=0 && std::abs(x)!=1) return {};
+        a[i]=int(x);
+        n+=a[i]!=0;
+    }
+    // Twice c, s |a| / n and (1 - c) / n, so that everything stays whole.
+    int c=0,s=0,q=0;
+    if (g==180 && n<3) { c=-2; q=n==1?4:2; }
+    else if (n==1 && (g==90 || g==270)) { s=g==90?2:-2; q=2; }
+    else if (n==3 && (g==120 || g==240)) { c=-1; s=g==120?1:-1; q=1; }
+    else return {};
+    for (std::size_t i=0;i<3;++i) for (std::size_t j=0;j<3;++j) {
+        const int cross=i==j?0:(j==(i+1)%3?-1:1)*a[3-i-j];
+        r[i][j]=((i==j?c:0)+s*cross+q*a[i]*a[j])/2;
+    }
+    return r;
+}
+
+namespace {
 bool same_rotations(const State& x,const State& y) {
     if (!x.local || !y.local || x.rotations.size()!=y.rotations.size()) return false;
     for (std::size_t i=0;i<x.rotations.size();++i) {

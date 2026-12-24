@@ -1422,15 +1422,15 @@ struct File {
         }
         return solids;
     }
-    template<class Bound> void write(const Bound& g,const Text& path) {
-        const Text t=volume(g);
+    template<class Bound> void write(const Bound& g,const Text& path) { save(volume(g),path); }
+    static void save(const Text& t,const Text& path) {
         std::ofstream out(std::filesystem::u8path(path),std::ios::binary);
         out<<t;
         out.close();
         if (!out) throw std::runtime_error("STEP file not written");
     }
-    // The whole file as text.
-    template<class Bound> Text volume(const Bound& g) {
+    // What every file begins with: #1 to #9.
+    void opening() {
         set("APPLICATION_CONTEXT('automotive design')");
         set("APPLICATION_PROTOCOL_DEFINITION('international standard','automotive_design',2000,#1)");
         set("PRODUCT_CONTEXT('',#1,'mechanical')");
@@ -1441,19 +1441,119 @@ struct File {
         set("UNCERTAINTY_MEASURE_WITH_UNIT(LENGTH_MEASURE(1.E-9),#5,'distance_accuracy_value','')");
         set("(GEOMETRIC_REPRESENTATION_CONTEXT(3) GLOBAL_UNCERTAINTY_ASSIGNED_CONTEXT((#8)) "
             "GLOBAL_UNIT_ASSIGNED_CONTEXT((#5,#6,#7)) REPRESENTATION_CONTEXT('','3D'))");
-        set("PRODUCT('" KERNEL_NAME "','" KERNEL_NAME "','',(#3))");
-        set("PRODUCT_DEFINITION_FORMATION('','',#10)");
-        set("PRODUCT_DEFINITION('design','',#11,#4)");
-        set("PRODUCT_DEFINITION_SHAPE('','',#12)");
-        set("PRODUCT_RELATED_PRODUCT_CATEGORY('part',$,(#10))");
+    }
+    struct Product { Text definition,shape,representation; };
+    Product product(const Text& name) {
+        Product p;
+        const auto id=set("PRODUCT('"+name+"','"+name+"','',(#3))");
+        p.definition=set("PRODUCT_DEFINITION('design','',"+set("PRODUCT_DEFINITION_FORMATION('','',"+id+")")+",#4)");
+        p.shape=set("PRODUCT_DEFINITION_SHAPE('','',"+p.definition+")");
+        set("PRODUCT_RELATED_PRODUCT_CATEGORY('part',$,("+id+"))");
+        return p;
+    }
+    void represent(Product& p,const Text& kind,const List& shapes) {
+        p.representation=set(kind+"('',"+list(shapes)+",#9)");
+        set("SHAPE_DEFINITION_REPRESENTATION("+p.shape+","+p.representation+")");
+    }
+    template<class Bound> Product solid(const Bound& g,const Text& name) {
+        auto p=product(name);
         auto shapes=shape(g);
         shapes.insert(shapes.begin(),base({},Z,X));
-        auto rep=set(representation+"('',"+list(shapes)+",#9)");
-        set("SHAPE_DEFINITION_REPRESENTATION(#13,"+rep+")");
+        represent(p,representation,shapes);
+        return p;
+    }
+    Text closing() {
         data+="ENDSEC;\nEND-ISO-10303-21;\n";
         return std::move(data);
     }
+    // The whole file as text.
+    template<class Bound> Text volume(const Bound& g) {
+        opening();
+        solid(g,KERNEL_NAME);
+        return closing();
+    }
 };
+}
+
+// ---------------------------------------------------------------- several solids
+namespace {
+// Text in a file of ISO 10303-21: quotes and backslashes doubled, everything beyond ASCII as \X2\ with four hex digits per UTF-16 unit.
+Text step_name(const std::string& utf8) {
+    Text t;
+    for (std::size_t i=0;i<utf8.size();) {
+        const auto c=static_cast<unsigned char>(utf8[i++]);
+        if (c<0x80) {
+            if (c=='\'' || c=='\\') t+=char(c);
+            t+=c<0x20?' ':char(c);
+            continue;
+        }
+        int more=c>=0xf0?3:c>=0xe0?2:1;
+        std::uint32_t x=c&(0x3f>>more);
+        for (;more>0 && i<utf8.size();--more) x=x<<6|(static_cast<unsigned char>(utf8[i++])&0x3f);
+        auto unit=[&](std::uint32_t u) { for (int k=12;k>=0;k-=4) t+="0123456789ABCDEF"[u>>k&15]; };
+        t+="\\X2\\";
+        if (x>=0x10000) { unit(0xd800+((x-0x10000)>>10)); unit(0xdc00+((x-0x10000)&0x3ff)); } else unit(x);
+        t+="\\X0\\";
+    }
+    return t;
+}
+// The bound with its NURBS geometry, as the output of one solid has it.
+template<class F> auto with_geometry(const BRep& bound,F&& f) {
+    if (bound.faces.empty()) refuse("empty solid");
+    BRep own;
+    if (!bound.freeform) {
+        own.freeform=std::make_shared<freeform::Geometry>();
+        // The STEP output derives every edge itself from the surfaces, so it does not need the algebraic
+        // intersection curves.
+        freeform::adopt_bound(own,bound,{},false);
+    }
+    try { return f(Geometry(bound.freeform?bound:own)); }
+    catch (const freeform::boundary::Split&) { refuse("undecided cut branch"); }
+}
+}
+struct StepAssembly::Inner {
+    File file;
+    std::string name;
+    std::vector<File::Product> parts;
+    struct Use { std::size_t part; Text name; V o,z,x; };
+    std::vector<Use> uses;
+    template<class Bound> std::size_t add(const std::string& n,const Bound& g) {
+        parts.push_back(file.solid(g,step_name(n)));
+        return parts.size()-1;
+    }
+};
+StepAssembly::StepAssembly(const std::string& name):b_(std::make_unique<Inner>()) {
+    b_->name=name;
+    b_->file.opening();
+}
+StepAssembly::~StepAssembly()=default;
+std::size_t StepAssembly::part(const std::string& name,const nurbs::Solid& g) { return b_->add(name,g); }
+std::size_t StepAssembly::part(const std::string& name,const feat::Skin& g) { return b_->add(name,g); }
+std::size_t StepAssembly::part(const std::string& name,const BRep& g) {
+    return with_geometry(g,[&](const Geometry& x) { return b_->add(name,x); });
+}
+void StepAssembly::use(std::size_t part,const std::string& name,V o,V z,V x) {
+    require(part<b_->parts.size(),"STEP: unknown part");
+    b_->uses.push_back({part,step_name(name),o,z,x});
+}
+void StepAssembly::write(const std::string& path) {
+    auto& f=b_->file;
+    auto root=f.product(step_name(b_->name));
+    const auto origin=f.base({},Z,X);
+    List places{origin};
+    for (auto& u:b_->uses) places.push_back(f.base(u.o,u.z,u.x));
+    f.represent(root,"SHAPE_REPRESENTATION",places);
+    for (std::size_t i=0;i<b_->uses.size();++i) {
+        const auto& u=b_->uses[i];
+        const auto& p=b_->parts[u.part];
+        const auto use=f.set("NEXT_ASSEMBLY_USAGE_OCCURRENCE('"+std::to_string(i+1)+"','"+u.name+"','',"+root.definition+","+p.definition+",$)");
+        const auto shape=f.set("PRODUCT_DEFINITION_SHAPE('','',"+use+")");
+        const auto motion=f.set("ITEM_DEFINED_TRANSFORMATION('','',"+origin+","+places[i+1]+")");
+        const auto relation=f.set("(REPRESENTATION_RELATIONSHIP('','',"+p.representation+","+root.representation+
+                                  ") REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION("+motion+") SHAPE_REPRESENTATION_RELATIONSHIP())");
+        f.set("CONTEXT_DEPENDENT_SHAPE_REPRESENTATION("+relation+","+shape+")");
+    }
+    File::save(f.closing(),path);
 }
 
 double write_step(const body_sweep::Shell& g,const std::string& path) {
@@ -1477,34 +1577,14 @@ void write_step_open(const nurbs::Solid& bound,const std::string& path) {
 }
 
 void write_step(const BRep& bound,const std::string& path) {
-    if (bound.faces.empty()) refuse("empty solid");
-    if (!bound.freeform) {
-        BRep freeform;
-        freeform.freeform=std::make_shared<freeform::Geometry>();
-        // The STEP output derives every edge itself from the surfaces, so it does not need the algebraic
-        // intersection curves.
-        freeform::adopt_bound(freeform,bound,{},false);
-        return write_step(freeform,path);
-    }
-    try {
-        File{}.write(Geometry(bound),path);
-    } catch (const freeform::boundary::Split&) { refuse("undecided cut branch"); }
+    with_geometry(bound,[&](const Geometry& g) { File{}.write(g,path); });
 }
 // The same STEP as text, without a file (the route rond reads its own output back this way).
 std::string step_text(const nurbs::Solid& bound) {
     return File{}.volume(bound);
 }
 std::string step_text(const BRep& bound) {
-    if (bound.faces.empty()) refuse("empty solid");
-    if (!bound.freeform) {
-        BRep freeform;
-        freeform.freeform=std::make_shared<freeform::Geometry>();
-        freeform::adopt_bound(freeform,bound,{},false);
-        return step_text(freeform);
-    }
-    try {
-        return File{}.volume(Geometry(bound));
-    } catch (const freeform::boundary::Split&) { refuse("undecided cut branch"); }
+    return with_geometry(bound,[](const Geometry& g) { return File{}.volume(g); });
 }
 }
 

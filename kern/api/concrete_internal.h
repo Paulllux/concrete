@@ -10,6 +10,11 @@ namespace wkern::feat { struct Model; }
 namespace concrete {
 
 // One operation of the recipe for the exact kernel (same language as the brep-bench recipes).
+// One of the 24 turns that carry the coordinate axes onto each other, as whole numbers: quarter turns about an axis, half turns about
+// the diagonal of a side of a cube and thirds of a turn about the diagonal of the cube. Nothing for any other turn.
+using CubeTurn = std::array<std::array<int,3>,3>;
+std::optional<CubeTurn> cube_turn(P axis,double degrees);
+
 struct ExactOp {
     std::string kind; // base, subtract, add, intersect, chamfer, fillet, shell, offset
     std::string shape;  // JSON of the shape for base/subtract/add/intersect

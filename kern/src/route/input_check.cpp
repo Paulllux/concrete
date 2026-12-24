@@ -177,7 +177,7 @@ void check_input(const std::vector<Operation>& ops) {
             break;
         case Shape::prism:
             profile(b.profile, false);
-            if (b.sizes[1] <= 0) throw Unsupported("non-positive prism length");
+            if (b.sizes[b.axis] <= 0) throw Unsupported("non-positive prism length");
             break;
         case Shape::box:
             for (int j = 0; j < 3; ++j)

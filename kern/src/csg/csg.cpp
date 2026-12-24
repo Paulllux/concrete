@@ -268,7 +268,7 @@ void Model::add(const Operation& op) {
     range(op.radius);
     if (op.kind == OpKind::chamfer || op.kind == OpKind::fillet) { slats(*this,op); return; }
     const bool fills = op.kind != OpKind::min;
-    if (!op.profile.empty()) { prism(1,op.profile,p[1],p[1]+op.sizes[1],fills); return; }
+    if (!op.profile.empty()) { prism(op.axis,op.profile,p[op.axis],p[op.axis]+op.sizes[op.axis],fills); return; }
     Box cell{p,p};
     for (int i = 0; i < 3; ++i) cell.b[i] += op.sizes[i];
     if (!op.radius) { box(cell,fills); return; }

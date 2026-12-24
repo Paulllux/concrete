@@ -21,6 +21,7 @@ struct Two {
     friend Two operator+(Two a,Two b) { return _mm_add_pd(a.v,b.v); }
     friend Two operator-(Two a,Two b) { return _mm_sub_pd(a.v,b.v); }
     friend Two operator*(Two a,Two b) { return _mm_mul_pd(a.v,b.v); }
+    friend Two operator/(Two a,Two b) { return _mm_div_pd(a.v,b.v); }
 #elif defined(__aarch64__)
     float64x2_t v;
     Two():v(vdupq_n_f64(0)) {}
@@ -34,6 +35,7 @@ struct Two {
     friend Two operator+(Two a,Two b) { return vaddq_f64(a.v,b.v); }
     friend Two operator-(Two a,Two b) { return vsubq_f64(a.v,b.v); }
     friend Two operator*(Two a,Two b) { return vmulq_f64(a.v,b.v); }
+    friend Two operator/(Two a,Two b) { return vdivq_f64(a.v,b.v); }
 #else
     double a=0,b=0;
     Two() {}
@@ -46,6 +48,32 @@ struct Two {
     friend Two operator+(Two p,Two q) { return {p.a+q.a,p.b+q.b}; }
     friend Two operator-(Two p,Two q) { return {p.a-q.a,p.b-q.b}; }
     friend Two operator*(Two p,Two q) { return {p.a*q.a,p.b*q.b}; }
+    friend Two operator/(Two p,Two q) { return {p.a/q.a,p.b/q.b}; }
+#endif
+};
+// Four floats at a time.
+struct Four {
+#if defined(__SSE2__) || defined(_M_X64)
+    __m128 v;
+    Four(__m128 x):v(x) {}
+    Four(float k):v(_mm_set1_ps(k)) {}
+    static Four load(const float* p) { return _mm_load_ps(p); }              // aligned to 16 bytes
+    void store(float* p) const { _mm_store_ps(p,v); }
+    friend Four operator+(Four a,Four b) { return _mm_add_ps(a.v,b.v); }
+    friend Four operator-(Four a,Four b) { return _mm_sub_ps(a.v,b.v); }
+    friend Four operator*(Four a,Four b) { return _mm_mul_ps(a.v,b.v); }
+    friend Four larger(Four a,Four b) { return _mm_max_ps(a.v,b.v); }
+#else
+    float v[4];
+    Four(float a,float b,float c,float d):v{a,b,c,d} {}
+    Four(float k):v{k,k,k,k} {}
+    static Four load(const float* p) { return {p[0],p[1],p[2],p[3]}; }
+    void store(float* p) const { for (int i=0;i<4;++i) p[i]=v[i]; }
+    template<class F> static Four each(const Four& a,const Four& b,F f) { return {f(a.v[0],b.v[0]),f(a.v[1],b.v[1]),f(a.v[2],b.v[2]),f(a.v[3],b.v[3])}; }
+    friend Four operator+(const Four& a,const Four& b) { return each(a,b,[](float x,float y) { return x+y; }); }
+    friend Four operator-(const Four& a,const Four& b) { return each(a,b,[](float x,float y) { return x-y; }); }
+    friend Four operator*(const Four& a,const Four& b) { return each(a,b,[](float x,float y) { return x*y; }); }
+    friend Four larger(const Four& a,const Four& b) { return each(a,b,[](float x,float y) { return x>y ? x:y; }); }
 #endif
 };
 // A point: x and y in one pair, z in the other.
